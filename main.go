@@ -26,7 +26,9 @@ const (
 	wheelZoomFactor     = 1.2
 	fastWheelZoomFactor = 2.0
 	keyZoomFactor       = 1.2
+	fastKeyZoomFactor   = 2.0
 	panStepFraction     = 0.1
+	fastPanMultiplier   = 3
 
 	minViewportSpan = 1e-13
 	maxViewportSpan = 1e6
@@ -330,7 +332,7 @@ func pixelColor(val int16, state pixelState) tcell.Color {
 	return asColor(int(val))
 }
 
-func presentBuffer(s tcell.Screen, buf *frameBuffer) {
+func presentBuffer(s tcell.Screen, buf *frameBuffer, showHelp bool) {
 	if buf == nil || buf.w <= 0 || buf.h <= 0 {
 		return
 	}
@@ -356,7 +358,144 @@ func presentBuffer(s tcell.Screen, buf *frameBuffer) {
 			s.SetContent(x, row, gl, nil, st.Background(bg).Foreground(fg))
 		}
 	}
+	if showHelp {
+		drawHelpOverlay(s)
+	}
 	s.Show()
+}
+
+type helpEntry struct {
+	key  string
+	desc string
+}
+
+var helpEntries = []helpEntry{
+	{key: "Pan", desc: "Arrows / WASD / HJKL"},
+	{key: "Fast pan", desc: "Shift + Arrows / WASD / HJKL"},
+	{key: "Zoom in/out", desc: "z, +, PgUp  /  x, -, PgDn"},
+	{key: "Fast zoom", desc: "Z (in)  /  X (out)"},
+	{key: "Reset view", desc: "r / 0 / Home"},
+	{key: "---", desc: ""},
+	{key: "Left click", desc: "Center & zoom in (2x)"},
+	{key: "Right click", desc: "Zoom out at cursor (2x)"},
+	{key: "Left drag", desc: "Pan smoothly"},
+	{key: "Wheel", desc: "Zoom at cursor (Alt/Ctrl: fast)"},
+	{key: "Shift+Wheel", desc: "Pan left / right (or horiz wheel)"},
+	{key: "---", desc: ""},
+	{key: "Help", desc: "? / F1 (toggle)"},
+	{key: "Quit", desc: "q / Ctrl+C / Esc"},
+}
+
+func drawHelpOverlay(s tcell.Screen) {
+	sw, sh := s.Size()
+	if sw < 20 || sh < 8 {
+		return
+	}
+
+	const (
+		title  = " fractty Help "
+		footer = "Press ?, Esc, or Backspace to close"
+		boxW   = 54
+	)
+	boxH := len(helpEntries) + 4 // top border + entries + blank/footer + bottom border
+
+	w := boxW
+	if sw < w {
+		w = sw
+	}
+	h := boxH
+	if sh < h {
+		h = sh
+	}
+
+	x0 := (sw - w) / 2
+	y0 := (sh - h) / 2
+
+	bgColor := tcell.ColorNavy
+	borderStyle := tcell.StyleDefault.Background(bgColor).Foreground(tcell.ColorAqua)
+	titleStyle := tcell.StyleDefault.Background(bgColor).Foreground(tcell.ColorYellow).Bold(true)
+	keyStyle := tcell.StyleDefault.Background(bgColor).Foreground(tcell.ColorYellow).Bold(true)
+	descStyle := tcell.StyleDefault.Background(bgColor).Foreground(tcell.ColorWhite)
+	sepStyle := tcell.StyleDefault.Background(bgColor).Foreground(tcell.ColorTeal)
+	footerStyle := tcell.StyleDefault.Background(bgColor).Foreground(tcell.ColorSilver)
+
+	putText := func(x, y int, text string, st tcell.Style) {
+		if y < y0 || y >= y0+h {
+			return
+		}
+		col := x
+		for _, r := range text {
+			if col >= x0+w-1 {
+				break
+			}
+			if col > x0 {
+				s.SetContent(col, y, r, nil, st)
+			}
+			col++
+		}
+	}
+
+	// Fill background and borders.
+	for row := 0; row < h; row++ {
+		y := y0 + row
+		for col := 0; col < w; col++ {
+			x := x0 + col
+			var ch rune = ' '
+			st := descStyle
+			switch {
+			case row == 0 && col == 0:
+				ch, st = '┌', borderStyle
+			case row == 0 && col == w-1:
+				ch, st = '┐', borderStyle
+			case row == h-1 && col == 0:
+				ch, st = '└', borderStyle
+			case row == h-1 && col == w-1:
+				ch, st = '┘', borderStyle
+			case row == 0 || row == h-1:
+				ch, st = '─', borderStyle
+			case col == 0 || col == w-1:
+				ch, st = '│', borderStyle
+			}
+			s.SetContent(x, y, ch, nil, st)
+		}
+	}
+
+	// Centered title on top border.
+	titleRunes := []rune(title)
+	if len(titleRunes) < w-2 {
+		tx := x0 + (w-len(titleRunes))/2
+		for i, r := range titleRunes {
+			s.SetContent(tx+i, y0, r, nil, titleStyle)
+		}
+	}
+
+	// Entries.
+	innerW := w - 4
+	for i, entry := range helpEntries {
+		y := y0 + 1 + i
+		if y >= y0+h-2 {
+			break
+		}
+		if entry.key == "---" {
+			for col := 0; col < innerW; col++ {
+				s.SetContent(x0+2+col, y, '─', nil, sepStyle)
+			}
+			continue
+		}
+		putText(x0+2, y, entry.key, keyStyle)
+		putText(x0+16, y, entry.desc, descStyle)
+	}
+
+	// Centered footer above bottom border.
+	footerY := y0 + h - 2
+	if footerY > y0 {
+		footerRunes := []rune(footer)
+		fx := x0 + (w-len(footerRunes))/2
+		if fx < x0+1 {
+			fx = x0 + 1
+		}
+		putText(fx, footerY, footer, footerStyle)
+	}
 }
 
 // refineBuffer computes all non-exact pixels in buf, prioritizing newly exposed
@@ -444,6 +583,7 @@ func refineBuffer(buf *frameBuffer, flush func(), isCancelled func() bool) (bool
 
 func renderLoop(s tcell.Screen, app *appState, redraw <-chan struct{}, quit <-chan struct{}) {
 	var curBuf *frameBuffer
+	lastShowHelp := false
 
 	for {
 		select {
@@ -463,27 +603,38 @@ func renderLoop(s tcell.Screen, app *appState, redraw <-chan struct{}, quit <-ch
 			if w <= 0 || h <= 0 {
 				break
 			}
-			targetVP, targetGen := app.snapshotWithGen()
+			targetVP, targetGen, showHelp := app.snapshotState()
 			subH := h * 2
 
+			presented := false
 			// Reuse or reproject from the previous buffer.
 			if curBuf == nil || curBuf.w != w || curBuf.h != subH || curBuf.vp != targetVP {
 				nextBuf := newFrameBuffer(w, subH, targetVP)
 				if curBuf != nil && nextBuf.reprojectFrom(curBuf) > 0 {
 					// Immediately show shifted/upscaled preview before refining.
-					presentBuffer(s, nextBuf)
+					presentBuffer(s, nextBuf, showHelp)
+					lastShowHelp = showHelp
+					presented = true
 				}
 				curBuf = nextBuf
+			}
+
+			if !presented && showHelp != lastShowHelp {
+				// Toggling help overlay re-presents the cached buffer with zero pixel recalculation.
+				presentBuffer(s, curBuf, showHelp)
+				lastShowHelp = showHelp
 			}
 
 			isCancelled := func() bool {
 				return app.generation() != targetGen
 			}
 			completed, _ := refineBuffer(curBuf, func() {
-				presentBuffer(s, curBuf)
+				curHelp := app.helpVisible()
+				presentBuffer(s, curBuf, curHelp)
+				lastShowHelp = curHelp
 			}, isCancelled)
 
-			if completed && app.generation() == targetGen {
+			if completed && app.generation() == targetGen && app.helpVisible() == lastShowHelp {
 				break
 			}
 		}
@@ -491,9 +642,10 @@ func renderLoop(s tcell.Screen, app *appState, redraw <-chan struct{}, quit <-ch
 }
 
 type appState struct {
-	mu  sync.Mutex
-	vp  viewport
-	gen atomic.Uint64
+	mu       sync.Mutex
+	vp       viewport
+	showHelp bool
+	gen      atomic.Uint64
 
 	primaryDown   bool
 	dragging      bool
@@ -515,10 +667,16 @@ func (a *appState) viewportSnapshot() viewport {
 	return a.vp
 }
 
-func (a *appState) snapshotWithGen() (viewport, uint64) {
+func (a *appState) helpVisible() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.vp, a.gen.Load()
+	return a.showHelp
+}
+
+func (a *appState) snapshotState() (viewport, uint64, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.vp, a.gen.Load(), a.showHelp
 }
 
 func (a *appState) generation() uint64 {
@@ -536,7 +694,7 @@ func drawScreen(s tcell.Screen, curVP viewport) {
 	}
 	buf := newFrameBuffer(w, h*2, curVP)
 	refineBuffer(buf, nil, nil)
-	presentBuffer(s, buf)
+	presentBuffer(s, buf, false)
 }
 
 // Whether or not the given point is in the Mandelbrot set
@@ -569,7 +727,7 @@ func panStepCells(dim int) int {
 	return step
 }
 
-// panViewport shifts vp by a directional step (-1, 0, or +1 in x/y).
+// panViewport shifts vp by a directional step (e.g. -1, 0, +1, or scaled by multiplier).
 // When screen dimensions (w, h) are positive, it snaps to an integer cell step
 // so the framebuffer can reuse all overlapping pixels without recalculation.
 func panViewport(vp viewport, dirX, dirY, w, h int) viewport {
@@ -581,65 +739,115 @@ func panViewport(vp viewport, dirX, dirY, w, h int) viewport {
 	return vp.pannedByFraction(float64(dirX)*panStepFraction, float64(dirY)*panStepFraction)
 }
 
-// handleKeyEvent processes a keyboard event and returns (changed, shouldQuit).
+// handleKeyEvent processes a keyboard event and returns (needsRedraw, shouldQuit).
 func (a *appState) handleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	changed := false
-	switch ev.Key() {
-	case tcell.KeyEscape:
-		return false, true
-	case tcell.KeyRune:
-		switch ev.Rune() {
-		case 'z', '+', '=':
-			a.vp = a.vp.zoomAtCenter(1.0 / keyZoomFactor)
-			changed = true
-		case 'x', '-', '_':
-			a.vp = a.vp.zoomAtCenter(keyZoomFactor)
-			changed = true
-		case 'q':
-			return false, true
-		case 'w':
-			a.vp = panViewport(a.vp, 0, -1, w, h)
-			changed = true
-		case 'a':
-			a.vp = panViewport(a.vp, -1, 0, w, h)
-			changed = true
-		case 's':
-			a.vp = panViewport(a.vp, 0, 1, w, h)
-			changed = true
-		case 'd':
-			a.vp = panViewport(a.vp, 1, 0, w, h)
-			changed = true
-		}
-	case tcell.KeyUp:
-		a.vp = panViewport(a.vp, 0, -1, w, h)
-		changed = true
-	case tcell.KeyDown:
-		a.vp = panViewport(a.vp, 0, 1, w, h)
-		changed = true
-	case tcell.KeyLeft:
-		a.vp = panViewport(a.vp, -1, 0, w, h)
-		changed = true
-	case tcell.KeyRight:
-		a.vp = panViewport(a.vp, 1, 0, w, h)
-		changed = true
-	case tcell.KeyHome:
-		a.vp = defaultViewport()
-		changed = true
-	case tcell.KeyPgUp:
-		a.vp = a.vp.zoomAtCenter(1.0 / keyZoomFactor)
-		changed = true
-	case tcell.KeyPgDn:
-		a.vp = a.vp.zoomAtCenter(keyZoomFactor)
-		changed = true
+	vpChanged := false
+	uiChanged := false
+
+	stepMult := 1
+	if ev.Modifiers()&tcell.ModShift != 0 {
+		stepMult = fastPanMultiplier
 	}
 
-	if changed {
+	switch ev.Key() {
+	case tcell.KeyCtrlC:
+		return false, true
+	case tcell.KeyEscape:
+		if a.showHelp {
+			a.showHelp = false
+			return true, false
+		}
+		return false, true
+	case tcell.KeyF1:
+		a.showHelp = !a.showHelp
+		return true, false
+	case tcell.KeyBackspace, tcell.KeyBackspace2, tcell.KeyEnter:
+		if a.showHelp {
+			a.showHelp = false
+			return true, false
+		}
+	case tcell.KeyRune:
+		switch ev.Rune() {
+		case '?':
+			a.showHelp = !a.showHelp
+			uiChanged = true
+		case ' ':
+			if a.showHelp {
+				a.showHelp = false
+				uiChanged = true
+			}
+		case 'q':
+			return false, true
+		case 'z', '+', '=':
+			a.vp = a.vp.zoomAtCenter(1.0 / keyZoomFactor)
+			vpChanged = true
+		case 'Z':
+			a.vp = a.vp.zoomAtCenter(1.0 / fastKeyZoomFactor)
+			vpChanged = true
+		case 'x', '-', '_':
+			a.vp = a.vp.zoomAtCenter(keyZoomFactor)
+			vpChanged = true
+		case 'X':
+			a.vp = a.vp.zoomAtCenter(fastKeyZoomFactor)
+			vpChanged = true
+		case 'r', '0':
+			a.vp = defaultViewport()
+			vpChanged = true
+		case 'w', 'k':
+			a.vp = panViewport(a.vp, 0, -1, w, h)
+			vpChanged = true
+		case 'W', 'K':
+			a.vp = panViewport(a.vp, 0, -fastPanMultiplier, w, h)
+			vpChanged = true
+		case 'a', 'h':
+			a.vp = panViewport(a.vp, -1, 0, w, h)
+			vpChanged = true
+		case 'A', 'H':
+			a.vp = panViewport(a.vp, -fastPanMultiplier, 0, w, h)
+			vpChanged = true
+		case 's', 'j':
+			a.vp = panViewport(a.vp, 0, 1, w, h)
+			vpChanged = true
+		case 'S', 'J':
+			a.vp = panViewport(a.vp, 0, fastPanMultiplier, w, h)
+			vpChanged = true
+		case 'd', 'l':
+			a.vp = panViewport(a.vp, 1, 0, w, h)
+			vpChanged = true
+		case 'D', 'L':
+			a.vp = panViewport(a.vp, fastPanMultiplier, 0, w, h)
+			vpChanged = true
+		}
+	case tcell.KeyUp:
+		a.vp = panViewport(a.vp, 0, -stepMult, w, h)
+		vpChanged = true
+	case tcell.KeyDown:
+		a.vp = panViewport(a.vp, 0, stepMult, w, h)
+		vpChanged = true
+	case tcell.KeyLeft:
+		a.vp = panViewport(a.vp, -stepMult, 0, w, h)
+		vpChanged = true
+	case tcell.KeyRight:
+		a.vp = panViewport(a.vp, stepMult, 0, w, h)
+		vpChanged = true
+	case tcell.KeyHome:
+		a.vp = defaultViewport()
+		vpChanged = true
+	case tcell.KeyPgUp:
+		a.vp = a.vp.zoomAtCenter(1.0 / keyZoomFactor)
+		vpChanged = true
+	case tcell.KeyPgDn:
+		a.vp = a.vp.zoomAtCenter(keyZoomFactor)
+		vpChanged = true
+	}
+
+	if vpChanged {
 		a.gen.Add(1)
 	}
-	return changed, false
+	return vpChanged || uiChanged, false
 }
 
 // handleMouseEvent processes a mouse event and returns whether the viewport changed.
@@ -650,6 +858,18 @@ func (a *appState) handleMouseEvent(ev *tcell.EventMouse, w, h int) bool {
 	x, y := ev.Position()
 	buttons := ev.Buttons()
 	mods := ev.Modifiers()
+
+	// If the help overlay is open, clicking dismisses it instead of zooming behind the dialog.
+	if a.showHelp {
+		if buttons&(tcell.ButtonPrimary|tcell.ButtonSecondary) != 0 {
+			a.showHelp = false
+			a.primaryDown = false
+			a.secondaryDown = false
+			a.dragging = false
+			return true
+		}
+		return false
+	}
 
 	// Handle scroll wheel impulses first (wheel events do not have release events).
 	const wheelMask = tcell.WheelUp | tcell.WheelDown | tcell.WheelLeft | tcell.WheelRight

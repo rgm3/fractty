@@ -39,10 +39,16 @@ go test ./...
 
 ## Usage
 
-* **Keyboard**: `z`/`+`/`PgUp` to zoom in, `x`/`-`/`PgDn` to zoom out, arrow keys or `wasd` to pan, `Home` to reset view, `q` or `Esc` to quit.
-* **Mouse click**: Left-click a tile to center on it and zoom in one level; right-click to zoom out one level at the cursor.
-* **Mouse drag**: Click and drag with the left button to pan around smoothly.
-* **Scroll wheel**: Scroll up/down to zoom in/out anchored at the pointer position; hold `Alt` or `Ctrl` while scrolling to zoom faster; hold `Shift` + scroll (or use horizontal scroll) to pan left/right at the current zoom level.
+* **Help overlay**: Press `?` or `F1` to toggle the in-app controls overlay (`?`, `Esc`, `Backspace`, `Space`, `Enter`, or click to dismiss).
+* **Keyboard**:
+  * Pan: arrow keys, `wasd`, or `hjkl` (hold `Shift` for faster panning).
+  * Zoom: `z`/`+`/`PgUp` to zoom in, `x`/`-`/`PgDn` to zoom out (`Z`/`X` for 2x fast zoom).
+  * Reset view: `r`, `0`, or `Home`.
+  * Quit: `q`, `Ctrl+C`, or `Esc` (when no overlay is open).
+* **Mouse**:
+  * Left-click a tile to center on it and zoom in one level (2x); right-click to zoom out one level at the cursor.
+  * Left click-and-drag to pan smoothly.
+  * Scroll wheel to zoom in/out anchored at the pointer (`Alt`/`Ctrl` + scroll for faster zoom); `Shift` + scroll or horizontal scroll to pan left/right.
 
 ## Gallery
 

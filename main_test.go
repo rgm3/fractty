@@ -432,3 +432,136 @@ func TestKeyboardPanReusesBufferExactly(t *testing.T) {
 		t.Fatalf("KeyRight refine computed = %d, want %d (only newly exposed %d columns)", computed, wantComputed, step)
 	}
 }
+
+func TestHelpOverlayToggleAndDismissal(t *testing.T) {
+	app := newAppState()
+	w, h := 80, 24
+	origGen := app.generation()
+
+	// '?' opens help without bumping viewport generation.
+	redraw, quit := app.handleKeyEvent(tcell.NewEventKey(tcell.KeyRune, '?', tcell.ModNone), w, h)
+	if !redraw || quit || !app.helpVisible() {
+		t.Fatalf("expected '?' to open help: redraw=%v quit=%v visible=%v", redraw, quit, app.helpVisible())
+	}
+	if app.generation() != origGen {
+		t.Fatalf("toggling help should not bump viewport generation")
+	}
+
+	// Esc dismisses help instead of quitting.
+	redraw, quit = app.handleKeyEvent(tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone), w, h)
+	if !redraw || quit || app.helpVisible() {
+		t.Fatalf("expected Esc to dismiss help without quitting: redraw=%v quit=%v visible=%v", redraw, quit, app.helpVisible())
+	}
+
+	// Esc when help is closed quits the app.
+	_, quit = app.handleKeyEvent(tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone), w, h)
+	if !quit {
+		t.Fatalf("expected Esc to quit when help is closed")
+	}
+
+	// F1 opens, Backspace dismisses.
+	app.handleKeyEvent(tcell.NewEventKey(tcell.KeyF1, 0, tcell.ModNone), w, h)
+	if !app.helpVisible() {
+		t.Fatalf("expected F1 to open help")
+	}
+	redraw, quit = app.handleKeyEvent(tcell.NewEventKey(tcell.KeyBackspace2, 0, tcell.ModNone), w, h)
+	if !redraw || quit || app.helpVisible() {
+		t.Fatalf("expected Backspace to dismiss help")
+	}
+
+	// '?' opens, mouse click dismisses without modifying viewport.
+	origVP := app.viewportSnapshot()
+	app.handleKeyEvent(tcell.NewEventKey(tcell.KeyRune, '?', tcell.ModNone), w, h)
+	if !app.handleMouseEvent(tcell.NewEventMouse(10, 10, tcell.ButtonPrimary, tcell.ModNone), w, h) {
+		t.Fatalf("expected mouse click to dismiss help")
+	}
+	if app.helpVisible() || app.viewportSnapshot() != origVP {
+		t.Fatalf("expected mouse click to dismiss help without changing viewport")
+	}
+
+	// 'q' quits even while help is open.
+	app.handleKeyEvent(tcell.NewEventKey(tcell.KeyRune, '?', tcell.ModNone), w, h)
+	_, quit = app.handleKeyEvent(tcell.NewEventKey(tcell.KeyRune, 'q', tcell.ModNone), w, h)
+	if !quit {
+		t.Fatalf("expected 'q' to quit while help is open")
+	}
+}
+
+func TestExtendedKeyboardShortcuts(t *testing.T) {
+	app := newAppState()
+	w, h := 80, 24
+	orig := app.viewportSnapshot()
+
+	// Vim pan right ('l') then left ('h') restores viewport.
+	app.handleKeyEvent(tcell.NewEventKey(tcell.KeyRune, 'l', tcell.ModNone), w, h)
+	if !(app.viewportSnapshot().x0 > orig.x0) {
+		t.Fatalf("expected 'l' to pan right")
+	}
+	app.handleKeyEvent(tcell.NewEventKey(tcell.KeyRune, 'h', tcell.ModNone), w, h)
+	if !almostEqual(app.viewportSnapshot().x0, orig.x0) {
+		t.Fatalf("expected 'h' to invert 'l'")
+	}
+
+	// Fast zoom in ('Z') zooms 2x, 'r' resets to default.
+	app.handleKeyEvent(tcell.NewEventKey(tcell.KeyRune, 'Z', tcell.ModShift), w, h)
+	if !almostEqual(app.viewportSnapshot().width(), orig.width()/fastKeyZoomFactor) {
+		t.Fatalf("expected 'Z' to fast zoom by %vx", fastKeyZoomFactor)
+	}
+	app.handleKeyEvent(tcell.NewEventKey(tcell.KeyRune, 'r', tcell.ModNone), w, h)
+	if app.viewportSnapshot() != orig {
+		t.Fatalf("expected 'r' to reset viewport")
+	}
+
+	// Fast pan ('Shift+Right') moves fastPanMultiplier times farther than 'Right'.
+	appNormal := newAppState()
+	appFast := newAppState()
+	appNormal.handleKeyEvent(tcell.NewEventKey(tcell.KeyRight, 0, tcell.ModNone), w, h)
+	appFast.handleKeyEvent(tcell.NewEventKey(tcell.KeyRight, 0, tcell.ModShift), w, h)
+	dxNormal := appNormal.viewportSnapshot().x0 - orig.x0
+	dxFast := appFast.viewportSnapshot().x0 - orig.x0
+	if !almostEqual(dxFast, dxNormal*float64(fastPanMultiplier)) {
+		t.Fatalf("Shift+Right dx=%v, want %v", dxFast, dxNormal*float64(fastPanMultiplier))
+	}
+}
+
+func TestDrawHelpOverlayRendersBoxAndTitle(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init failed: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(80, 24)
+
+	buf := newFrameBuffer(80, 48, defaultViewport())
+	presentBuffer(sim, buf, true)
+
+	// Verify top-left corner of centered 54x18 box is at (13, 3).
+	x0, y0 := (80-54)/2, (24-(len(helpEntries)+4))/2
+	ch, _, _, _ := sim.GetContent(x0, y0)
+	if ch != '┌' {
+		t.Fatalf("expected top-left border '┌' at (%d,%d), got %q", x0, y0, ch)
+	}
+
+	// Check title text appears on top border row.
+	var topRow []rune
+	for x := x0; x < x0+54; x++ {
+		r, _, _, _ := sim.GetContent(x, y0)
+		topRow = append(topRow, r)
+	}
+	if !containsSubstr(string(topRow), "fractty Help") {
+		t.Fatalf("expected title in top border, got %q", string(topRow))
+	}
+
+	// Very small screen should not panic.
+	sim.SetSize(10, 5)
+	drawHelpOverlay(sim)
+}
+
+func containsSubstr(s, sub string) bool {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return true
+		}
+	}
+	return false
+}
