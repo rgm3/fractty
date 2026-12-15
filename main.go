@@ -567,9 +567,11 @@ func drawHelpOverlay(s tcell.Screen) {
 	}
 }
 
-// refineBuffer computes all non-exact pixels in buf, prioritizing newly exposed
-// (pixelEmpty) pixels first and then progressively refining resampled (pixelApprox)
-// pixels across coarse-to-fine interlaced passes.
+// refineBuffer computes all non-exact pixels in buf using Mariani-Silver
+// rectangle subdivision: if every pixel on a rectangle's perimeter is in the
+// Mandelbrot set (convergent/black), the simply-connected interior is filled
+// immediately without iterating interior pixels. Already-exact pixels (e.g.
+// from a pan) are skipped in O(1).
 // It periodically flushes progress via flush and aborts early if isCancelled returns true.
 // Returns (completed, computedPixels).
 func refineBuffer(buf *frameBuffer, flush func(), isCancelled func() bool) (bool, int) {
@@ -592,62 +594,100 @@ func refineBuffer(buf *frameBuffer, flush func(), isCancelled func() bool) (bool
 		}
 	}
 
-	// Pass 0: fill newly visible (pixelEmpty) pixels first (e.g. exposed edges on pan or zoom-out).
-	for x := 0; x < buf.w; x++ {
-		if isCancelled != nil && isCancelled() {
-			return false, computed
-		}
-		re := buf.vp.subpixelXToReal(x, buf.w)
-		for y := 0; y < buf.h; y++ {
-			idx := y*buf.w + x
-			if buf.states[idx] != pixelEmpty {
-				continue
-			}
-			im := buf.vp.subpixelYToImag(y, buf.h)
-			converges, iter := isConvergent(re, im)
-			if converges {
-				buf.vals[idx] = maxIter
-			} else {
-				buf.vals[idx] = int16(iter)
-			}
-			buf.states[idx] = pixelExact
-			computed++
-			dirty = true
-		}
-		maybeFlush(false)
-	}
+	completed := refineRect(buf, 0, 0, buf.w, buf.h, &computed, &dirty, maybeFlush, isCancelled)
 	maybeFlush(true)
+	return completed, computed
+}
 
-	// Passes 1..3: progressively refine resampled (pixelApprox) pixels from coarse to fine.
-	strides := []int{4, 2, 1}
-	for _, stride := range strides {
-		for x := 0; x < buf.w; x += stride {
-			if isCancelled != nil && isCancelled() {
-				return false, computed
-			}
-			re := buf.vp.subpixelXToReal(x, buf.w)
-			for y := 0; y < buf.h; y += stride {
-				idx := y*buf.w + x
-				if buf.states[idx] != pixelApprox {
+func refineRect(buf *frameBuffer, x0, y0, x1, y1 int, computed *int, dirty *bool, maybeFlush func(bool), isCancelled func() bool) bool {
+	if isCancelled != nil && isCancelled() {
+		return false
+	}
+	w := x1 - x0
+	h := y1 - y0
+	if w <= 0 || h <= 0 {
+		return true
+	}
+
+	// Small rectangles: compute remaining non-exact pixels directly.
+	if w <= 4 || h <= 4 {
+		for y := y0; y < y1; y++ {
+			im := buf.vp.subpixelYToImag(y, buf.h)
+			row := y * buf.w
+			for x := x0; x < x1; x++ {
+				idx := row + x
+				if buf.states[idx] == pixelExact {
 					continue
 				}
-				im := buf.vp.subpixelYToImag(y, buf.h)
-				converges, iter := isConvergent(re, im)
-				if converges {
-					buf.vals[idx] = maxIter
-				} else {
-					buf.vals[idx] = int16(iter)
-				}
+				re := buf.vp.subpixelXToReal(x, buf.w)
+				buf.vals[idx] = evalMandelbrot(re, im)
 				buf.states[idx] = pixelExact
-				computed++
-				dirty = true
+				*computed++
+				*dirty = true
 			}
-			maybeFlush(false)
 		}
-		maybeFlush(true)
+		maybeFlush(false)
+		return true
 	}
 
-	return true, computed
+	// Evaluate the rectangle perimeter and check if every border pixel is in the set (black).
+	// Because the Mandelbrot set is simply connected (no holes), an all-convergent boundary
+	// guarantees the entire interior converges too.
+	allConvergent := true
+	evalBorder := func(x, y int) {
+		idx := y*buf.w + x
+		if buf.states[idx] != pixelExact {
+			re := buf.vp.subpixelXToReal(x, buf.w)
+			im := buf.vp.subpixelYToImag(y, buf.h)
+			buf.vals[idx] = evalMandelbrot(re, im)
+			buf.states[idx] = pixelExact
+			*computed++
+			*dirty = true
+		}
+		if buf.vals[idx] != maxIter {
+			allConvergent = false
+		}
+	}
+
+	for x := x0; x < x1; x++ {
+		evalBorder(x, y0)
+		evalBorder(x, y1-1)
+	}
+	for y := y0 + 1; y < y1-1; y++ {
+		evalBorder(x0, y)
+		evalBorder(x1-1, y)
+	}
+	maybeFlush(false)
+
+	if allConvergent {
+		for y := y0 + 1; y < y1-1; y++ {
+			row := y * buf.w
+			for x := x0 + 1; x < x1-1; x++ {
+				idx := row + x
+				if buf.states[idx] != pixelExact {
+					buf.vals[idx] = maxIter
+					buf.states[idx] = pixelExact
+					*dirty = true
+				}
+			}
+		}
+		return true
+	}
+
+	// Not uniformly convergent: split the strict interior along the longer axis and recurse.
+	ix0, iy0, ix1, iy1 := x0+1, y0+1, x1-1, y1-1
+	if ix1-ix0 >= iy1-iy0 {
+		mid := ix0 + (ix1-ix0)/2
+		if !refineRect(buf, ix0, iy0, mid, iy1, computed, dirty, maybeFlush, isCancelled) {
+			return false
+		}
+		return refineRect(buf, mid, iy0, ix1, iy1, computed, dirty, maybeFlush, isCancelled)
+	}
+	mid := iy0 + (iy1-iy0)/2
+	if !refineRect(buf, ix0, iy0, ix1, mid, computed, dirty, maybeFlush, isCancelled) {
+		return false
+	}
+	return refineRect(buf, ix0, mid, ix1, iy1, computed, dirty, maybeFlush, isCancelled)
 }
 
 func renderLoop(s tcell.Screen, app *appState, redraw <-chan struct{}, quit <-chan struct{}) {
@@ -808,18 +848,57 @@ func drawScreen(s tcell.Screen, curVP viewport) {
 	presentBuffer(s, buf, false, "")
 }
 
+func evalMandelbrot(ca, cb float64) int16 {
+	converges, iter := isConvergent(ca, cb)
+	if converges {
+		return maxIter
+	}
+	return int16(iter)
+}
+
+// inMainCardioidOrBulb performs an exact O(1) check for the main cardioid
+// and period-2 bulb, avoiding the iteration loop for most interior points.
+func inMainCardioidOrBulb(ca, cb float64) bool {
+	cb2 := cb * cb
+	// Main cardioid: q*(q + (ca - 1/4)) <= (1/4)*cb^2, where q = (ca - 1/4)^2 + cb^2.
+	x := ca - 0.25
+	q := x*x + cb2
+	if q*(q+x) <= 0.25*cb2 {
+		return true
+	}
+	// Period-2 bulb: (ca + 1)^2 + cb^2 <= 1/16.
+	x1 := ca + 1.0
+	return x1*x1+cb2 <= 0.0625
+}
+
 // Whether or not the given point is in the Mandelbrot set
 func isConvergent(ca, cb float64) (bool, int) {
-	var a, b float64 = 0, 0
-	var i int
-	for i = 0; i < maxIter; i++ {
+	if inMainCardioidOrBulb(ca, cb) {
+		return true, maxIter
+	}
+	var a, b float64
+	// Brent's cycle detection: save an orbit checkpoint at power-of-2 intervals.
+	// If the orbit returns to the checkpoint, it is trapped in a periodic cycle.
+	var oldA, oldB float64
+	period := 0
+	checkEvery := 20
+	for i := 0; i < maxIter; i++ {
 		as, bs := a*a, b*b
 		if as+bs > 16 {
 			return false, i
 		}
 		a, b = as-bs+ca, 2*a*b+cb
+		if math.Abs(a-oldA) < 1e-12 && math.Abs(b-oldB) < 1e-12 {
+			return true, maxIter
+		}
+		period++
+		if period >= checkEvery {
+			period = 0
+			oldA, oldB = a, b
+			checkEvery *= 2
+		}
 	}
-	return true, i
+	return true, maxIter
 }
 
 func asColor(n int) tcell.Color {
