@@ -253,6 +253,7 @@ func TestDrawScreenUsesCorrectSubpixelRows(t *testing.T) {
 
 	// Verify top and bottom subpixel colors of cell (x, row) match subpixels 2*row and 2*row+1.
 	w, h := sim.Size()
+	caps := detectTerminalCaps(sim)
 	for x := 0; x < w; x++ {
 		r := vp.subpixelXToReal(x, w)
 		for row := 0; row < h; row++ {
@@ -262,16 +263,8 @@ func TestDrawScreenUsesCorrectSubpixelRows(t *testing.T) {
 			}
 			fg, bg, _ := style.Decompose()
 
-			convTop, iterTop := isConvergent(r, vp.subpixelYToImag(row*2, h*2))
-			wantBg := tcell.ColorBlack
-			if !convTop {
-				wantBg = asColor(iterTop)
-			}
-			convBot, iterBot := isConvergent(r, vp.subpixelYToImag(row*2+1, h*2))
-			wantFg := tcell.ColorBlack
-			if !convBot {
-				wantFg = asColor(iterBot)
-			}
+			wantBg := pixelColor(evalMandelbrot(r, vp.subpixelYToImag(row*2, h*2), maxIter), pixelExact, palettes[0], caps.colorMode, defaultColorScale)
+			wantFg := pixelColor(evalMandelbrot(r, vp.subpixelYToImag(row*2+1, h*2), maxIter), pixelExact, palettes[0], caps.colorMode, defaultColorScale)
 
 			if bg != wantBg || fg != wantFg {
 				t.Fatalf("cell (%d,%d): got (bg=%v, fg=%v), want (bg=%v, fg=%v)", x, row, bg, fg, wantBg, wantFg)
@@ -319,12 +312,12 @@ func TestPanBufferOnlyRecalculatesNewlyVisiblePixels(t *testing.T) {
 		t.Fatalf("pan refine: completed=%v computed=%d, want 1..%d", completed, computed2, maxNewlyVisible)
 	}
 
-	// Final buffer must match a fresh full computation pixel-for-pixel.
+	// Final buffer must match a fresh full computation (allowing tiny float rounding on high-iteration chaotic points).
 	fresh := newFrameBuffer(termW, subH, vp2)
 	refineBuffer(fresh, nil, nil)
 	for i := range buf2.vals {
-		if buf2.vals[i] != fresh.vals[i] || buf2.states[i] != pixelExact {
-			t.Fatalf("pixel %d mismatch after pan: got (val=%d, state=%v), want (val=%d, state=exact)",
+		if buf2.states[i] != pixelExact || (buf2.vals[i] < 0) != (fresh.vals[i] < 0) || math.Abs(float64(buf2.vals[i]-fresh.vals[i])) > 0.1 {
+			t.Fatalf("pixel %d mismatch after pan: got (val=%v, state=%v), want (val=%v, state=exact)",
 				i, buf2.vals[i], buf2.states[i], fresh.vals[i])
 		}
 	}
@@ -370,7 +363,7 @@ func TestZoomInRendersPreviewThenRefinesToExact(t *testing.T) {
 	refineBuffer(fresh, nil, nil)
 	for i := range buf2.vals {
 		if buf2.vals[i] != fresh.vals[i] || buf2.states[i] != pixelExact {
-			t.Fatalf("pixel %d mismatch after zoom refine: got (val=%d, state=%v), want (val=%d, state=exact)",
+			t.Fatalf("pixel %d mismatch after zoom refine: got (val=%v, state=%v), want (val=%v, state=exact)",
 				i, buf2.vals[i], buf2.states[i], fresh.vals[i])
 		}
 	}
@@ -534,7 +527,7 @@ func TestDrawHelpOverlayRendersBoxAndTitle(t *testing.T) {
 	sim.SetSize(80, 24)
 
 	buf := newFrameBuffer(80, 48, defaultViewport())
-	presentBuffer(sim, buf, true, "", selectionBox{})
+	presentBuffer(sim, buf, true, "", selectionBox{}, palettes[0], colorMode256, defaultColorScale)
 
 	// Verify top-left corner of centered 54x18 box is at (13, 3).
 	x0, y0 := (80-54)/2, (24-(len(helpEntries)+4))/2
@@ -603,7 +596,7 @@ func TestAspectRatioFittingAndInteractiveTuning(t *testing.T) {
 	if !almostEqual(vp.width()/vp.height(), wantScreenAspect) {
 		t.Fatalf("viewport aspect after ']' = %v, want %v", vp.width()/vp.height(), wantScreenAspect)
 	}
-	if _, status, _ := app.overlayState(); !containsSubstr(status, "Char aspect:") {
+	if _, status, _, _, _, _ := app.overlayState(); !containsSubstr(status, "Char aspect:") {
 		t.Fatalf("expected status pill after ']', got %q", status)
 	}
 
@@ -664,8 +657,8 @@ func TestMarianiSilverSkipsBlackInterior(t *testing.T) {
 		t.Fatalf("black interior computed = %d, want only perimeter %d (out of %d total)", computed, wantPerimeter, w*h)
 	}
 	for i := range buf.vals {
-		if buf.vals[i] != maxIter || buf.states[i] != pixelExact {
-			t.Fatalf("pixel %d: got (val=%d, state=%v), want (%d, exact)", i, buf.vals[i], buf.states[i], maxIter)
+		if buf.vals[i] >= 0 || buf.states[i] != pixelExact {
+			t.Fatalf("pixel %d: got (val=%v, state=%v), want (<0, exact)", i, buf.vals[i], buf.states[i])
 		}
 	}
 
@@ -675,7 +668,7 @@ func TestMarianiSilverSkipsBlackInterior(t *testing.T) {
 	refineBuffer(wideBuf, nil, nil)
 	convergentFound := false
 	for _, v := range wideBuf.vals {
-		if v == maxIter {
+		if v < 0 {
 			convergentFound = true
 			break
 		}
@@ -700,7 +693,7 @@ func TestBoxZoomClampsToLargerDimensionAndDrawsMarquee(t *testing.T) {
 	if !app.handleMouseEvent(tcell.NewEventMouse(35, 19, tcell.ButtonPrimary, tcell.ModAlt), w, h) {
 		t.Fatalf("expected Alt+Left drag to update marquee")
 	}
-	_, _, sel := app.overlayState()
+	_, _, sel, _, _, _ := app.overlayState()
 	if !sel.active || sel.x0 != 30 || sel.y0 != 4 || sel.x1 != 35 || sel.y1 != 19 {
 		t.Fatalf("unexpected marquee state: %+v", sel)
 	}
@@ -713,7 +706,7 @@ func TestBoxZoomClampsToLargerDimensionAndDrawsMarquee(t *testing.T) {
 	defer sim.Fini()
 	sim.SetSize(w, h)
 	buf := newFrameBuffer(w, h*2, orig)
-	presentBuffer(sim, buf, false, "", sel)
+	presentBuffer(sim, buf, false, "", sel, palettes[0], colorMode256, defaultColorScale)
 	if ch, _, _, _ := sim.GetContent(30, 4); ch != '┌' {
 		t.Fatalf("expected marquee top-left '┌' at (30,4), got %q", ch)
 	}
@@ -725,7 +718,7 @@ func TestBoxZoomClampsToLargerDimensionAndDrawsMarquee(t *testing.T) {
 	if !app.handleMouseEvent(tcell.NewEventMouse(35, 19, tcell.ButtonNone, tcell.ModAlt), w, h) {
 		t.Fatalf("expected Alt+Left release to zoom into box")
 	}
-	_, _, selAfter := app.overlayState()
+	_, _, selAfter, _, _, _ := app.overlayState()
 	if selAfter.active {
 		t.Fatalf("expected marquee to clear on release")
 	}
@@ -772,7 +765,7 @@ func TestMaxZoomReachedAlert(t *testing.T) {
 	if !redraw {
 		t.Fatalf("expected redraw to show max zoom alert")
 	}
-	if _, status, _ := app.overlayState(); !containsSubstr(status, "Max zoom reached") {
+	if _, status, _, _, _, _ := app.overlayState(); !containsSubstr(status, "Max zoom reached") {
 		t.Fatalf("expected max zoom status alert on key zoom, got %q", status)
 	}
 
@@ -783,7 +776,7 @@ func TestMaxZoomReachedAlert(t *testing.T) {
 	if !app.handleMouseEvent(tcell.NewEventMouse(40, 12, tcell.WheelUp, tcell.ModNone), w, h) {
 		t.Fatalf("expected redraw to show max zoom alert on WheelUp")
 	}
-	if _, status, _ := app.overlayState(); !containsSubstr(status, "Max zoom reached") {
+	if _, status, _, _, _, _ := app.overlayState(); !containsSubstr(status, "Max zoom reached") {
 		t.Fatalf("expected max zoom status alert on WheelUp, got %q", status)
 	}
 }
@@ -835,5 +828,225 @@ func TestDoubleDoublePrecisionAndDeepZoom(t *testing.T) {
 	reused := buf2.reprojectFrom(buf1)
 	if reused != 14*16 {
 		t.Fatalf("deep zoom pan reused = %d, want %d", reused, 14*16)
+	}
+}
+
+func TestPalettesAndSmoothColoringAcrossColorModes(t *testing.T) {
+	// Escaping point should yield a continuous non-negative smooth value.
+	v1 := evalMandelbrot(0.5, 0.5, maxIter)
+	v2 := evalMandelbrot(0.55, 0.5, maxIter)
+	if v1 < 0 || v2 < 0 {
+		t.Fatalf("expected escaping points to have smooth >= 0, got %v, %v", v1, v2)
+	}
+	if v1 == v2 {
+		t.Fatalf("expected smooth escape to distinguish divergence speed: both %v", v1)
+	}
+
+	// Converged point should yield < 0 and always render black in every palette and mode.
+	vc := evalMandelbrot(-0.5, 0.0, maxIter)
+	if vc >= 0 {
+		t.Fatalf("expected converged point < 0, got %v", vc)
+	}
+
+	modes := []colorMode{colorMode16, colorMode256, colorModeTrueColor}
+	for _, pal := range palettes {
+		for _, mode := range modes {
+			if got := pal.colorForSmooth(vc, mode, defaultColorScale); got != tcell.ColorBlack {
+				t.Fatalf("palette %s (%s): converged color = %v, want Black", pal.name, mode, got)
+			}
+			c := pal.colorForSmooth(v1, mode, defaultColorScale)
+			if c == tcell.ColorDefault {
+				t.Fatalf("palette %s (%s): unexpected default color for escaped point", pal.name, mode)
+			}
+		}
+	}
+
+	// Verify 'c' / 'C' cycles palettes without bumping viewport generation.
+	app := newAppState()
+	app.setCaps(terminalCaps{colors: 1 << 24, colorMode: colorModeTrueColor})
+	gen0 := app.generation()
+	auroraIdx := paletteIndexByName("Aurora")
+	_, _, _, startPal, _, _ := app.overlayState()
+	if startPal != auroraIdx {
+		t.Fatalf("expected truecolor default palette Aurora (%d), got %d", auroraIdx, startPal)
+	}
+
+	redraw, quit := app.handleKeyEvent(tcell.NewEventKey(tcell.KeyRune, 'c', tcell.ModNone), 80, 24)
+	if !redraw || quit {
+		t.Fatalf("expected 'c' to trigger redraw without quitting")
+	}
+	if app.generation() != gen0 {
+		t.Fatalf("cycling palette should not bump viewport generation")
+	}
+	wantNext := (auroraIdx + 1) % len(palettes)
+	_, status, _, palIdx, mode, _ := app.overlayState()
+	if palIdx != wantNext || mode != colorModeTrueColor || !containsSubstr(status, palettes[wantNext].name) {
+		t.Fatalf("after 'c': palIdx=%d mode=%s status=%q", palIdx, mode, status)
+	}
+
+	// 'C' cycles backward to Aurora.
+	app.handleKeyEvent(tcell.NewEventKey(tcell.KeyRune, 'C', tcell.ModShift), 80, 24)
+	_, _, _, palIdx2, _, _ := app.overlayState()
+	if palIdx2 != auroraIdx {
+		t.Fatalf("after 'C': palIdx=%d, want %d", palIdx2, auroraIdx)
+	}
+
+	// Verify 16-color terminals default to Ocean and -color flag overrides work.
+	c16 := parseColorModeFlag("16", terminalCaps{colors: 1 << 24, colorMode: colorModeTrueColor})
+	app.setCaps(c16)
+	_, _, _, pal16, mode16, _ := app.overlayState()
+	if mode16 != colorMode16 || pal16 != paletteIndexByName("Ocean") {
+		t.Fatalf("16-color default: mode=%s pal=%d", mode16, pal16)
+	}
+}
+
+func TestParallelRefineMatchesSequential(t *testing.T) {
+	vp := defaultViewport()
+	w, h := 80, 60
+
+	seq := newFrameBuffer(w, h, vp)
+	okSeq, _ := refineBufferParallel(seq, 1, nil, nil)
+	if !okSeq {
+		t.Fatalf("sequential refine did not complete")
+	}
+
+	par := newFrameBuffer(w, h, vp)
+	flushes := 0
+	okPar, _ := refineBufferParallel(par, 4, func() { flushes++ }, nil)
+	if !okPar {
+		t.Fatalf("parallel refine did not complete")
+	}
+	if flushes < 1 {
+		t.Fatalf("expected at least 1 flush from parallel refine")
+	}
+
+	for i := range seq.vals {
+		if seq.vals[i] != par.vals[i] || par.states[i] != pixelExact {
+			t.Fatalf("pixel %d mismatch: par=(%v,%v), seq=(%v,%v)", i, par.vals[i], par.states[i], seq.vals[i], seq.states[i])
+		}
+	}
+}
+
+func TestAdaptiveMaxIterAndColorDensity(t *testing.T) {
+	baseIter := effectiveMaxIter(defaultViewport(), 0)
+	deepVP := newViewportCenter(ddFromFloat(-0.7436), ddFromFloat(0.1318), 1e-12, 1e-12)
+	deepIter := effectiveMaxIter(deepVP, 0)
+	if !(deepIter > baseIter) {
+		t.Fatalf("expected deeper zoom to increase maxIter: deep=%d <= base=%d", deepIter, baseIter)
+	}
+
+	app := newAppState()
+	gen0 := app.generation()
+
+	// '.' increases color density without bumping viewport generation.
+	app.handleKeyEvent(tcell.NewEventKey(tcell.KeyRune, '.', tcell.ModNone), 80, 24)
+	if app.generation() != gen0 {
+		t.Fatalf("color density change should not bump viewport generation")
+	}
+	_, status, _, _, _, scale := app.overlayState()
+	if !(scale > defaultColorScale) || !containsSubstr(status, "Color density:") {
+		t.Fatalf("after '.': scale=%v status=%q", scale, status)
+	}
+
+	// 'i' increases max iterations and bumps generation.
+	app.handleKeyEvent(tcell.NewEventKey(tcell.KeyRune, 'i', tcell.ModNone), 80, 24)
+	if app.generation() == gen0 {
+		t.Fatalf("'i' should bump viewport generation to re-evaluate converged pixels")
+	}
+	_, _, targetIter, _, iterStatus, _, _, _, _ := app.snapshotState()
+	if targetIter != baseIter+iterStep || !containsSubstr(iterStatus, "Max iterations:") {
+		t.Fatalf("after 'i': targetIter=%d status=%q", targetIter, iterStatus)
+	}
+}
+
+func TestAdaptiveEdgeSupersampling(t *testing.T) {
+	vp := defaultViewport()
+	w, h := 40, 40
+	buf := newFrameBuffer(w, h, vp)
+	refineBuffer(buf, nil, nil)
+
+	completed, ssCount := supersampleEdges(buf, 4, nil, nil)
+	if !completed || !buf.ssDone {
+		t.Fatalf("expected supersampleEdges to complete")
+	}
+	if ssCount == 0 || ssCount >= w*h {
+		t.Fatalf("expected only edge subset to be supersampled, got %d/%d", ssCount, w*h)
+	}
+
+	// Second call is a no-op once ssDone is true.
+	_, ssAgain := supersampleEdges(buf, 4, nil, nil)
+	if ssAgain != 0 {
+		t.Fatalf("expected 0 work on repeated supersampleEdges, got %d", ssAgain)
+	}
+
+	// Panning reuses existing supersampled edge pixels.
+	vp2 := vp.pannedByCells(-2, 0, w, h/2)
+	buf2 := newFrameBuffer(w, h, vp2)
+	buf2.reprojectFrom(buf)
+	reusedSS := 0
+	for _, ok := range buf2.hasSS {
+		if ok {
+			reusedSS++
+		}
+	}
+	if reusedSS == 0 {
+		t.Fatalf("expected pan reprojection to reuse supersampled edge pixels")
+	}
+
+	// RGB averaging of mixed converged + escaped sub-samples produces a blended intermediate color.
+	mixed := [4]float32{smoothConverged, smoothConverged, 10.0, 10.0}
+	cMixed := palettes[0].colorForSmoothSS(mixed, defaultColorScale)
+	cFull := palettes[0].colorForSmooth(10.0, colorModeTrueColor, defaultColorScale)
+	if cMixed == tcell.ColorBlack || cMixed == cFull {
+		t.Fatalf("expected blended intermediate RGB color, got %v (full=%v)", cMixed, cFull)
+	}
+}
+
+func TestHSVInterpolationShortestArc(t *testing.T) {
+	// Interpolating from 350 deg (red-pink) to 20 deg (orange) should cross 0 deg (red),
+	// not wrap the long way through green/blue.
+	stops := []hsvStop{{350, 1.0, 1.0}, {20, 1.0, 1.0}}
+	r, g, b := sampleHSVValues(stops, 0.5)
+	if r < 240 || g > 40 || b > 40 {
+		t.Fatalf("HSV midpoint (350->20) = (%d,%d,%d), expected bright red near (255,0,0)", r, g, b)
+	}
+
+	// Zoom-depth color damping decreases gently as zoom gets deeper.
+	s0 := effectiveColorScale(defaultViewport(), 1.0)
+	sDeep := effectiveColorScale(newViewportCenter(ddFromFloat(-0.74), ddFromFloat(0.13), 1e-12, 1e-12), 1.0)
+	if !(sDeep < s0 && sDeep > 0.3) {
+		t.Fatalf("expected gentle zoom-depth damping: default=%v, deep=%v", s0, sDeep)
+	}
+}
+
+func TestCLIFlagHelpersAndStartupOptions(t *testing.T) {
+	re, im, err := parseCenterFlag(" -0.7436438870371587 , 0.13182590420531197 ")
+	if err != nil || !almostEqual(re, -0.7436438870371587) || !almostEqual(im, 0.13182590420531197) {
+		t.Fatalf("parseCenterFlag failed: re=%v im=%v err=%v", re, im, err)
+	}
+	if _, _, err := parseCenterFlag("bad"); err == nil {
+		t.Fatalf("expected parseCenterFlag error on malformed input")
+	}
+
+	if idx, ok := findPaletteIndex("sunset"); !ok || palettes[idx].name != "Sunset" {
+		t.Fatalf("findPaletteIndex('sunset') = (%d, %v)", idx, ok)
+	}
+	if bm, ok := findBookmark("SEAHORSE"); !ok || bm.name != "seahorse" {
+		t.Fatalf("findBookmark('SEAHORSE') = (%+v, %v)", bm, ok)
+	}
+
+	app := newAppState()
+	app.setCaps(terminalCaps{colors: 1 << 24, colorMode: colorModeTrueColor})
+	app.applyStartupOptions(80, 24, true, -0.7436, 0.1318, 1000, paletteIndexByName("Fire"), 3500)
+	_, _, targetIter, _, _, _, palIdx, _, _ := app.snapshotState()
+	vp := app.viewportSnapshot()
+	if !almostEqual(vp.cx.float64(), -0.7436) || !almostEqual(vp.cy.float64(), 0.1318) {
+		t.Fatalf("unexpected startup center: (%v, %v)", vp.cx.float64(), vp.cy.float64())
+	}
+	if !almostEqual(vp.height(), 2.0/1000.0) {
+		t.Fatalf("unexpected startup zoom height: %v, want %v", vp.height(), 2.0/1000.0)
+	}
+	if palettes[palIdx].name != "Fire" || targetIter != 3500 {
+		t.Fatalf("unexpected startup palette/iter: pal=%s iter=%d", palettes[palIdx].name, targetIter)
 	}
 }

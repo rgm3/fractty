@@ -4,9 +4,13 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"math"
 	"os"
+	"runtime"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -42,12 +46,169 @@ const (
 	statusDisplayDuration = 2 * time.Second
 
 	maxIter                  = 1000
+	minMaxIter               = 200
+	maxMaxIter               = 12000
+	iterStep                 = 500
+	bailoutSq                = 256.0
+	smoothConverged          = float32(-1.0)
 	progressiveFlushInterval = 33 * time.Millisecond
+	renderTileSize           = 24
+
+	defaultColorScale = 1.0
+	colorScaleFactor  = 1.25
+	minColorScale     = 0.05
+	maxColorScale     = 16.0
 )
 
 var quit chan struct{}
 
+func parseColorModeFlag(val string, detected terminalCaps) terminalCaps {
+	switch val {
+	case "16":
+		return terminalCaps{colors: 16, colorMode: colorMode16}
+	case "256":
+		return terminalCaps{colors: 256, colorMode: colorMode256}
+	case "truecolor", "24bit":
+		return terminalCaps{colors: 1 << 24, colorMode: colorModeTrueColor}
+	default:
+		return detected
+	}
+}
+
+type bookmark struct {
+	name   string
+	re, im float64
+	zoom   float64
+	desc   string
+}
+
+var builtinBookmarks = []bookmark{
+	{name: "seahorse", re: -0.7436438870371587, im: 0.13182590420531197, zoom: 1e4, desc: "Seahorse Valley spirals"},
+	{name: "elephant", re: 0.275, im: 0.006, zoom: 500, desc: "Elephant Valley trunks"},
+	{name: "triple-spiral", re: -0.088, im: 0.654, zoom: 250, desc: "Triple Spiral Valley"},
+	{name: "scepter", re: -1.368, im: 0.005, zoom: 400, desc: "Scepter / Needle"},
+	{name: "minibrot", re: -1.768778833, im: -0.001738996, zoom: 2e5, desc: "Period-2 antenna minibrot"},
+}
+
+func findBookmark(name string) (bookmark, bool) {
+	needle := strings.ToLower(strings.TrimSpace(name))
+	for _, b := range builtinBookmarks {
+		if b.name == needle {
+			return b, true
+		}
+	}
+	return bookmark{}, false
+}
+
+func findPaletteIndex(name string) (int, bool) {
+	needle := strings.ToLower(strings.TrimSpace(name))
+	for i, p := range palettes {
+		if strings.ToLower(p.name) == needle {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+func parseCenterFlag(val string) (float64, float64, error) {
+	parts := strings.Split(strings.TrimSpace(val), ",")
+	if len(parts) != 2 {
+		return 0, 0, fmt.Errorf("center must be in re,im format (e.g. -0.7436,0.1318)")
+	}
+	re, err := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
+	if err != nil {
+		return 0, 0, fmt.Errorf("invalid real coordinate %q: %w", parts[0], err)
+	}
+	im, err := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+	if err != nil {
+		return 0, 0, fmt.Errorf("invalid imaginary coordinate %q: %w", parts[1], err)
+	}
+	return re, im, nil
+}
+
+func viewportFromCenterZoom(re, im, zoom float64, w, h int, charAspect float64) viewport {
+	if zoom <= 0 {
+		zoom = 1.0
+	}
+	spanY := 2.0 / zoom
+	if spanY < minViewportSpan {
+		spanY = minViewportSpan
+	}
+	if spanY > maxViewportSpan {
+		spanY = maxViewportSpan
+	}
+	screenAspect := 1.5
+	if w > 0 && h > 0 && charAspect > 0 {
+		screenAspect = (float64(w) / float64(h)) * charAspect
+	}
+	spanX := spanY * screenAspect
+	if spanX < minViewportSpan {
+		spanX = minViewportSpan
+	}
+	return newViewportCenter(ddFromFloat(re), ddFromFloat(im), spanX, spanY)
+}
+
 func main() {
+	colorFlag := flag.String("color", "auto", "Color mode override: auto, 16, 256, or truecolor")
+	paletteFlag := flag.String("palette", "", "Initial color palette name")
+	centerFlag := flag.String("center", "", "Initial center coordinate as re,im")
+	zoomFlag := flag.Float64("zoom", 0, "Initial zoom magnification (e.g. 1, 1000, 1e6)")
+	bookmarkFlag := flag.String("bookmark", "", "Launch at a built-in bookmark")
+	iterFlag := flag.Int("iter", 0, "Override initial iteration limit")
+
+	flag.Usage = func() {
+		fmt.Fprintf(os.Stderr, "fractty - interactive Mandelbrot set explorer in your terminal\n\n")
+		fmt.Fprintf(os.Stderr, "Usage: fractty [options]\n\n")
+		fmt.Fprintf(os.Stderr, "Options:\n")
+		fmt.Fprintf(os.Stderr, "  --color <mode>       Color mode: auto, 16, 256, or truecolor (default \"auto\")\n")
+		fmt.Fprintf(os.Stderr, "  --palette <name>     Initial palette (Aurora, Ocean, Fire, Twilight, Emerald, Spectrum, Grayscale)\n")
+		fmt.Fprintf(os.Stderr, "  --center <re,im>     Center coordinate (e.g. --center -0.7436,0.1318)\n")
+		fmt.Fprintf(os.Stderr, "  --zoom <factor>      Zoom magnification relative to default view (e.g. --zoom 1e4)\n")
+		fmt.Fprintf(os.Stderr, "  --bookmark <name>    Jump to a built-in location (seahorse, elephant, triple-spiral, scepter, minibrot)\n")
+		fmt.Fprintf(os.Stderr, "  --iter <n>           Override initial max iterations (200..12000)\n")
+		fmt.Fprintf(os.Stderr, "  --help, -h           Show this help message and exit\n")
+		fmt.Fprintf(os.Stderr, "\nPress '?' inside fractty for interactive keyboard and mouse controls.\n")
+	}
+	flag.Parse()
+
+	var hasCustomCenter bool
+	var startRe, startIm float64
+	startZoom := *zoomFlag
+
+	if *bookmarkFlag != "" {
+		bm, ok := findBookmark(*bookmarkFlag)
+		if !ok {
+			fmt.Fprintf(os.Stderr, "Unknown bookmark %q. Available: seahorse, elephant, triple-spiral, scepter, minibrot\n", *bookmarkFlag)
+			os.Exit(2)
+		}
+		startRe, startIm = bm.re, bm.im
+		hasCustomCenter = true
+		if startZoom <= 0 {
+			startZoom = bm.zoom
+		}
+	}
+	if *centerFlag != "" {
+		re, im, err := parseCenterFlag(*centerFlag)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(2)
+		}
+		startRe, startIm = re, im
+		hasCustomCenter = true
+	}
+	if hasCustomCenter && startZoom <= 0 {
+		startZoom = 1.0
+	}
+	var startPaletteIdx = -1
+	if *paletteFlag != "" {
+		idx, ok := findPaletteIndex(*paletteFlag)
+		if !ok {
+			fmt.Fprintf(os.Stderr, "Unknown palette %q. Available: Aurora, Ocean, Fire, Twilight, Emerald, Spectrum, Grayscale\n", *paletteFlag)
+			os.Exit(2)
+		}
+		startPaletteIdx = idx
+	}
+
 	tcell.SetEncodingFallback(tcell.EncodingFallbackASCII)
 	s, e := tcell.NewScreen()
 	if e != nil {
@@ -77,8 +238,9 @@ func main() {
 	}
 
 	app := newAppState()
+	app.setCaps(parseColorModeFlag(*colorFlag, detectTerminalCaps(s)))
 	w, h := s.Size()
-	app.resetForSize(w, h)
+	app.applyStartupOptions(w, h, hasCustomCenter, startRe, startIm, startZoom, startPaletteIdx, *iterFlag)
 	go pollEvents(s, app, triggerRedraw)
 
 	triggerRedraw()
@@ -232,11 +394,19 @@ func (v viewport) subpixelYToImag(py, subH int) float64 {
 }
 
 func (v viewport) subpixelXToRealDD(px, w int) dd {
-	return ddAddFloat(v.cx, ((float64(px)+0.5)/float64(w)-0.5)*v.spanX)
+	return v.subpixelFracXToRealDD(float64(px)+0.5, w)
 }
 
 func (v viewport) subpixelYToImagDD(py, subH int) dd {
-	return ddAddFloat(v.cy, ((float64(py)+0.5)/float64(subH)-0.5)*v.spanY)
+	return v.subpixelFracYToImagDD(float64(py)+0.5, subH)
+}
+
+func (v viewport) subpixelFracXToRealDD(px float64, w int) dd {
+	return ddAddFloat(v.cx, (px/float64(w)-0.5)*v.spanX)
+}
+
+func (v viewport) subpixelFracYToImagDD(py float64, subH int) dd {
+	return ddAddFloat(v.cy, (py/float64(subH)-0.5)*v.spanY)
 }
 
 // cellToComplex maps a terminal cell (x, y) to the complex coordinate at the center of that cell.
@@ -331,23 +501,53 @@ const (
 // for a specific viewport so pans only compute newly exposed regions and zooms can
 // immediately display a resampled preview while full-resolution pixels fill in.
 type frameBuffer struct {
-	w, h   int
-	vp     viewport
-	vals   []int16
-	states []pixelState
+	w, h    int
+	vp      viewport
+	maxIter int
+	vals    []float32    // < 0 means converged (in set); >= 0 is smooth continuous escape count
+	states  []pixelState // pixelEmpty, pixelApprox, or pixelExact
+	ssVals  [][4]float32 // 2x2 supersampled smooth values for anti-aliased edge pixels
+	hasSS   []bool       // true when ssVals[i] has been computed for this viewport
+	ssDone  bool         // true when the edge supersampling pass has completed
+}
+
+func effectiveMaxIter(vp viewport, iterBonus int) int {
+	depth := 0.0
+	span := math.Min(vp.spanX, vp.spanY)
+	if span > 0 && span < 1.0 {
+		depth = -math.Log10(span)
+	}
+	iters := maxIter + int(depth*250.0) + iterBonus
+	if iters < minMaxIter {
+		iters = minMaxIter
+	}
+	if iters > maxMaxIter {
+		iters = maxMaxIter
+	}
+	return iters
 }
 
 func newFrameBuffer(w, h int, vp viewport) *frameBuffer {
+	return newFrameBufferWithIter(w, h, vp, effectiveMaxIter(vp, 0))
+}
+
+func newFrameBufferWithIter(w, h int, vp viewport, limit int) *frameBuffer {
+	if limit < minMaxIter {
+		limit = minMaxIter
+	}
 	if w <= 0 || h <= 0 {
-		return &frameBuffer{vp: vp}
+		return &frameBuffer{vp: vp, maxIter: limit}
 	}
 	n := w * h
 	return &frameBuffer{
-		w:      w,
-		h:      h,
-		vp:     vp,
-		vals:   make([]int16, n),
-		states: make([]pixelState, n),
+		w:       w,
+		h:       h,
+		vp:      vp,
+		maxIter: limit,
+		vals:    make([]float32, n),
+		states:  make([]pixelState, n),
+		ssVals:  make([][4]float32, n),
+		hasSS:   make([]bool, n),
 	}
 }
 
@@ -417,9 +617,17 @@ func (dst *frameBuffer) reprojectFrom(src *frameBuffer) int {
 				continue
 			}
 			dstIdx := dstRow + x
-			dst.vals[dstIdx] = src.vals[srcRow+ix]
-			if srcState == pixelExact && yExact && srcXExact[x] {
+			val := src.vals[srcRow+ix]
+			dst.vals[dstIdx] = val
+			// Preserve pixelExact on 1:1 pan reuse. If maxIter increased, already-escaped
+			// pixels (val >= 0) stay exact while converged pixels (< 0) are re-evaluated.
+			iterCompatible := dst.maxIter == src.maxIter || (dst.maxIter > src.maxIter && val >= 0)
+			if srcState == pixelExact && yExact && srcXExact[x] && iterCompatible {
 				dst.states[dstIdx] = pixelExact
+				if dst.maxIter == src.maxIter && src.hasSS[srcRow+ix] {
+					dst.ssVals[dstIdx] = src.ssVals[srcRow+ix]
+					dst.hasSS[dstIdx] = true
+				}
 			} else {
 				dst.states[dstIdx] = pixelApprox
 			}
@@ -429,11 +637,11 @@ func (dst *frameBuffer) reprojectFrom(src *frameBuffer) int {
 	return populated
 }
 
-func pixelColor(val int16, state pixelState) tcell.Color {
-	if state == pixelEmpty || int(val) >= maxIter {
+func pixelColor(val float32, state pixelState, pal colorPalette, mode colorMode, colorScale float64) tcell.Color {
+	if state == pixelEmpty || val < 0 {
 		return tcell.ColorBlack
 	}
-	return asColor(int(val))
+	return pal.colorForSmooth(val, mode, colorScale)
 }
 
 type selectionBox struct {
@@ -441,7 +649,7 @@ type selectionBox struct {
 	x0, y0, x1, y1 int
 }
 
-func presentBuffer(s tcell.Screen, buf *frameBuffer, showHelp bool, status string, sel selectionBox) {
+func presentBuffer(s tcell.Screen, buf *frameBuffer, showHelp bool, status string, sel selectionBox, pal colorPalette, mode colorMode, colorScale float64) {
 	if buf == nil || buf.w <= 0 || buf.h <= 0 {
 		return
 	}
@@ -458,12 +666,24 @@ func presentBuffer(s tcell.Screen, buf *frameBuffer, showHelp bool, status strin
 	const gl = '▄' // U+2584 Lower half block
 	st := tcell.StyleDefault
 
+	effScale := effectiveColorScale(buf.vp, colorScale)
 	for row := 0; row < rows; row++ {
 		topRow := (row * 2) * buf.w
 		botRow := (row*2 + 1) * buf.w
 		for x := 0; x < cols; x++ {
-			bg := pixelColor(buf.vals[topRow+x], buf.states[topRow+x])
-			fg := pixelColor(buf.vals[botRow+x], buf.states[botRow+x])
+			ti := topRow + x
+			bi := botRow + x
+			var bg, fg tcell.Color
+			if mode == colorModeTrueColor && buf.hasSS[ti] {
+				bg = pal.colorForSmoothSS(buf.ssVals[ti], effScale)
+			} else {
+				bg = pixelColor(buf.vals[ti], buf.states[ti], pal, mode, effScale)
+			}
+			if mode == colorModeTrueColor && buf.hasSS[bi] {
+				fg = pal.colorForSmoothSS(buf.ssVals[bi], effScale)
+			} else {
+				fg = pixelColor(buf.vals[bi], buf.states[bi], pal, mode, effScale)
+			}
 			s.SetContent(x, row, gl, nil, st.Background(bg).Foreground(fg))
 		}
 	}
@@ -556,6 +776,8 @@ var helpEntries = []helpEntry{
 	{key: "Zoom in/out", desc: "z, +, PgUp  /  x, -, PgDn"},
 	{key: "Fast zoom", desc: "Z (in)  /  X (out)"},
 	{key: "Char aspect", desc: "[ / ] (tweak cell W:H ratio)"},
+	{key: "Palette", desc: "c / C (cycle)  , / . (density)"},
+	{key: "Iterations", desc: "i / I (more / fewer iterations)"},
 	{key: "Reset view", desc: "r / 0 / Home"},
 	{key: "---", desc: ""},
 	{key: "Left click", desc: "Center & zoom in (2x)"},
@@ -682,15 +904,32 @@ func drawHelpOverlay(s tcell.Screen) {
 }
 
 // refineBuffer computes all non-exact pixels in buf using Mariani-Silver
-// rectangle subdivision: if every pixel on a rectangle's perimeter is in the
-// Mandelbrot set (convergent/black), the simply-connected interior is filled
-// immediately without iterating interior pixels. Already-exact pixels (e.g.
-// from a pan) are skipped in O(1).
+// rectangle subdivision distributed across available CPU cores.
+// Already-exact pixels (e.g. from a pan) are skipped in O(1).
 // It periodically flushes progress via flush and aborts early if isCancelled returns true.
 // Returns (completed, computedPixels).
 func refineBuffer(buf *frameBuffer, flush func(), isCancelled func() bool) (bool, int) {
+	return refineBufferParallel(buf, runtime.NumCPU(), flush, isCancelled)
+}
+
+type tileRect struct {
+	x0, y0, x1, y1 int
+}
+
+type tileResult struct {
+	rect      tileRect
+	vals      []float32
+	states    []pixelState
+	computed  int
+	completed bool
+}
+
+func refineBufferParallel(buf *frameBuffer, workers int, flush func(), isCancelled func() bool) (bool, int) {
 	if buf == nil || buf.w <= 0 || buf.h <= 0 {
 		return true, 0
+	}
+	if workers < 1 {
+		workers = 1
 	}
 
 	computed := 0
@@ -708,9 +947,273 @@ func refineBuffer(buf *frameBuffer, flush func(), isCancelled func() bool) (bool
 		}
 	}
 
-	completed := refineRect(buf, 0, 0, buf.w, buf.h, &computed, &dirty, maybeFlush, isCancelled)
+	// Small buffers or single-core: run directly on the calling goroutine.
+	if workers == 1 || buf.w <= 4 || buf.h <= 4 {
+		completed := refineRect(buf, 0, 0, buf.w, buf.h, &computed, &dirty, maybeFlush, isCancelled)
+		maybeFlush(true)
+		return completed, computed
+	}
+
+	if isCancelled != nil && isCancelled() {
+		return false, 0
+	}
+
+	// Fast top-level perimeter check: if the entire viewport is inside a black region,
+	// fill the interior immediately without spawning tile workers.
+	deep := buf.vp.needsDeepPrecision()
+	limit := buf.maxIter
+	evalAt := func(x, y int) float32 {
+		if deep {
+			return evalMandelbrotDD(buf.vp.subpixelXToRealDD(x, buf.w), buf.vp.subpixelYToImagDD(y, buf.h), limit)
+		}
+		return evalMandelbrot(buf.vp.subpixelXToReal(x, buf.w), buf.vp.subpixelYToImag(y, buf.h), limit)
+	}
+
+	allConvergent := true
+	evalBorder := func(x, y int) {
+		idx := y*buf.w + x
+		if buf.states[idx] != pixelExact {
+			buf.vals[idx] = evalAt(x, y)
+			buf.states[idx] = pixelExact
+			computed++
+			dirty = true
+		}
+		if buf.vals[idx] >= 0 {
+			allConvergent = false
+		}
+	}
+	for x := 0; x < buf.w; x++ {
+		evalBorder(x, 0)
+		evalBorder(x, buf.h-1)
+	}
+	for y := 1; y < buf.h-1; y++ {
+		evalBorder(0, y)
+		evalBorder(buf.w-1, y)
+	}
+
+	if allConvergent {
+		for y := 1; y < buf.h-1; y++ {
+			row := y * buf.w
+			for x := 1; x < buf.w-1; x++ {
+				idx := row + x
+				if buf.states[idx] != pixelExact {
+					buf.vals[idx] = smoothConverged
+					buf.states[idx] = pixelExact
+					dirty = true
+				}
+			}
+		}
+		maybeFlush(true)
+		return true, computed
+	}
+
+	// Partition the strict interior into tiles, skipping tiles that are already 100% exact.
+	var tiles []tileRect
+	for ty := 1; ty < buf.h-1; ty += renderTileSize {
+		y1 := ty + renderTileSize
+		if y1 > buf.h-1 {
+			y1 = buf.h - 1
+		}
+		for tx := 1; tx < buf.w-1; tx += renderTileSize {
+			x1 := tx + renderTileSize
+			if x1 > buf.w-1 {
+				x1 = buf.w - 1
+			}
+			needsWork := false
+			for y := ty; y < y1 && !needsWork; y++ {
+				row := y * buf.w
+				for x := tx; x < x1; x++ {
+					if buf.states[row+x] != pixelExact {
+						needsWork = true
+						break
+					}
+				}
+			}
+			if needsWork {
+				tiles = append(tiles, tileRect{x0: tx, y0: ty, x1: x1, y1: y1})
+			}
+		}
+	}
+
+	if len(tiles) == 0 {
+		maybeFlush(true)
+		return true, computed
+	}
+	if len(tiles) == 1 {
+		t := tiles[0]
+		completed := refineRect(buf, t.x0, t.y0, t.x1, t.y1, &computed, &dirty, maybeFlush, isCancelled)
+		maybeFlush(true)
+		return completed, computed
+	}
+
+	// Snapshot per-tile initial state so workers operate on isolated buffers (zero data races).
+	type tileTask struct {
+		rect   tileRect
+		vals   []float32
+		states []pixelState
+	}
+	tasks := make([]tileTask, len(tiles))
+	for i, r := range tiles {
+		tw, th := r.x1-r.x0, r.y1-r.y0
+		lv := make([]float32, tw*th)
+		ls := make([]pixelState, tw*th)
+		for y := 0; y < th; y++ {
+			srcOff := (r.y0+y)*buf.w + r.x0
+			dstOff := y * tw
+			copy(lv[dstOff:dstOff+tw], buf.vals[srcOff:srcOff+tw])
+			copy(ls[dstOff:dstOff+tw], buf.states[srcOff:srcOff+tw])
+		}
+		tasks[i] = tileTask{rect: r, vals: lv, states: ls}
+	}
+
+	if workers > len(tasks) {
+		workers = len(tasks)
+	}
+
+	vp := buf.vp
+	fullW, fullH := buf.w, buf.h
+	var nextIdx atomic.Int64
+	doneCh := make(chan tileResult, len(tasks))
+
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for wIdx := 0; wIdx < workers; wIdx++ {
+		go func() {
+			defer wg.Done()
+			for {
+				idx := int(nextIdx.Add(1) - 1)
+				if idx >= len(tasks) {
+					return
+				}
+				task := tasks[idx]
+				tw := task.rect.x1 - task.rect.x0
+				th := task.rect.y1 - task.rect.y0
+				localComputed := 0
+				ok := refineTileRect(vp, fullW, fullH, limit, deep, task.rect.x0, task.rect.y0, tw, th,
+					task.vals, task.states, 0, 0, tw, th, &localComputed, isCancelled)
+				doneCh <- tileResult{
+					rect:      task.rect,
+					vals:      task.vals,
+					states:    task.states,
+					computed:  localComputed,
+					completed: ok,
+				}
+			}
+		}()
+	}
+
+	go func() {
+		wg.Wait()
+		close(doneCh)
+	}()
+
+	allCompleted := true
+	for res := range doneCh {
+		if !res.completed {
+			allCompleted = false
+		}
+		computed += res.computed
+		r := res.rect
+		tw, th := r.x1-r.x0, r.y1-r.y0
+		for y := 0; y < th; y++ {
+			dstOff := (r.y0+y)*buf.w + r.x0
+			srcOff := y * tw
+			copy(buf.vals[dstOff:dstOff+tw], res.vals[srcOff:srcOff+tw])
+			copy(buf.states[dstOff:dstOff+tw], res.states[srcOff:srcOff+tw])
+		}
+		if res.computed > 0 {
+			dirty = true
+		}
+		maybeFlush(false)
+	}
+
 	maybeFlush(true)
-	return completed, computed
+	return allCompleted, computed
+}
+
+func refineTileRect(vp viewport, fullW, fullH, limit int, deep bool, baseX, baseY, tw, th int,
+	vals []float32, states []pixelState, x0, y0, x1, y1 int, computed *int, isCancelled func() bool) bool {
+	if isCancelled != nil && isCancelled() {
+		return false
+	}
+	w := x1 - x0
+	h := y1 - y0
+	if w <= 0 || h <= 0 {
+		return true
+	}
+
+	evalAt := func(lx, ly int) float32 {
+		gx, gy := baseX+lx, baseY+ly
+		if deep {
+			return evalMandelbrotDD(vp.subpixelXToRealDD(gx, fullW), vp.subpixelYToImagDD(gy, fullH), limit)
+		}
+		return evalMandelbrot(vp.subpixelXToReal(gx, fullW), vp.subpixelYToImag(gy, fullH), limit)
+	}
+
+	if w <= 4 || h <= 4 {
+		for y := y0; y < y1; y++ {
+			row := y * tw
+			for x := x0; x < x1; x++ {
+				idx := row + x
+				if states[idx] == pixelExact {
+					continue
+				}
+				vals[idx] = evalAt(x, y)
+				states[idx] = pixelExact
+				*computed++
+			}
+		}
+		return true
+	}
+
+	allConvergent := true
+	evalBorder := func(x, y int) {
+		idx := y*tw + x
+		if states[idx] != pixelExact {
+			vals[idx] = evalAt(x, y)
+			states[idx] = pixelExact
+			*computed++
+		}
+		if vals[idx] >= 0 {
+			allConvergent = false
+		}
+	}
+	for x := x0; x < x1; x++ {
+		evalBorder(x, y0)
+		evalBorder(x, y1-1)
+	}
+	for y := y0 + 1; y < y1-1; y++ {
+		evalBorder(x0, y)
+		evalBorder(x1-1, y)
+	}
+
+	if allConvergent {
+		for y := y0 + 1; y < y1-1; y++ {
+			row := y * tw
+			for x := x0 + 1; x < x1-1; x++ {
+				idx := row + x
+				if states[idx] != pixelExact {
+					vals[idx] = smoothConverged
+					states[idx] = pixelExact
+				}
+			}
+		}
+		return true
+	}
+
+	ix0, iy0, ix1, iy1 := x0+1, y0+1, x1-1, y1-1
+	if ix1-ix0 >= iy1-iy0 {
+		mid := ix0 + (ix1-ix0)/2
+		if !refineTileRect(vp, fullW, fullH, limit, deep, baseX, baseY, tw, th, vals, states, ix0, iy0, mid, iy1, computed, isCancelled) {
+			return false
+		}
+		return refineTileRect(vp, fullW, fullH, limit, deep, baseX, baseY, tw, th, vals, states, mid, iy0, ix1, iy1, computed, isCancelled)
+	}
+	mid := iy0 + (iy1-iy0)/2
+	if !refineTileRect(vp, fullW, fullH, limit, deep, baseX, baseY, tw, th, vals, states, ix0, iy0, ix1, mid, computed, isCancelled) {
+		return false
+	}
+	return refineTileRect(vp, fullW, fullH, limit, deep, baseX, baseY, tw, th, vals, states, ix0, mid, ix1, iy1, computed, isCancelled)
 }
 
 func refineRect(buf *frameBuffer, x0, y0, x1, y1 int, computed *int, dirty *bool, maybeFlush func(bool), isCancelled func() bool) bool {
@@ -724,11 +1227,12 @@ func refineRect(buf *frameBuffer, x0, y0, x1, y1 int, computed *int, dirty *bool
 	}
 
 	deep := buf.vp.needsDeepPrecision()
-	evalAt := func(x, y int) int16 {
+	limit := buf.maxIter
+	evalAt := func(x, y int) float32 {
 		if deep {
-			return evalMandelbrotDD(buf.vp.subpixelXToRealDD(x, buf.w), buf.vp.subpixelYToImagDD(y, buf.h))
+			return evalMandelbrotDD(buf.vp.subpixelXToRealDD(x, buf.w), buf.vp.subpixelYToImagDD(y, buf.h), limit)
 		}
-		return evalMandelbrot(buf.vp.subpixelXToReal(x, buf.w), buf.vp.subpixelYToImag(y, buf.h))
+		return evalMandelbrot(buf.vp.subpixelXToReal(x, buf.w), buf.vp.subpixelYToImag(y, buf.h), limit)
 	}
 
 	// Small rectangles: compute remaining non-exact pixels directly.
@@ -762,7 +1266,7 @@ func refineRect(buf *frameBuffer, x0, y0, x1, y1 int, computed *int, dirty *bool
 			*computed++
 			*dirty = true
 		}
-		if buf.vals[idx] != maxIter {
+		if buf.vals[idx] >= 0 {
 			allConvergent = false
 		}
 	}
@@ -783,7 +1287,7 @@ func refineRect(buf *frameBuffer, x0, y0, x1, y1 int, computed *int, dirty *bool
 			for x := x0 + 1; x < x1-1; x++ {
 				idx := row + x
 				if buf.states[idx] != pixelExact {
-					buf.vals[idx] = maxIter
+					buf.vals[idx] = smoothConverged
 					buf.states[idx] = pixelExact
 					*dirty = true
 				}
@@ -808,11 +1312,176 @@ func refineRect(buf *frameBuffer, x0, y0, x1, y1 int, computed *int, dirty *bool
 	return refineRect(buf, ix0, mid, ix1, iy1, computed, dirty, maybeFlush, isCancelled)
 }
 
+func isEdgePixel(buf *frameBuffer, x, y int) bool {
+	idx := y*buf.w + x
+	v := buf.vals[idx]
+	var lv float64
+	if v >= 0 {
+		lv = math.Log2(float64(v) + 1.0)
+	}
+	dirs := [4][2]int{{-1, 0}, {1, 0}, {0, -1}, {0, 1}}
+	for _, d := range dirs {
+		nx, ny := x+d[0], y+d[1]
+		if nx < 0 || nx >= buf.w || ny < 0 || ny >= buf.h {
+			continue
+		}
+		nv := buf.vals[ny*buf.w+nx]
+		if (v < 0) != (nv < 0) {
+			return true
+		}
+		if v >= 0 && nv >= 0 {
+			if math.Abs(lv-math.Log2(float64(nv)+1.0)) > 0.35 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// supersampleEdges performs adaptive 2x2 anti-aliasing on high-contrast/boundary pixels
+// using multiple CPU cores so rough "snow" at the fractal edges blends smoothly in truecolor.
+// Already-supersampled pixels (e.g. from a pan) are skipped.
+func supersampleEdges(buf *frameBuffer, workers int, flush func(), isCancelled func() bool) (bool, int) {
+	if buf == nil || buf.w <= 0 || buf.h <= 0 || buf.ssDone {
+		return true, 0
+	}
+	if workers < 1 {
+		workers = 1
+	}
+
+	var edges []int
+	for y := 0; y < buf.h; y++ {
+		row := y * buf.w
+		for x := 0; x < buf.w; x++ {
+			idx := row + x
+			if buf.states[idx] != pixelExact || buf.hasSS[idx] {
+				continue
+			}
+			if isEdgePixel(buf, x, y) {
+				edges = append(edges, idx)
+			}
+		}
+	}
+
+	if len(edges) == 0 {
+		buf.ssDone = true
+		return true, 0
+	}
+
+	const chunkSize = 64
+	type ssChunk struct {
+		indices   []int
+		samples   [][4]float32
+		completed bool
+	}
+
+	numChunks := (len(edges) + chunkSize - 1) / chunkSize
+	if workers > numChunks {
+		workers = numChunks
+	}
+
+	vp := buf.vp
+	fullW, fullH := buf.w, buf.h
+	limit := buf.maxIter
+	deep := vp.needsDeepPrecision()
+	offsets := [4][2]float64{{0.25, 0.25}, {0.75, 0.25}, {0.25, 0.75}, {0.75, 0.75}}
+
+	var nextChunk atomic.Int64
+	doneCh := make(chan ssChunk, numChunks)
+
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for wIdx := 0; wIdx < workers; wIdx++ {
+		go func() {
+			defer wg.Done()
+			for {
+				cIdx := int(nextChunk.Add(1) - 1)
+				if cIdx >= numChunks {
+					return
+				}
+				start := cIdx * chunkSize
+				end := start + chunkSize
+				if end > len(edges) {
+					end = len(edges)
+				}
+				subIdx := edges[start:end]
+				out := make([][4]float32, len(subIdx))
+				ok := true
+				for i, idx := range subIdx {
+					if isCancelled != nil && isCancelled() {
+						ok = false
+						subIdx = subIdx[:i]
+						out = out[:i]
+						break
+					}
+					px := float64(idx % fullW)
+					py := float64(idx / fullW)
+					var s [4]float32
+					for k, off := range offsets {
+						if deep {
+							s[k] = evalMandelbrotDD(
+								vp.subpixelFracXToRealDD(px+off[0], fullW),
+								vp.subpixelFracYToImagDD(py+off[1], fullH),
+								limit,
+							)
+						} else {
+							s[k] = evalMandelbrot(
+								vp.subpixelFracXToRealDD(px+off[0], fullW).float64(),
+								vp.subpixelFracYToImagDD(py+off[1], fullH).float64(),
+								limit,
+							)
+						}
+					}
+					out[i] = s
+				}
+				doneCh <- ssChunk{indices: subIdx, samples: out, completed: ok}
+			}
+		}()
+	}
+
+	go func() {
+		wg.Wait()
+		close(doneCh)
+	}()
+
+	allCompleted := true
+	totalSS := 0
+	dirty := false
+	lastFlush := time.Now()
+
+	for chunk := range doneCh {
+		if !chunk.completed {
+			allCompleted = false
+		}
+		for i, idx := range chunk.indices {
+			buf.ssVals[idx] = chunk.samples[i]
+			buf.hasSS[idx] = true
+			totalSS++
+			dirty = true
+		}
+		if dirty && flush != nil && time.Since(lastFlush) >= progressiveFlushInterval {
+			flush()
+			dirty = false
+			lastFlush = time.Now()
+		}
+	}
+
+	if allCompleted {
+		buf.ssDone = true
+	}
+	if dirty && flush != nil {
+		flush()
+	}
+	return allCompleted, totalSS
+}
+
 func renderLoop(s tcell.Screen, app *appState, redraw <-chan struct{}, quit <-chan struct{}) {
 	var curBuf *frameBuffer
 	lastShowHelp := false
 	lastStatus := ""
 	var lastSel selectionBox
+	lastPaletteIdx := -1
+	lastColorScale := 0.0
 
 	for {
 		select {
@@ -832,45 +1501,58 @@ func renderLoop(s tcell.Screen, app *appState, redraw <-chan struct{}, quit <-ch
 			if w <= 0 || h <= 0 {
 				break
 			}
-			targetVP, targetGen, showHelp, status, sel := app.snapshotState()
+			targetVP, targetGen, targetIter, showHelp, status, sel, palIdx, mode, colorScale := app.snapshotState()
+			pal := palettes[palIdx]
 			subH := h * 2
 
 			presented := false
 			// Reuse or reproject from the previous buffer.
-			if curBuf == nil || curBuf.w != w || curBuf.h != subH || curBuf.vp != targetVP {
-				nextBuf := newFrameBuffer(w, subH, targetVP)
+			if curBuf == nil || curBuf.w != w || curBuf.h != subH || curBuf.vp != targetVP || curBuf.maxIter != targetIter {
+				nextBuf := newFrameBufferWithIter(w, subH, targetVP, targetIter)
 				if curBuf != nil && nextBuf.reprojectFrom(curBuf) > 0 {
 					// Immediately show shifted/upscaled preview before refining.
-					presentBuffer(s, nextBuf, showHelp, status, sel)
+					presentBuffer(s, nextBuf, showHelp, status, sel, pal, mode, colorScale)
 					lastShowHelp = showHelp
 					lastStatus = status
 					lastSel = sel
+					lastPaletteIdx = palIdx
+					lastColorScale = colorScale
 					presented = true
 				}
 				curBuf = nextBuf
 			}
 
-			if !presented && (showHelp != lastShowHelp || status != lastStatus || sel != lastSel) {
-				// Toggling help, updating status, or dragging a box re-presents the cached buffer with zero pixel recalculation.
-				presentBuffer(s, curBuf, showHelp, status, sel)
+			if !presented && (showHelp != lastShowHelp || status != lastStatus || sel != lastSel || palIdx != lastPaletteIdx || colorScale != lastColorScale) {
+				// Toggling help, updating status, dragging a box, or tweaking palette/density
+				// re-presents the cached buffer with zero pixel recalculation.
+				presentBuffer(s, curBuf, showHelp, status, sel, pal, mode, colorScale)
 				lastShowHelp = showHelp
 				lastStatus = status
 				lastSel = sel
+				lastPaletteIdx = palIdx
+				lastColorScale = colorScale
 			}
 
 			isCancelled := func() bool {
 				return app.generation() != targetGen
 			}
-			completed, _ := refineBuffer(curBuf, func() {
-				curHelp, curStatus, curSel := app.overlayState()
-				presentBuffer(s, curBuf, curHelp, curStatus, curSel)
+			presentNow := func() {
+				curHelp, curStatus, curSel, curPalIdx, curMode, curScale := app.overlayState()
+				presentBuffer(s, curBuf, curHelp, curStatus, curSel, palettes[curPalIdx], curMode, curScale)
 				lastShowHelp = curHelp
 				lastStatus = curStatus
 				lastSel = curSel
-			}, isCancelled)
+				lastPaletteIdx = curPalIdx
+				lastColorScale = curScale
+			}
 
-			curHelp, curStatus, curSel := app.overlayState()
-			if completed && app.generation() == targetGen && curHelp == lastShowHelp && curStatus == lastStatus && curSel == lastSel {
+			completed, _ := refineBuffer(curBuf, presentNow, isCancelled)
+			if completed && mode == colorModeTrueColor && !curBuf.ssDone && !isCancelled() {
+				completed, _ = supersampleEdges(curBuf, runtime.NumCPU(), presentNow, isCancelled)
+			}
+
+			curHelp, curStatus, curSel, curPalIdx, _, curScale := app.overlayState()
+			if completed && app.generation() == targetGen && curHelp == lastShowHelp && curStatus == lastStatus && curSel == lastSel && curPalIdx == lastPaletteIdx && curScale == lastColorScale {
 				break
 			}
 		}
@@ -880,11 +1562,16 @@ func renderLoop(s tcell.Screen, app *appState, redraw <-chan struct{}, quit <-ch
 type appState struct {
 	mu          sync.Mutex
 	vp          viewport
+	caps        terminalCaps
+	paletteIdx  int
+	colorScale  float64
+	iterBonus   int
 	charAspect  float64
 	showHelp    bool
 	statusMsg   string
 	statusUntil time.Time
 	box         selectionBox
+	userMoved   bool
 	gen         atomic.Uint64
 
 	primaryDown   bool
@@ -902,20 +1589,56 @@ type appState struct {
 func newAppState() *appState {
 	return &appState{
 		vp:         defaultViewport(),
+		caps:       terminalCaps{colors: 256, colorMode: colorMode256},
+		colorScale: defaultColorScale,
 		charAspect: defaultCharAspect,
 	}
+}
+
+func (a *appState) setCaps(caps terminalCaps) {
+	a.mu.Lock()
+	a.caps = caps
+	a.paletteIdx = defaultPaletteForMode(caps.colorMode)
+	a.mu.Unlock()
 }
 
 func (a *appState) resetForSize(w, h int) {
 	a.mu.Lock()
 	a.vp = defaultViewportForSize(w, h, a.charAspect)
+	a.userMoved = false
+	a.gen.Add(1)
+	a.mu.Unlock()
+}
+
+func (a *appState) applyStartupOptions(w, h int, hasCenter bool, re, im, zoom float64, paletteIdx, iterOverride int) {
+	a.mu.Lock()
+	if hasCenter {
+		a.vp = viewportFromCenterZoom(re, im, zoom, w, h, a.charAspect)
+		a.userMoved = true
+	} else if zoom > 0 {
+		a.vp = viewportFromCenterZoom(-0.5, 0.0, zoom, w, h, a.charAspect)
+		a.userMoved = true
+	} else {
+		a.vp = defaultViewportForSize(w, h, a.charAspect)
+		a.userMoved = false
+	}
+	if paletteIdx >= 0 && paletteIdx < len(palettes) {
+		a.paletteIdx = paletteIdx
+	}
+	if iterOverride > 0 {
+		a.iterBonus = iterOverride - effectiveMaxIter(a.vp, 0)
+	}
 	a.gen.Add(1)
 	a.mu.Unlock()
 }
 
 func (a *appState) adjustForResize(w, h int) {
 	a.mu.Lock()
-	a.vp = a.vp.withAspect(w, h, a.charAspect)
+	if !a.userMoved {
+		a.vp = defaultViewportForSize(w, h, a.charAspect)
+	} else {
+		a.vp = a.vp.withAspect(w, h, a.charAspect)
+	}
 	a.gen.Add(1)
 	a.mu.Unlock()
 }
@@ -959,16 +1682,16 @@ func (a *appState) activeStatusLocked(now time.Time) string {
 	return ""
 }
 
-func (a *appState) overlayState() (bool, string, selectionBox) {
+func (a *appState) overlayState() (bool, string, selectionBox, int, colorMode, float64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.showHelp, a.activeStatusLocked(time.Now()), a.box
+	return a.showHelp, a.activeStatusLocked(time.Now()), a.box, a.paletteIdx, a.caps.colorMode, a.colorScale
 }
 
-func (a *appState) snapshotState() (viewport, uint64, bool, string, selectionBox) {
+func (a *appState) snapshotState() (viewport, uint64, int, bool, string, selectionBox, int, colorMode, float64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.vp, a.gen.Load(), a.showHelp, a.activeStatusLocked(time.Now()), a.box
+	return a.vp, a.gen.Load(), effectiveMaxIter(a.vp, a.iterBonus), a.showHelp, a.activeStatusLocked(time.Now()), a.box, a.paletteIdx, a.caps.colorMode, a.colorScale
 }
 
 func (a *appState) generation() uint64 {
@@ -984,17 +1707,47 @@ func drawScreen(s tcell.Screen, curVP viewport) {
 	if w <= 0 || h <= 0 {
 		return
 	}
+	caps := detectTerminalCaps(s)
 	buf := newFrameBuffer(w, h*2, curVP)
 	refineBuffer(buf, nil, nil)
-	presentBuffer(s, buf, false, "", selectionBox{})
+	presentBuffer(s, buf, false, "", selectionBox{}, palettes[0], caps.colorMode, defaultColorScale)
 }
 
-func evalMandelbrot(ca, cb float64) int16 {
-	converges, iter := isConvergent(ca, cb)
-	if converges {
-		return maxIter
+func smoothEscape(iter int, magSq float64) float32 {
+	logZn := 0.5 * math.Log(magSq)
+	nu := float64(iter) + 1.0 - math.Log2(logZn/math.Ln2)
+	if nu < 0 {
+		nu = 0
 	}
-	return int16(iter)
+	return float32(nu)
+}
+
+func evalMandelbrot(ca, cb float64, limit int) float32 {
+	if inMainCardioidOrBulb(ca, cb) {
+		return smoothConverged
+	}
+	var a, b float64
+	var oldA, oldB float64
+	period := 0
+	checkEvery := 20
+	for i := 0; i < limit; i++ {
+		as, bs := a*a, b*b
+		magSq := as + bs
+		if magSq > bailoutSq {
+			return smoothEscape(i, magSq)
+		}
+		a, b = as-bs+ca, 2*a*b+cb
+		if math.Abs(a-oldA) < 1e-12 && math.Abs(b-oldB) < 1e-12 {
+			return smoothConverged
+		}
+		period++
+		if period >= checkEvery {
+			period = 0
+			oldA, oldB = a, b
+			checkEvery *= 2
+		}
+	}
+	return smoothConverged
 }
 
 // inMainCardioidOrBulb performs an exact O(1) check for the main cardioid
@@ -1132,6 +1885,30 @@ func (a *appState) handleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
 			a.vp = a.vp.withAspect(w, h, a.charAspect)
 			a.setStatusLocked(fmt.Sprintf("Char aspect: %.2f (W:H)", a.charAspect))
 			vpChanged = true
+		case 'c':
+			a.paletteIdx = (a.paletteIdx + 1) % len(palettes)
+			a.setStatusLocked(fmt.Sprintf("Palette: %s (%s)", palettes[a.paletteIdx].name, a.caps.colorMode))
+			uiChanged = true
+		case 'C':
+			a.paletteIdx = (a.paletteIdx - 1 + len(palettes)) % len(palettes)
+			a.setStatusLocked(fmt.Sprintf("Palette: %s (%s)", palettes[a.paletteIdx].name, a.caps.colorMode))
+			uiChanged = true
+		case ',', '<':
+			a.colorScale = clampFloat(a.colorScale/colorScaleFactor, minColorScale, maxColorScale)
+			a.setStatusLocked(fmt.Sprintf("Color density: %.2fx", a.colorScale))
+			uiChanged = true
+		case '.', '>':
+			a.colorScale = clampFloat(a.colorScale*colorScaleFactor, minColorScale, maxColorScale)
+			a.setStatusLocked(fmt.Sprintf("Color density: %.2fx", a.colorScale))
+			uiChanged = true
+		case 'i':
+			a.iterBonus += iterStep
+			a.setStatusLocked(fmt.Sprintf("Max iterations: %d", effectiveMaxIter(a.vp, a.iterBonus)))
+			vpChanged = true
+		case 'I':
+			a.iterBonus -= iterStep
+			a.setStatusLocked(fmt.Sprintf("Max iterations: %d", effectiveMaxIter(a.vp, a.iterBonus)))
+			vpChanged = true
 		case 'r', '0':
 			a.vp = defaultViewportForSize(w, h, a.charAspect)
 			vpChanged = true
@@ -1183,6 +1960,11 @@ func (a *appState) handleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
 	}
 
 	if vpChanged {
+		if ev.Key() == tcell.KeyHome || (ev.Key() == tcell.KeyRune && (ev.Rune() == 'r' || ev.Rune() == '0')) {
+			a.userMoved = false
+		} else {
+			a.userMoved = true
+		}
 		a.gen.Add(1)
 	}
 	return vpChanged || uiChanged, false
@@ -1215,11 +1997,13 @@ func (a *appState) handleMouseEvent(ev *tcell.EventMouse, w, h int) bool {
 		// Horizontal scroll wheel pans left/right at the current zoom level.
 		if buttons&tcell.WheelLeft != 0 {
 			a.vp = panViewport(a.vp, -1, 0, w, h)
+			a.userMoved = true
 			a.gen.Add(1)
 			return true
 		}
 		if buttons&tcell.WheelRight != 0 {
 			a.vp = panViewport(a.vp, 1, 0, w, h)
+			a.userMoved = true
 			a.gen.Add(1)
 			return true
 		}
@@ -1228,11 +2012,13 @@ func (a *appState) handleMouseEvent(ev *tcell.EventMouse, w, h int) bool {
 		if mods&tcell.ModShift != 0 {
 			if buttons&tcell.WheelUp != 0 {
 				a.vp = panViewport(a.vp, -1, 0, w, h)
+				a.userMoved = true
 				a.gen.Add(1)
 				return true
 			}
 			if buttons&tcell.WheelDown != 0 {
 				a.vp = panViewport(a.vp, 1, 0, w, h)
+				a.userMoved = true
 				a.gen.Add(1)
 				return true
 			}
@@ -1247,12 +2033,14 @@ func (a *appState) handleMouseEvent(ev *tcell.EventMouse, w, h int) bool {
 		if buttons&tcell.WheelUp != 0 {
 			vpChanged, uiChanged := a.applyZoomInLocked(a.vp.zoomAtCell(x, y, w, h, 1.0/factor))
 			if vpChanged {
+				a.userMoved = true
 				a.gen.Add(1)
 			}
 			return vpChanged || uiChanged
 		}
 		if buttons&tcell.WheelDown != 0 {
 			a.vp = a.vp.zoomAtCell(x, y, w, h, factor)
+			a.userMoved = true
 			a.gen.Add(1)
 			return true
 		}
@@ -1390,7 +2178,7 @@ func pollEvents(s tcell.Screen, app *appState, triggerRedraw func()) {
 			}
 			if changed {
 				triggerRedraw()
-				if _, status, _ := app.overlayState(); status != "" {
+				if _, status, _, _, _, _ := app.overlayState(); status != "" {
 					time.AfterFunc(statusDisplayDuration+50*time.Millisecond, triggerRedraw)
 				}
 			}
@@ -1398,7 +2186,7 @@ func pollEvents(s tcell.Screen, app *appState, triggerRedraw func()) {
 			w, h := s.Size()
 			if app.handleMouseEvent(ev, w, h) {
 				triggerRedraw()
-				if _, status, _ := app.overlayState(); status != "" {
+				if _, status, _, _, _, _ := app.overlayState(); status != "" {
 					time.AfterFunc(statusDisplayDuration+50*time.Millisecond, triggerRedraw)
 				}
 			}

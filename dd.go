@@ -123,10 +123,36 @@ func isConvergentDD(ca, cb dd) (bool, int) {
 	return true, maxIter
 }
 
-func evalMandelbrotDD(ca, cb dd) int16 {
-	converges, iter := isConvergentDD(ca, cb)
-	if converges {
-		return maxIter
+func evalMandelbrotDD(ca, cb dd, limit int) float32 {
+	if inMainCardioidOrBulbStrict(ca.hi, cb.hi) {
+		return smoothConverged
 	}
-	return int16(iter)
+	var a, b dd
+	var oldA, oldB dd
+	period := 0
+	checkEvery := 20
+	for i := 0; i < limit; i++ {
+		as := ddSqr(a)
+		bs := ddSqr(b)
+		magSq := as.hi + bs.hi
+		if magSq > bailoutSq {
+			return smoothEscape(i, magSq)
+		}
+		nextA := ddAdd(ddSub(as, bs), ca)
+		nextB := ddAdd(ddMul2(ddMul(a, b)), cb)
+		a, b = nextA, nextB
+
+		da := ddSub(a, oldA)
+		db := ddSub(b, oldB)
+		if math.Abs(da.hi) < 1e-26 && math.Abs(db.hi) < 1e-26 {
+			return smoothConverged
+		}
+		period++
+		if period >= checkEvery {
+			period = 0
+			oldA, oldB = a, b
+			checkEvery *= 2
+		}
+	}
+	return smoothConverged
 }
