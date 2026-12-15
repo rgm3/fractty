@@ -5,14 +5,36 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"os"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/gdamore/tcell/v2/encoding"
 )
 
-var style = tcell.StyleDefault
+const (
+	defaultX0 = -2.0
+	defaultX1 = 1.0
+	defaultY0 = -1.0
+	defaultY1 = 1.0
+
+	// Click zooms in/out by a full 2x level; wheel/key zooms smoothly.
+	clickZoomFactor     = 2.0
+	wheelZoomFactor     = 1.2
+	fastWheelZoomFactor = 2.0
+	keyZoomFactor       = 1.2
+	panStepFraction     = 0.1
+
+	minViewportSpan = 1e-13
+	maxViewportSpan = 1e6
+
+	maxIter                  = 1000
+	progressiveFlushInterval = 33 * time.Millisecond
+)
+
 var quit chan struct{}
 
 func main() {
@@ -36,16 +58,19 @@ func main() {
 	s.Clear()
 
 	quit = make(chan struct{})
-	go pollEvents(s)
-
-	s.Show()
-
-	go func() {
-		for {
-			drawScreen(s)
-			time.Sleep(time.Millisecond * 100)
+	redraw := make(chan struct{}, 1)
+	triggerRedraw := func() {
+		select {
+		case redraw <- struct{}{}:
+		default:
 		}
-	}()
+	}
+
+	app := newAppState()
+	go pollEvents(s, app, triggerRedraw)
+
+	triggerRedraw()
+	go renderLoop(s, app, redraw, quit)
 
 	<-quit
 	s.Fini()
@@ -56,84 +81,469 @@ type viewport struct {
 }
 
 func NewViewport(x0, x1, y0, y1 float64) viewport {
-	vp := viewport{}
-	vp.x0 = x0
-	vp.x1 = x1
-	vp.y0 = y0
-	vp.y1 = y1
-
-	return vp
+	return viewport{x0: x0, x1: x1, y0: y0, y1: y1}
 }
 
-var vp = NewViewport(-2.0, 1.0, -1.0, 1.0)
+func defaultViewport() viewport {
+	return NewViewport(defaultX0, defaultX1, defaultY0, defaultY1)
+}
 
-func zoom(s tcell.Screen, direction, x, y int) {
-	//	w, h := s.Size()
+func (v viewport) width() float64 {
+	return v.x1 - v.x0
+}
 
-	factorx := (vp.x0 - vp.x1) / 20.0
-	factory := (vp.y0 - vp.y1) / 20.0
+func (v viewport) height() float64 {
+	return v.y1 - v.y0
+}
 
-	if direction == 1 {
-		vp.x0 -= factorx
-		vp.x1 += factorx
-		vp.y0 -= factory
-		vp.y1 += factory
-	} else {
-		vp.x0 += factorx
-		vp.x1 -= factorx
-		vp.y0 += factory
-		vp.y1 -= factory
+// subpixelXToReal maps a horizontal pixel index [0, w) to the real axis using pixel centers.
+func (v viewport) subpixelXToReal(px, w int) float64 {
+	return v.x0 + (float64(px)+0.5)/float64(w)*v.width()
+}
+
+// subpixelYToImag maps a vertical subpixel index [0, subH) to the imaginary axis using subpixel centers.
+func (v viewport) subpixelYToImag(py, subH int) float64 {
+	return v.y0 + (float64(py)+0.5)/float64(subH)*v.height()
+}
+
+// cellToComplex maps a terminal cell (x, y) to the complex coordinate at the center of that cell.
+func (v viewport) cellToComplex(x, y, w, h int) (float64, float64) {
+	re := v.x0 + (float64(x)+0.5)/float64(w)*v.width()
+	im := v.y0 + (float64(y)+0.5)/float64(h)*v.height()
+	return re, im
+}
+
+// clampedScale clamps a multiplicative scale factor so the viewport stays within precision bounds.
+func (v viewport) clampedScale(scale float64) float64 {
+	if scale <= 0 {
+		return 1.0
+	}
+	newW := v.width() * scale
+	newH := v.height() * scale
+	if newW < minViewportSpan || newH < minViewportSpan {
+		return 1.0
+	}
+	if newW > maxViewportSpan || newH > maxViewportSpan {
+		return 1.0
+	}
+	return scale
+}
+
+// zoomAtCenter scales the viewport around its center. scale < 1 zooms in, scale > 1 zooms out.
+func (v viewport) zoomAtCenter(scale float64) viewport {
+	scale = v.clampedScale(scale)
+	cx := (v.x0 + v.x1) / 2.0
+	cy := (v.y0 + v.y1) / 2.0
+	halfW := v.width() * scale / 2.0
+	halfH := v.height() * scale / 2.0
+	return viewport{
+		x0: cx - halfW,
+		x1: cx + halfW,
+		y0: cy - halfH,
+		y1: cy + halfH,
 	}
 }
 
-func drawScreen(s tcell.Screen) {
-	w, h := s.Size()
+// centerAndZoom centers the viewport on terminal cell (x, y) and scales by scale.
+func (v viewport) centerAndZoom(x, y, w, h int, scale float64) viewport {
+	if w <= 0 || h <= 0 {
+		return v.zoomAtCenter(scale)
+	}
+	scale = v.clampedScale(scale)
+	cx, cy := v.cellToComplex(x, y, w, h)
+	halfW := v.width() * scale / 2.0
+	halfH := v.height() * scale / 2.0
+	return viewport{
+		x0: cx - halfW,
+		x1: cx + halfW,
+		y0: cy - halfH,
+		y1: cy + halfH,
+	}
+}
 
-	if w == 0 || h == 0 {
-		return
+// zoomAtCell scales the viewport while keeping the complex point under cell (x, y) fixed on screen.
+// If (x, y) is outside the screen bounds, it falls back to zooming at the viewport center.
+func (v viewport) zoomAtCell(x, y, w, h int, scale float64) viewport {
+	if w <= 0 || h <= 0 || x < 0 || x >= w || y < 0 || y >= h {
+		return v.zoomAtCenter(scale)
+	}
+	scale = v.clampedScale(scale)
+	fx := (float64(x) + 0.5) / float64(w)
+	fy := (float64(y) + 0.5) / float64(h)
+	anchorRe := v.x0 + fx*v.width()
+	anchorIm := v.y0 + fy*v.height()
+	newW := v.width() * scale
+	newH := v.height() * scale
+	newX0 := anchorRe - fx*newW
+	newY0 := anchorIm - fy*newH
+	return viewport{
+		x0: newX0,
+		x1: newX0 + newW,
+		y0: newY0,
+		y1: newY0 + newH,
+	}
+}
+
+// pannedByCells shifts the viewport as if the user grabbed the canvas and dragged by (dx, dy) cells.
+// Dragging right (dx > 0) moves the fractal right, so the viewport shifts left (x decreases).
+func (v viewport) pannedByCells(dx, dy, w, h int) viewport {
+	if w <= 0 || h <= 0 {
+		return v
+	}
+	shiftX := float64(dx) / float64(w) * v.width()
+	shiftY := float64(dy) / float64(h) * v.height()
+	return viewport{
+		x0: v.x0 - shiftX,
+		x1: v.x1 - shiftX,
+		y0: v.y0 - shiftY,
+		y1: v.y1 - shiftY,
+	}
+}
+
+// pannedByFraction shifts the viewport by a fraction of its current width and height.
+// Positive fx moves the viewport right; positive fy moves the viewport down.
+func (v viewport) pannedByFraction(fx, fy float64) viewport {
+	shiftX := fx * v.width()
+	shiftY := fy * v.height()
+	return viewport{
+		x0: v.x0 + shiftX,
+		x1: v.x1 + shiftX,
+		y0: v.y0 + shiftY,
+		y1: v.y1 + shiftY,
+	}
+}
+
+type pixelState uint8
+
+const (
+	pixelEmpty  pixelState = iota // Not yet computed for this viewport
+	pixelApprox                   // Resampled/upscaled from a previous viewport; display immediately, refine later
+	pixelExact                    // Computed accurately for this viewport
+)
+
+// frameBuffer caches computed Mandelbrot subpixels (w columns by 2*termH subpixel rows)
+// for a specific viewport so pans only compute newly exposed regions and zooms can
+// immediately display a resampled preview while full-resolution pixels fill in.
+type frameBuffer struct {
+	w, h   int
+	vp     viewport
+	vals   []int16
+	states []pixelState
+}
+
+func newFrameBuffer(w, h int, vp viewport) *frameBuffer {
+	if w <= 0 || h <= 0 {
+		return &frameBuffer{vp: vp}
+	}
+	n := w * h
+	return &frameBuffer{
+		w:      w,
+		h:      h,
+		vp:     vp,
+		vals:   make([]int16, n),
+		states: make([]pixelState, n),
+	}
+}
+
+// reprojectFrom populates dst from src by mapping each destination subpixel's complex
+// coordinate back into src.
+//   - If a destination subpixel maps to an exact same-scale pixel in src (e.g. pure pan
+//     by integer subpixels), its exact state is preserved and it will not be recalculated.
+//   - If it maps inside src at a different scale or fractional offset (e.g. zoom or resize),
+//     the nearest pixel value is copied as pixelApprox so it can be displayed immediately
+//     until higher-resolution calculation replaces it.
+//   - Pixels outside src remain pixelEmpty.
+//
+// Returns the number of pixels populated (exact or approximate).
+func (dst *frameBuffer) reprojectFrom(src *frameBuffer) int {
+	if dst == nil || src == nil || dst.w <= 0 || dst.h <= 0 || src.w <= 0 || src.h <= 0 {
+		return 0
+	}
+	srcW := src.vp.width()
+	srcH := src.vp.height()
+	dstW := dst.vp.width()
+	dstH := dst.vp.height()
+	if srcW == 0 || srcH == 0 || dstW == 0 || dstH == 0 {
+		return 0
 	}
 
-	st := tcell.StyleDefault
-	const gl = '▄' // U+2584 Lower half block
-	//	const gl = ' '
+	// Check whether subpixel step sizes match (same zoom & density -> potential exact pan reuse).
+	srcDx := srcW / float64(src.w)
+	srcDy := srcH / float64(src.h)
+	dstDx := dstW / float64(dst.w)
+	dstDy := dstH / float64(dst.h)
+	sameScale := math.Abs(dstDx/srcDx-1.0) < 1e-6 && math.Abs(dstDy/srcDy-1.0) < 1e-6
 
-	for x := 0; x < w; x++ {
-		for y := 0; y < h*2; y += 1 {
-
-			// convert terminal window character cell (double height) to viewport range
-			r := mapnum(x, 0, w, vp.x0, vp.x1)
-			i := mapnum(y, 0, h*2, vp.y0, vp.y1)
-			i2 := mapnum(y+1, 0, h*2, vp.y0, vp.y1)
-
-			// top half of character cell uses background color
-			converges, iter := isConvergent(r, i)
-			if converges {
-				st = st.Background(tcell.ColorBlack)
-			} else {
-				st = st.Background(asColor(iter))
-			}
-
-			// bottom half of character cell uses foreground color
-			converges, iter = isConvergent(r, i2)
-			if converges {
-				st = st.Foreground(tcell.ColorBlack)
-			} else {
-				st = st.Foreground(asColor(iter))
-			}
-
-			s.SetContent(x, y/2, gl, nil, st)
+	// Precompute horizontal mapping so the inner loop is fast.
+	srcXIdx := make([]int, dst.w)
+	srcXExact := make([]bool, dst.w)
+	for x := 0; x < dst.w; x++ {
+		re := dst.vp.subpixelXToReal(x, dst.w)
+		fx := (re-src.vp.x0)/srcW*float64(src.w) - 0.5
+		ix := int(math.Round(fx))
+		if ix >= 0 && ix < src.w {
+			srcXIdx[x] = ix
+			srcXExact[x] = sameScale && math.Abs(fx-float64(ix)) < 1e-4
+		} else {
+			srcXIdx[x] = -1
 		}
 	}
 
+	populated := 0
+	for y := 0; y < dst.h; y++ {
+		im := dst.vp.subpixelYToImag(y, dst.h)
+		fy := (im-src.vp.y0)/srcH*float64(src.h) - 0.5
+		iy := int(math.Round(fy))
+		if iy < 0 || iy >= src.h {
+			continue
+		}
+		yExact := sameScale && math.Abs(fy-float64(iy)) < 1e-4
+		dstRow := y * dst.w
+		srcRow := iy * src.w
+
+		for x := 0; x < dst.w; x++ {
+			ix := srcXIdx[x]
+			if ix < 0 {
+				continue
+			}
+			srcState := src.states[srcRow+ix]
+			if srcState == pixelEmpty {
+				continue
+			}
+			dstIdx := dstRow + x
+			dst.vals[dstIdx] = src.vals[srcRow+ix]
+			if srcState == pixelExact && yExact && srcXExact[x] {
+				dst.states[dstIdx] = pixelExact
+			} else {
+				dst.states[dstIdx] = pixelApprox
+			}
+			populated++
+		}
+	}
+	return populated
+}
+
+func pixelColor(val int16, state pixelState) tcell.Color {
+	if state == pixelEmpty || int(val) >= maxIter {
+		return tcell.ColorBlack
+	}
+	return asColor(int(val))
+}
+
+func presentBuffer(s tcell.Screen, buf *frameBuffer) {
+	if buf == nil || buf.w <= 0 || buf.h <= 0 {
+		return
+	}
+	sw, sh := s.Size()
+	cols := buf.w
+	if sw < cols {
+		cols = sw
+	}
+	rows := buf.h / 2
+	if sh < rows {
+		rows = sh
+	}
+
+	const gl = '▄' // U+2584 Lower half block
+	st := tcell.StyleDefault
+
+	for row := 0; row < rows; row++ {
+		topRow := (row * 2) * buf.w
+		botRow := (row*2 + 1) * buf.w
+		for x := 0; x < cols; x++ {
+			bg := pixelColor(buf.vals[topRow+x], buf.states[topRow+x])
+			fg := pixelColor(buf.vals[botRow+x], buf.states[botRow+x])
+			s.SetContent(x, row, gl, nil, st.Background(bg).Foreground(fg))
+		}
+	}
 	s.Show()
+}
+
+// refineBuffer computes all non-exact pixels in buf, prioritizing newly exposed
+// (pixelEmpty) pixels first and then progressively refining resampled (pixelApprox)
+// pixels across coarse-to-fine interlaced passes.
+// It periodically flushes progress via flush and aborts early if isCancelled returns true.
+// Returns (completed, computedPixels).
+func refineBuffer(buf *frameBuffer, flush func(), isCancelled func() bool) (bool, int) {
+	if buf == nil || buf.w <= 0 || buf.h <= 0 {
+		return true, 0
+	}
+
+	computed := 0
+	dirty := false
+	lastFlush := time.Now()
+
+	maybeFlush := func(force bool) {
+		if !dirty || flush == nil {
+			return
+		}
+		if force || time.Since(lastFlush) >= progressiveFlushInterval {
+			flush()
+			dirty = false
+			lastFlush = time.Now()
+		}
+	}
+
+	// Pass 0: fill newly visible (pixelEmpty) pixels first (e.g. exposed edges on pan or zoom-out).
+	for x := 0; x < buf.w; x++ {
+		if isCancelled != nil && isCancelled() {
+			return false, computed
+		}
+		re := buf.vp.subpixelXToReal(x, buf.w)
+		for y := 0; y < buf.h; y++ {
+			idx := y*buf.w + x
+			if buf.states[idx] != pixelEmpty {
+				continue
+			}
+			im := buf.vp.subpixelYToImag(y, buf.h)
+			converges, iter := isConvergent(re, im)
+			if converges {
+				buf.vals[idx] = maxIter
+			} else {
+				buf.vals[idx] = int16(iter)
+			}
+			buf.states[idx] = pixelExact
+			computed++
+			dirty = true
+		}
+		maybeFlush(false)
+	}
+	maybeFlush(true)
+
+	// Passes 1..3: progressively refine resampled (pixelApprox) pixels from coarse to fine.
+	strides := []int{4, 2, 1}
+	for _, stride := range strides {
+		for x := 0; x < buf.w; x += stride {
+			if isCancelled != nil && isCancelled() {
+				return false, computed
+			}
+			re := buf.vp.subpixelXToReal(x, buf.w)
+			for y := 0; y < buf.h; y += stride {
+				idx := y*buf.w + x
+				if buf.states[idx] != pixelApprox {
+					continue
+				}
+				im := buf.vp.subpixelYToImag(y, buf.h)
+				converges, iter := isConvergent(re, im)
+				if converges {
+					buf.vals[idx] = maxIter
+				} else {
+					buf.vals[idx] = int16(iter)
+				}
+				buf.states[idx] = pixelExact
+				computed++
+				dirty = true
+			}
+			maybeFlush(false)
+		}
+		maybeFlush(true)
+	}
+
+	return true, computed
+}
+
+func renderLoop(s tcell.Screen, app *appState, redraw <-chan struct{}, quit <-chan struct{}) {
+	var curBuf *frameBuffer
+
+	for {
+		select {
+		case <-quit:
+			return
+		case <-redraw:
+		}
+
+		for {
+			select {
+			case <-quit:
+				return
+			default:
+			}
+
+			w, h := s.Size()
+			if w <= 0 || h <= 0 {
+				break
+			}
+			targetVP, targetGen := app.snapshotWithGen()
+			subH := h * 2
+
+			// Reuse or reproject from the previous buffer.
+			if curBuf == nil || curBuf.w != w || curBuf.h != subH || curBuf.vp != targetVP {
+				nextBuf := newFrameBuffer(w, subH, targetVP)
+				if curBuf != nil && nextBuf.reprojectFrom(curBuf) > 0 {
+					// Immediately show shifted/upscaled preview before refining.
+					presentBuffer(s, nextBuf)
+				}
+				curBuf = nextBuf
+			}
+
+			isCancelled := func() bool {
+				return app.generation() != targetGen
+			}
+			completed, _ := refineBuffer(curBuf, func() {
+				presentBuffer(s, curBuf)
+			}, isCancelled)
+
+			if completed && app.generation() == targetGen {
+				break
+			}
+		}
+	}
+}
+
+type appState struct {
+	mu  sync.Mutex
+	vp  viewport
+	gen atomic.Uint64
+
+	primaryDown   bool
+	dragging      bool
+	dragStartX    int
+	dragStartY    int
+	dragAnchorVP  viewport
+	secondaryDown bool
+}
+
+func newAppState() *appState {
+	return &appState{
+		vp: defaultViewport(),
+	}
+}
+
+func (a *appState) viewportSnapshot() viewport {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.vp
+}
+
+func (a *appState) snapshotWithGen() (viewport, uint64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.vp, a.gen.Load()
+}
+
+func (a *appState) generation() uint64 {
+	return a.gen.Load()
+}
+
+func (a *appState) bumpGeneration() {
+	a.gen.Add(1)
+}
+
+func drawScreen(s tcell.Screen, curVP viewport) {
+	w, h := s.Size()
+	if w <= 0 || h <= 0 {
+		return
+	}
+	buf := newFrameBuffer(w, h*2, curVP)
+	refineBuffer(buf, nil, nil)
+	presentBuffer(s, buf)
 }
 
 // Whether or not the given point is in the Mandelbrot set
 func isConvergent(ca, cb float64) (bool, int) {
 	var a, b float64 = 0, 0
-	max := 1000
 	var i int
-	for i = 0; i < max; i++ {
+	for i = 0; i < maxIter; i++ {
 		as, bs := a*a, b*b
 		if as+bs > 16 {
 			return false, i
@@ -148,122 +558,225 @@ func asColor(n int) tcell.Color {
 	return color
 }
 
-func mapnum(x, in_min, in_max int, out_min, out_max float64) float64 {
-	return (float64(x)-float64(in_min))*(out_max-out_min)/(float64(in_max)-float64(in_min)) + out_min
+func panStepCells(dim int) int {
+	if dim <= 0 {
+		return 0
+	}
+	step := int(math.Round(float64(dim) * panStepFraction))
+	if step < 1 {
+		return 1
+	}
+	return step
 }
 
-func moveToCell(x, y int, s tcell.Screen) {
-	w, h := s.Size()
-
-	// 0,0 is the upper-left corner
-
-	// Translate terminal cell location to viewport coordinates
-
-	vpdx := vp.x1 - vp.x0
-	vpdy := vp.y1 - vp.y0
-
-	vp.x0 += vpdx * float64(x) / float64(w)
-	vp.x0 -= vpdx / 2
-	vp.x1 = vp.x0 + vpdx
-
-	vp.y0 += vpdy * float64(y) / float64(h)
-	vp.y0 -= vpdy / 2
-	vp.y1 = vp.y0 + vpdy
-
-	return
+// panViewport shifts vp by a directional step (-1, 0, or +1 in x/y).
+// When screen dimensions (w, h) are positive, it snaps to an integer cell step
+// so the framebuffer can reuse all overlapping pixels without recalculation.
+func panViewport(vp viewport, dirX, dirY, w, h int) viewport {
+	if w > 0 && h > 0 {
+		// pannedByCells uses grab-and-drag sign (positive dx moves viewport left),
+		// so invert dirX/dirY to move the viewport in the requested direction.
+		return vp.pannedByCells(-dirX*panStepCells(w), -dirY*panStepCells(h), w, h)
+	}
+	return vp.pannedByFraction(float64(dirX)*panStepFraction, float64(dirY)*panStepFraction)
 }
 
-func pollEvents(s tcell.Screen) {
+// handleKeyEvent processes a keyboard event and returns (changed, shouldQuit).
+func (a *appState) handleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	changed := false
+	switch ev.Key() {
+	case tcell.KeyEscape:
+		return false, true
+	case tcell.KeyRune:
+		switch ev.Rune() {
+		case 'z', '+', '=':
+			a.vp = a.vp.zoomAtCenter(1.0 / keyZoomFactor)
+			changed = true
+		case 'x', '-', '_':
+			a.vp = a.vp.zoomAtCenter(keyZoomFactor)
+			changed = true
+		case 'q':
+			return false, true
+		case 'w':
+			a.vp = panViewport(a.vp, 0, -1, w, h)
+			changed = true
+		case 'a':
+			a.vp = panViewport(a.vp, -1, 0, w, h)
+			changed = true
+		case 's':
+			a.vp = panViewport(a.vp, 0, 1, w, h)
+			changed = true
+		case 'd':
+			a.vp = panViewport(a.vp, 1, 0, w, h)
+			changed = true
+		}
+	case tcell.KeyUp:
+		a.vp = panViewport(a.vp, 0, -1, w, h)
+		changed = true
+	case tcell.KeyDown:
+		a.vp = panViewport(a.vp, 0, 1, w, h)
+		changed = true
+	case tcell.KeyLeft:
+		a.vp = panViewport(a.vp, -1, 0, w, h)
+		changed = true
+	case tcell.KeyRight:
+		a.vp = panViewport(a.vp, 1, 0, w, h)
+		changed = true
+	case tcell.KeyHome:
+		a.vp = defaultViewport()
+		changed = true
+	case tcell.KeyPgUp:
+		a.vp = a.vp.zoomAtCenter(1.0 / keyZoomFactor)
+		changed = true
+	case tcell.KeyPgDn:
+		a.vp = a.vp.zoomAtCenter(keyZoomFactor)
+		changed = true
+	}
+
+	if changed {
+		a.gen.Add(1)
+	}
+	return changed, false
+}
+
+// handleMouseEvent processes a mouse event and returns whether the viewport changed.
+func (a *appState) handleMouseEvent(ev *tcell.EventMouse, w, h int) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	x, y := ev.Position()
+	buttons := ev.Buttons()
+	mods := ev.Modifiers()
+
+	// Handle scroll wheel impulses first (wheel events do not have release events).
+	const wheelMask = tcell.WheelUp | tcell.WheelDown | tcell.WheelLeft | tcell.WheelRight
+	if buttons&wheelMask != 0 {
+		// Horizontal scroll wheel pans left/right at the current zoom level.
+		if buttons&tcell.WheelLeft != 0 {
+			a.vp = panViewport(a.vp, -1, 0, w, h)
+			a.gen.Add(1)
+			return true
+		}
+		if buttons&tcell.WheelRight != 0 {
+			a.vp = panViewport(a.vp, 1, 0, w, h)
+			a.gen.Add(1)
+			return true
+		}
+
+		// Shift + vertical wheel pans left/right at the current zoom level (common desktop convention).
+		if mods&tcell.ModShift != 0 {
+			if buttons&tcell.WheelUp != 0 {
+				a.vp = panViewport(a.vp, -1, 0, w, h)
+				a.gen.Add(1)
+				return true
+			}
+			if buttons&tcell.WheelDown != 0 {
+				a.vp = panViewport(a.vp, 1, 0, w, h)
+				a.gen.Add(1)
+				return true
+			}
+		}
+
+		// Vertical wheel zooms in (WheelUp) or out (WheelDown) anchored at pointer position.
+		// Holding Alt or Ctrl zooms faster.
+		factor := wheelZoomFactor
+		if mods&(tcell.ModAlt|tcell.ModCtrl) != 0 {
+			factor = fastWheelZoomFactor
+		}
+		if buttons&tcell.WheelUp != 0 {
+			a.vp = a.vp.zoomAtCell(x, y, w, h, 1.0/factor)
+			a.gen.Add(1)
+			return true
+		}
+		if buttons&tcell.WheelDown != 0 {
+			a.vp = a.vp.zoomAtCell(x, y, w, h, factor)
+			a.gen.Add(1)
+			return true
+		}
+		return false
+	}
+
+	changed := false
+
+	// Primary button: click centers on tile and zooms in one level; click+drag pans the viewport.
+	if buttons&tcell.ButtonPrimary != 0 {
+		if !a.primaryDown {
+			a.primaryDown = true
+			a.dragging = false
+			a.dragStartX = x
+			a.dragStartY = y
+			a.dragAnchorVP = a.vp
+		} else if a.dragging || x != a.dragStartX || y != a.dragStartY {
+			a.dragging = true
+			newVP := a.dragAnchorVP.pannedByCells(x-a.dragStartX, y-a.dragStartY, w, h)
+			if newVP != a.vp {
+				a.vp = newVP
+				changed = true
+			}
+		}
+	} else if a.primaryDown {
+		a.primaryDown = false
+		if a.dragging || x != a.dragStartX || y != a.dragStartY {
+			// Finalize drag (also supports terminals that only send press and release events).
+			newVP := a.dragAnchorVP.pannedByCells(x-a.dragStartX, y-a.dragStartY, w, h)
+			if newVP != a.vp {
+				a.vp = newVP
+				changed = true
+			}
+		} else {
+			// Clean click: center on clicked cell and zoom in one level.
+			a.vp = a.vp.centerAndZoom(x, y, w, h, 1.0/clickZoomFactor)
+			changed = true
+		}
+		a.dragging = false
+	}
+
+	// Secondary button: click zooms out one level anchored at the clicked tile.
+	if buttons&tcell.ButtonSecondary != 0 {
+		if !a.secondaryDown {
+			a.secondaryDown = true
+		}
+	} else if a.secondaryDown {
+		a.secondaryDown = false
+		a.vp = a.vp.zoomAtCell(x, y, w, h, clickZoomFactor)
+		changed = true
+	}
+
+	if changed {
+		a.gen.Add(1)
+	}
+	return changed
+}
+
+func pollEvents(s tcell.Screen, app *appState, triggerRedraw func()) {
 	for {
 		ev := s.PollEvent()
+		if ev == nil {
+			return
+		}
 		switch ev := ev.(type) {
 		case *tcell.EventKey:
-			switch ev.Key() {
-			case tcell.KeyEscape:
+			w, h := s.Size()
+			changed, shouldQuit := app.handleKeyEvent(ev, w, h)
+			if shouldQuit {
 				close(quit)
 				return
-			case tcell.KeyRune:
-				switch ev.Rune() {
-				case 'z', '+', '=':
-					zoom(s, 1, 1, 1)
-				case 'x', '-', '_':
-					zoom(s, 0, 1, 1)
-				case 'q':
-					close(quit)
-					return
-
-					// TODO: DRY
-				case 'w':
-					step := (vp.y0 - vp.y1) / 10
-					vp.y0 += step
-					vp.y1 += step
-
-				case 'a':
-					step := (vp.x0 - vp.x1) / 10
-					vp.x0 += step
-					vp.x1 += step
-				case 's':
-					step := (vp.y0 - vp.y1) / 10
-					vp.y0 -= step
-					vp.y1 -= step
-				case 'd':
-					step := (vp.x0 - vp.x1) / 10
-					vp.x0 -= step
-					vp.x1 -= step
-
-				}
-				//s.Sync()
-			case tcell.KeyUp:
-				step := (vp.y0 - vp.y1) / 10
-				vp.y0 += step
-				vp.y1 += step
-			case tcell.KeyDown:
-				step := (vp.y0 - vp.y1) / 10
-				vp.y0 -= step
-				vp.y1 -= step
-			case tcell.KeyLeft:
-				step := (vp.x0 - vp.x1) / 10
-				vp.x0 += step
-				vp.x1 += step
-			case tcell.KeyRight:
-				step := (vp.x0 - vp.x1) / 10
-				vp.x0 -= step
-				vp.x1 -= step
-			case tcell.KeyHome:
-				// vp.reset()
-				vp.x0 = -2.0
-				vp.x1 = 1.0
-				vp.y0 = -1.0
-				vp.y1 = 1.0
-			case tcell.KeyPgUp:
-				zoom(s, 1, 1, 1)
-			case tcell.KeyPgDn:
-				zoom(s, 0, 1, 1)
-
+			}
+			if changed {
+				triggerRedraw()
 			}
 		case *tcell.EventMouse:
-			x, y := ev.Position()
-			//button := ev.Buttons()
-			/*if button&tcell.WheelUp != 0 {
-				bstr += " WheelUp"
-			}*/
-			// Only buttons, not wheel events
-			//button &= tcell.ButtonMask(0xff)
-			switch ev.Buttons() {
-			case tcell.ButtonPrimary:
-				moveToCell(x, y, s)
-				zoom(s, 1, x, y)
-			case tcell.WheelUp:
-				//moveToCell(x/10, y/10, s)
-				zoom(s, 0, 1, 1)
-			case tcell.WheelDown:
-				//moveToCell(x/10, y/10, s)
-				zoom(s, 1, 1, 1)
-			case tcell.ButtonSecondary:
-				zoom(s, 0, x, y)
+			w, h := s.Size()
+			if app.handleMouseEvent(ev, w, h) {
+				triggerRedraw()
 			}
 		case *tcell.EventResize:
 			s.Sync()
+			app.bumpGeneration()
+			triggerRedraw()
 		}
 	}
 }

@@ -1,0 +1,434 @@
+package main
+
+import (
+	"math"
+	"testing"
+
+	"github.com/gdamore/tcell/v2"
+)
+
+const eps = 1e-9
+
+func almostEqual(a, b float64) bool {
+	return math.Abs(a-b) <= eps
+}
+
+func TestCellToComplexMatchesSubpixelCenters(t *testing.T) {
+	vp := defaultViewport()
+	w, h := 80, 24
+
+	for _, tc := range [][2]int{{0, 0}, {39, 11}, {40, 12}, {79, 23}} {
+		cx, cy := tc[0], tc[1]
+		re, im := vp.cellToComplex(cx, cy, w, h)
+		gotRe := vp.subpixelXToReal(cx, w)
+		topIm := vp.subpixelYToImag(cy*2, h*2)
+		botIm := vp.subpixelYToImag(cy*2+1, h*2)
+		midIm := (topIm + botIm) / 2.0
+
+		if !almostEqual(re, gotRe) {
+			t.Errorf("cell (%d,%d): re=%v, want %v", cx, cy, re, gotRe)
+		}
+		if !almostEqual(im, midIm) {
+			t.Errorf("cell (%d,%d): im=%v, want midpoint %v", cx, cy, im, midIm)
+		}
+	}
+}
+
+func TestPrimaryClickCentersAndZoomsOneLevel(t *testing.T) {
+	app := newAppState()
+	w, h := 80, 24
+	clickX, clickY := 20, 6
+
+	origVP := app.viewportSnapshot()
+	targetRe, targetIm := origVP.cellToComplex(clickX, clickY, w, h)
+
+	// Press should not mutate viewport yet (could become a drag).
+	if app.handleMouseEvent(tcell.NewEventMouse(clickX, clickY, tcell.ButtonPrimary, tcell.ModNone), w, h) {
+		t.Fatalf("expected press alone not to change viewport")
+	}
+	// Duplicate press event at same cell before release should also not change viewport.
+	if app.handleMouseEvent(tcell.NewEventMouse(clickX, clickY, tcell.ButtonPrimary, tcell.ModNone), w, h) {
+		t.Fatalf("expected duplicate press at same cell not to change viewport")
+	}
+	// Release at same cell triggers click: center on tile and zoom in one level.
+	if !app.handleMouseEvent(tcell.NewEventMouse(clickX, clickY, tcell.ButtonNone, tcell.ModNone), w, h) {
+		t.Fatalf("expected click release to change viewport")
+	}
+
+	got := app.viewportSnapshot()
+	gotCenterRe := (got.x0 + got.x1) / 2.0
+	gotCenterIm := (got.y0 + got.y1) / 2.0
+
+	if !almostEqual(gotCenterRe, targetRe) || !almostEqual(gotCenterIm, targetIm) {
+		t.Errorf("click did not center target: got center (%v, %v), want (%v, %v)", gotCenterRe, gotCenterIm, targetRe, targetIm)
+	}
+	if !almostEqual(got.width(), origVP.width()/clickZoomFactor) {
+		t.Errorf("click width = %v, want %v", got.width(), origVP.width()/clickZoomFactor)
+	}
+	if !almostEqual(got.height(), origVP.height()/clickZoomFactor) {
+		t.Errorf("click height = %v, want %v", got.height(), origVP.height()/clickZoomFactor)
+	}
+}
+
+func TestClickAndDragPansWithoutZooming(t *testing.T) {
+	app := newAppState()
+	w, h := 80, 24
+	startX, startY := 30, 10
+	endX, endY := 50, 16
+
+	origVP := app.viewportSnapshot()
+	grabRe, grabIm := origVP.cellToComplex(startX, startY, w, h)
+
+	app.handleMouseEvent(tcell.NewEventMouse(startX, startY, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	if !app.handleMouseEvent(tcell.NewEventMouse(40, 12, tcell.ButtonPrimary, tcell.ModNone), w, h) {
+		t.Fatalf("expected drag motion to pan viewport")
+	}
+	if !app.handleMouseEvent(tcell.NewEventMouse(endX, endY, tcell.ButtonPrimary, tcell.ModNone), w, h) {
+		t.Fatalf("expected second drag motion to pan viewport")
+	}
+	// Release after drag should not trigger a click-zoom.
+	app.handleMouseEvent(tcell.NewEventMouse(endX, endY, tcell.ButtonNone, tcell.ModNone), w, h)
+
+	got := app.viewportSnapshot()
+	if !almostEqual(got.width(), origVP.width()) || !almostEqual(got.height(), origVP.height()) {
+		t.Errorf("drag changed zoom: got (%v x %v), want (%v x %v)", got.width(), got.height(), origVP.width(), origVP.height())
+	}
+
+	// The complex point grabbed at (startX, startY) should now be under (endX, endY).
+	afterRe, afterIm := got.cellToComplex(endX, endY, w, h)
+	if !almostEqual(afterRe, grabRe) || !almostEqual(afterIm, grabIm) {
+		t.Errorf("grabbed point drifted: at end cell got (%v, %v), want (%v, %v)", afterRe, afterIm, grabRe, grabIm)
+	}
+}
+
+func TestDragOutAndBackDoesNotClickZoom(t *testing.T) {
+	app := newAppState()
+	w, h := 80, 24
+	origVP := app.viewportSnapshot()
+
+	app.handleMouseEvent(tcell.NewEventMouse(10, 10, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	app.handleMouseEvent(tcell.NewEventMouse(15, 12, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	app.handleMouseEvent(tcell.NewEventMouse(10, 10, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	app.handleMouseEvent(tcell.NewEventMouse(10, 10, tcell.ButtonNone, tcell.ModNone), w, h)
+
+	got := app.viewportSnapshot()
+	if got != origVP {
+		t.Errorf("drag out and back should restore exact viewport without zooming: got %+v, want %+v", got, origVP)
+	}
+}
+
+func TestPressReleaseWithoutMotionEventsStillPans(t *testing.T) {
+	app := newAppState()
+	w, h := 80, 24
+	origVP := app.viewportSnapshot()
+	grabRe, grabIm := origVP.cellToComplex(10, 5, w, h)
+
+	app.handleMouseEvent(tcell.NewEventMouse(10, 5, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	if !app.handleMouseEvent(tcell.NewEventMouse(25, 11, tcell.ButtonNone, tcell.ModNone), w, h) {
+		t.Fatalf("expected press+release at different cells to pan")
+	}
+
+	got := app.viewportSnapshot()
+	afterRe, afterIm := got.cellToComplex(25, 11, w, h)
+	if !almostEqual(afterRe, grabRe) || !almostEqual(afterIm, grabIm) {
+		t.Errorf("press+release pan mismatch: got (%v, %v), want (%v, %v)", afterRe, afterIm, grabRe, grabIm)
+	}
+	if !almostEqual(got.width(), origVP.width()) {
+		t.Errorf("press+release pan should not zoom")
+	}
+}
+
+func TestScrollWheelZoomsAtPointerAndInverts(t *testing.T) {
+	app := newAppState()
+	w, h := 80, 24
+	px, py := 60, 18
+
+	origVP := app.viewportSnapshot()
+	anchorRe, anchorIm := origVP.cellToComplex(px, py, w, h)
+
+	// WheelUp zooms IN anchored at (px, py).
+	if !app.handleMouseEvent(tcell.NewEventMouse(px, py, tcell.WheelUp, tcell.ModNone), w, h) {
+		t.Fatalf("expected WheelUp to change viewport")
+	}
+	zoomedIn := app.viewportSnapshot()
+	if !(zoomedIn.width() < origVP.width()) {
+		t.Errorf("expected WheelUp to zoom in: new width %v >= orig %v", zoomedIn.width(), origVP.width())
+	}
+	gotRe, gotIm := zoomedIn.cellToComplex(px, py, w, h)
+	if !almostEqual(gotRe, anchorRe) || !almostEqual(gotIm, anchorIm) {
+		t.Errorf("WheelUp moved anchor point: got (%v, %v), want (%v, %v)", gotRe, gotIm, anchorRe, anchorIm)
+	}
+
+	// WheelDown at same pointer zooms OUT and restores original viewport.
+	if !app.handleMouseEvent(tcell.NewEventMouse(px, py, tcell.WheelDown, tcell.ModNone), w, h) {
+		t.Fatalf("expected WheelDown to change viewport")
+	}
+	restored := app.viewportSnapshot()
+	if !almostEqual(restored.x0, origVP.x0) || !almostEqual(restored.x1, origVP.x1) ||
+		!almostEqual(restored.y0, origVP.y0) || !almostEqual(restored.y1, origVP.y1) {
+		t.Errorf("WheelUp followed by WheelDown did not restore viewport: got %+v, want %+v", restored, origVP)
+	}
+}
+
+func TestScrollWheelModifiersAndHorizontalScroll(t *testing.T) {
+	w, h := 80, 24
+
+	// Shift + WheelUp pans left without changing zoom.
+	app := newAppState()
+	orig := app.viewportSnapshot()
+	app.handleMouseEvent(tcell.NewEventMouse(10, 10, tcell.WheelUp, tcell.ModShift), w, h)
+	shifted := app.viewportSnapshot()
+	if !almostEqual(shifted.width(), orig.width()) || !almostEqual(shifted.height(), orig.height()) {
+		t.Errorf("Shift+WheelUp changed zoom")
+	}
+	if !(shifted.x0 < orig.x0) {
+		t.Errorf("Shift+WheelUp should pan left: x0 %v not < %v", shifted.x0, orig.x0)
+	}
+
+	// Shift + WheelDown pans right back to original.
+	app.handleMouseEvent(tcell.NewEventMouse(10, 10, tcell.WheelDown, tcell.ModShift), w, h)
+	back := app.viewportSnapshot()
+	if !almostEqual(back.x0, orig.x0) || !almostEqual(back.x1, orig.x1) {
+		t.Errorf("Shift+WheelDown did not invert Shift+WheelUp: got %+v, want %+v", back, orig)
+	}
+
+	// WheelLeft / WheelRight pan horizontally without changing zoom.
+	app.handleMouseEvent(tcell.NewEventMouse(10, 10, tcell.WheelRight, tcell.ModNone), w, h)
+	right := app.viewportSnapshot()
+	if !(right.x0 > orig.x0) || !almostEqual(right.width(), orig.width()) {
+		t.Errorf("WheelRight did not pan right at constant zoom: got %+v", right)
+	}
+	app.handleMouseEvent(tcell.NewEventMouse(10, 10, tcell.WheelLeft, tcell.ModNone), w, h)
+	back = app.viewportSnapshot()
+	if !almostEqual(back.x0, orig.x0) {
+		t.Errorf("WheelLeft did not invert WheelRight: got %+v, want %+v", back, orig)
+	}
+
+	// Alt + WheelUp zooms faster than plain WheelUp.
+	appPlain := newAppState()
+	appFast := newAppState()
+	appPlain.handleMouseEvent(tcell.NewEventMouse(20, 10, tcell.WheelUp, tcell.ModNone), w, h)
+	appFast.handleMouseEvent(tcell.NewEventMouse(20, 10, tcell.WheelUp, tcell.ModAlt), w, h)
+	if !(appFast.viewportSnapshot().width() < appPlain.viewportSnapshot().width()) {
+		t.Errorf("Alt+WheelUp should zoom faster than plain WheelUp")
+	}
+}
+
+func TestSecondaryClickZoomsOutAtPointer(t *testing.T) {
+	app := newAppState()
+	w, h := 80, 24
+	px, py := 15, 8
+	orig := app.viewportSnapshot()
+	anchorRe, anchorIm := orig.cellToComplex(px, py, w, h)
+
+	app.handleMouseEvent(tcell.NewEventMouse(px, py, tcell.ButtonSecondary, tcell.ModNone), w, h)
+	// Repeated press/motion while held should not zoom yet.
+	if app.handleMouseEvent(tcell.NewEventMouse(px, py, tcell.ButtonSecondary, tcell.ModNone), w, h) {
+		t.Fatalf("expected held secondary button not to spam zoom")
+	}
+	if !app.handleMouseEvent(tcell.NewEventMouse(px, py, tcell.ButtonNone, tcell.ModNone), w, h) {
+		t.Fatalf("expected secondary release to zoom out")
+	}
+
+	got := app.viewportSnapshot()
+	if !almostEqual(got.width(), orig.width()*clickZoomFactor) {
+		t.Errorf("secondary click width = %v, want %v", got.width(), orig.width()*clickZoomFactor)
+	}
+	gotRe, gotIm := got.cellToComplex(px, py, w, h)
+	if !almostEqual(gotRe, anchorRe) || !almostEqual(gotIm, anchorIm) {
+		t.Errorf("secondary click moved anchor: got (%v, %v), want (%v, %v)", gotRe, gotIm, anchorRe, anchorIm)
+	}
+}
+
+func TestDrawScreenUsesCorrectSubpixelRows(t *testing.T) {
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init failed: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(10, 6)
+
+	vp := defaultViewport()
+	drawScreen(sim, vp)
+
+	// Verify top and bottom subpixel colors of cell (x, row) match subpixels 2*row and 2*row+1.
+	w, h := sim.Size()
+	for x := 0; x < w; x++ {
+		r := vp.subpixelXToReal(x, w)
+		for row := 0; row < h; row++ {
+			mainc, _, style, _ := sim.GetContent(x, row)
+			if mainc != '▄' {
+				t.Fatalf("cell (%d,%d) rune = %q, want '▄'", x, row, mainc)
+			}
+			fg, bg, _ := style.Decompose()
+
+			convTop, iterTop := isConvergent(r, vp.subpixelYToImag(row*2, h*2))
+			wantBg := tcell.ColorBlack
+			if !convTop {
+				wantBg = asColor(iterTop)
+			}
+			convBot, iterBot := isConvergent(r, vp.subpixelYToImag(row*2+1, h*2))
+			wantFg := tcell.ColorBlack
+			if !convBot {
+				wantFg = asColor(iterBot)
+			}
+
+			if bg != wantBg || fg != wantFg {
+				t.Fatalf("cell (%d,%d): got (bg=%v, fg=%v), want (bg=%v, fg=%v)", x, row, bg, fg, wantBg, wantFg)
+			}
+		}
+	}
+}
+
+func TestPanBufferOnlyRecalculatesNewlyVisiblePixels(t *testing.T) {
+	termW, termH := 40, 20
+	subH := termH * 2
+	vp1 := defaultViewport()
+
+	buf1 := newFrameBuffer(termW, subH, vp1)
+	completed, computed1 := refineBuffer(buf1, nil, nil)
+	if !completed || computed1 != termW*subH {
+		t.Fatalf("initial refine: completed=%v computed=%d, want %d", completed, computed1, termW*subH)
+	}
+
+	// Pan viewport right by 3 cells and down by 1 cell (2 subpixel rows).
+	vp2 := vp1.pannedByCells(-3, -1, termW, termH)
+	buf2 := newFrameBuffer(termW, subH, vp2)
+	populated := buf2.reprojectFrom(buf1)
+
+	wantReused := (termW - 3) * (subH - 2)
+	if populated != wantReused {
+		t.Fatalf("reprojected pixels = %d, want %d", populated, wantReused)
+	}
+
+	// All reused pixels must be exact so they are not recalculated.
+	exactCount := 0
+	for _, st := range buf2.states {
+		if st == pixelExact {
+			exactCount++
+		}
+	}
+	if exactCount != wantReused {
+		t.Fatalf("exact reused pixels = %d, want %d", exactCount, wantReused)
+	}
+
+	// Refining buf2 should ONLY compute the newly visible strip.
+	completed, computed2 := refineBuffer(buf2, nil, nil)
+	wantComputed := termW*subH - wantReused
+	if !completed || computed2 != wantComputed {
+		t.Fatalf("pan refine: completed=%v computed=%d, want %d", completed, computed2, wantComputed)
+	}
+
+	// Final buffer must match a fresh full computation pixel-for-pixel.
+	fresh := newFrameBuffer(termW, subH, vp2)
+	refineBuffer(fresh, nil, nil)
+	for i := range buf2.vals {
+		if buf2.vals[i] != fresh.vals[i] || buf2.states[i] != pixelExact {
+			t.Fatalf("pixel %d mismatch after pan: got (val=%d, state=%v), want (val=%d, state=exact)",
+				i, buf2.vals[i], buf2.states[i], fresh.vals[i])
+		}
+	}
+}
+
+func TestZoomInRendersPreviewThenRefinesToExact(t *testing.T) {
+	termW, termH := 32, 16
+	subH := termH * 2
+	vp1 := defaultViewport()
+
+	buf1 := newFrameBuffer(termW, subH, vp1)
+	refineBuffer(buf1, nil, nil)
+
+	// Zoom in 2x on an off-center tile.
+	vp2 := vp1.centerAndZoom(10, 6, termW, termH, 1.0/clickZoomFactor)
+	buf2 := newFrameBuffer(termW, subH, vp2)
+	populated := buf2.reprojectFrom(buf1)
+
+	// Every pixel in the zoomed-in view falls inside the previous view -> 100% immediate preview.
+	if populated != termW*subH {
+		t.Fatalf("zoom-in preview populated = %d, want %d", populated, termW*subH)
+	}
+	for i, st := range buf2.states {
+		if st != pixelApprox {
+			t.Fatalf("pixel %d state after zoom-in reproject = %v, want pixelApprox", i, st)
+		}
+	}
+
+	// Verify progressive refinement flushes multiple passes and produces exact high-res results.
+	flushes := 0
+	completed, computed := refineBuffer(buf2, func() { flushes++ }, nil)
+	if !completed {
+		t.Fatalf("expected zoom-in refinement to complete")
+	}
+	if computed != termW*subH {
+		t.Fatalf("zoom-in refinement computed = %d, want %d", computed, termW*subH)
+	}
+	if flushes < 3 {
+		t.Fatalf("expected at least 3 progressive flushes (4x4, 2x2, 1x1 passes), got %d", flushes)
+	}
+
+	fresh := newFrameBuffer(termW, subH, vp2)
+	refineBuffer(fresh, nil, nil)
+	for i := range buf2.vals {
+		if buf2.vals[i] != fresh.vals[i] || buf2.states[i] != pixelExact {
+			t.Fatalf("pixel %d mismatch after zoom refine: got (val=%d, state=%v), want (val=%d, state=exact)",
+				i, buf2.vals[i], buf2.states[i], fresh.vals[i])
+		}
+	}
+}
+
+func TestRefineCancellationAndChainedZoomPreview(t *testing.T) {
+	termW, termH := 32, 16
+	subH := termH * 2
+	vp1 := defaultViewport()
+
+	buf1 := newFrameBuffer(termW, subH, vp1)
+	refineBuffer(buf1, nil, nil)
+
+	vp2 := vp1.zoomAtCenter(0.5)
+	buf2 := newFrameBuffer(termW, subH, vp2)
+	buf2.reprojectFrom(buf1)
+
+	// Cancel refinement after a few column checks.
+	checks := 0
+	completed, computed := refineBuffer(buf2, nil, func() bool {
+		checks++
+		return checks > 5
+	})
+	if completed {
+		t.Fatalf("expected refinement to cancel early")
+	}
+	if computed >= termW*subH {
+		t.Fatalf("expected partial refinement, got %d/%d", computed, termW*subH)
+	}
+
+	// Chaining another zoom from partially refined buf2 still produces a full preview.
+	vp3 := vp2.zoomAtCenter(0.5)
+	buf3 := newFrameBuffer(termW, subH, vp3)
+	if got := buf3.reprojectFrom(buf2); got != termW*subH {
+		t.Fatalf("chained zoom preview populated = %d, want %d", got, termW*subH)
+	}
+}
+
+func TestKeyboardPanReusesBufferExactly(t *testing.T) {
+	app := newAppState()
+	termW, termH := 40, 20
+	subH := termH * 2
+
+	buf1 := newFrameBuffer(termW, subH, app.viewportSnapshot())
+	refineBuffer(buf1, nil, nil)
+
+	changed, shouldQuit := app.handleKeyEvent(tcell.NewEventKey(tcell.KeyRight, 0, tcell.ModNone), termW, termH)
+	if !changed || shouldQuit {
+		t.Fatalf("expected KeyRight to change viewport without quitting")
+	}
+
+	buf2 := newFrameBuffer(termW, subH, app.viewportSnapshot())
+	buf2.reprojectFrom(buf1)
+
+	step := panStepCells(termW)
+	wantComputed := step * subH
+	_, computed := refineBuffer(buf2, nil, nil)
+	if computed != wantComputed {
+		t.Fatalf("KeyRight refine computed = %d, want %d (only newly exposed %d columns)", computed, wantComputed, step)
+	}
+}

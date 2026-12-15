@@ -39,10 +39,10 @@ go test ./...
 
 ## Usage
 
-Use the `z` and `x` keys to zoom in and out.
-Use arrow keys for navigation and `q` to quit.
-The mouse wheel zooms, but panning around using click-and-drag
-is currently broken.
+* **Keyboard**: `z`/`+`/`PgUp` to zoom in, `x`/`-`/`PgDn` to zoom out, arrow keys or `wasd` to pan, `Home` to reset view, `q` or `Esc` to quit.
+* **Mouse click**: Left-click a tile to center on it and zoom in one level; right-click to zoom out one level at the cursor.
+* **Mouse drag**: Click and drag with the left button to pan around smoothly.
+* **Scroll wheel**: Scroll up/down to zoom in/out anchored at the pointer position; hold `Alt` or `Ctrl` while scrolling to zoom faster; hold `Shift` + scroll (or use horizontal scroll) to pan left/right at the current zoom level.
 
 ## Gallery
 
