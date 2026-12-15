@@ -68,8 +68,9 @@ fractty --center -0.088,0.654 --zoom 250 --palette Sunset
 # Scepter / Needle
 fractty --center -1.368,0.005 --zoom 400
 
-# Period-2 antenna minibrot (deep zoom)
-fractty --center -1.768778833,-0.001738996 --zoom 2e5
+# Period-3 antenna minibrot
+fractty --center -1.768,0 --zoom 50
+fractty --bookmark minibrot
 ```
   * Reset view: `r`, `0`, or `Home`.
   * Quit: `q`, `Ctrl+C`, or `Esc` (when no overlay is open).
@@ -81,11 +82,11 @@ fractty --center -1.768778833,-0.001738996 --zoom 2e5
 
 ## Gallery
 
-![m1](img/mandelb1.png?raw=true "m1")
-![m2](img/mandelb2.png?raw=true "m2")
-![m3](img/mandelb3.png?raw=true "m3")
-![m4](img/mandelb4.png?raw=true "m4")
-![m5](img/mandelb5.png?raw=true "m5")
+| | |
+| :---: | :---: |
+| <img src="img/help.png" width="420" alt="Help overlay in Ocean palette" /><br>**Help Overlay** (`Ocean`) | <img src="img/seahorse.png" width="420" alt="Seahorse Valley in Aurora palette" /><br>**Seahorse Valley** (`--bookmark seahorse`) |
+| <img src="img/elephant.png" width="420" alt="Elephant Valley in Sunset palette" /><br>**Elephant Valley** (`--bookmark elephant`) | <img src="img/spiral.png" width="420" alt="Triple Spiral Valley" /><br>**Triple Spiral** (`--bookmark triple-spiral`) |
+| <img src="img/minibrot.png" width="420" alt="Period-3 Minibrot in Emerald palette" /><br>**Antenna Minibrot** (`--bookmark minibrot`) | <img src="img/deep.png" width="420" alt="High-resolution deep zoom in Ocean palette" /><br>**High-Res Deep Zoom** (`Ocean`, small font) |
 
 ## FAQ
 

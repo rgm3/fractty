@@ -87,7 +87,7 @@ var builtinBookmarks = []bookmark{
 	{name: "elephant", re: 0.275, im: 0.006, zoom: 500, desc: "Elephant Valley trunks"},
 	{name: "triple-spiral", re: -0.088, im: 0.654, zoom: 250, desc: "Triple Spiral Valley"},
 	{name: "scepter", re: -1.368, im: 0.005, zoom: 400, desc: "Scepter / Needle"},
-	{name: "minibrot", re: -1.768778833, im: -0.001738996, zoom: 2e5, desc: "Period-2 antenna minibrot"},
+	{name: "minibrot", re: -1.768, im: 0.0, zoom: 50, desc: "Period-3 antenna minibrot"},
 }
 
 func findBookmark(name string) (bookmark, bool) {
