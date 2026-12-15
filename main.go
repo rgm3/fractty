@@ -33,6 +33,13 @@ const (
 	minViewportSpan = 1e-13
 	maxViewportSpan = 1e6
 
+	// Full character cell width:height ratio (0.50 = 1:2 full cell, i.e. square half-blocks).
+	defaultCharAspect     = 0.50
+	charAspectStep        = 0.02
+	minCharAspect         = 0.25
+	maxCharAspect         = 1.00
+	statusDisplayDuration = 2 * time.Second
+
 	maxIter                  = 1000
 	progressiveFlushInterval = 33 * time.Millisecond
 )
@@ -69,6 +76,8 @@ func main() {
 	}
 
 	app := newAppState()
+	w, h := s.Size()
+	app.resetForSize(w, h)
 	go pollEvents(s, app, triggerRedraw)
 
 	triggerRedraw()
@@ -88,6 +97,44 @@ func NewViewport(x0, x1, y0, y1 float64) viewport {
 
 func defaultViewport() viewport {
 	return NewViewport(defaultX0, defaultX1, defaultY0, defaultY1)
+}
+
+// defaultViewportForSize fits the canonical Mandelbrot bounds [-2, 1] x [-1, 1]
+// into a (w x h) terminal with character cell aspect ratio charAspect (cellWidth / cellHeight)
+// without stretching either axis.
+func defaultViewportForSize(w, h int, charAspect float64) viewport {
+	base := defaultViewport()
+	if w <= 0 || h <= 0 || charAspect <= 0 {
+		return base
+	}
+	screenAspect := (float64(w) / float64(h)) * charAspect
+	baseAspect := base.width() / base.height()
+	cx := (base.x0 + base.x1) / 2.0
+	cy := (base.y0 + base.y1) / 2.0
+
+	if screenAspect >= baseAspect {
+		halfW := base.height() * screenAspect / 2.0
+		return viewport{x0: cx - halfW, x1: cx + halfW, y0: base.y0, y1: base.y1}
+	}
+	halfH := base.width() / screenAspect / 2.0
+	return viewport{x0: base.x0, x1: base.x1, y0: cy - halfH, y1: cy + halfH}
+}
+
+// withAspect adjusts the viewport's width-to-height ratio to match the terminal's
+// physical aspect ratio (w/h * charAspect), keeping the center and vertical span fixed.
+func (v viewport) withAspect(w, h int, charAspect float64) viewport {
+	if w <= 0 || h <= 0 || charAspect <= 0 {
+		return v
+	}
+	screenAspect := (float64(w) / float64(h)) * charAspect
+	cx := (v.x0 + v.x1) / 2.0
+	halfW := v.height() * screenAspect / 2.0
+	return viewport{
+		x0: cx - halfW,
+		x1: cx + halfW,
+		y0: v.y0,
+		y1: v.y1,
+	}
 }
 
 func (v viewport) width() float64 {
@@ -332,7 +379,7 @@ func pixelColor(val int16, state pixelState) tcell.Color {
 	return asColor(int(val))
 }
 
-func presentBuffer(s tcell.Screen, buf *frameBuffer, showHelp bool) {
+func presentBuffer(s tcell.Screen, buf *frameBuffer, showHelp bool, status string) {
 	if buf == nil || buf.w <= 0 || buf.h <= 0 {
 		return
 	}
@@ -358,10 +405,31 @@ func presentBuffer(s tcell.Screen, buf *frameBuffer, showHelp bool) {
 			s.SetContent(x, row, gl, nil, st.Background(bg).Foreground(fg))
 		}
 	}
+	if status != "" {
+		drawStatusPill(s, status)
+	}
 	if showHelp {
 		drawHelpOverlay(s)
 	}
 	s.Show()
+}
+
+func drawStatusPill(s tcell.Screen, msg string) {
+	sw, sh := s.Size()
+	if sw < 4 || sh < 1 || msg == "" {
+		return
+	}
+	st := tcell.StyleDefault.Background(tcell.ColorNavy).Foreground(tcell.ColorYellow).Bold(true)
+	y := sh - 1
+	text := " " + msg + " "
+	col := 0
+	for _, r := range text {
+		if col >= sw {
+			break
+		}
+		s.SetContent(col, y, r, nil, st)
+		col++
+	}
 }
 
 type helpEntry struct {
@@ -374,6 +442,7 @@ var helpEntries = []helpEntry{
 	{key: "Fast pan", desc: "Shift + Arrows / WASD / HJKL"},
 	{key: "Zoom in/out", desc: "z, +, PgUp  /  x, -, PgDn"},
 	{key: "Fast zoom", desc: "Z (in)  /  X (out)"},
+	{key: "Char aspect", desc: "[ / ] (tweak cell W:H ratio)"},
 	{key: "Reset view", desc: "r / 0 / Home"},
 	{key: "---", desc: ""},
 	{key: "Left click", desc: "Center & zoom in (2x)"},
@@ -584,6 +653,7 @@ func refineBuffer(buf *frameBuffer, flush func(), isCancelled func() bool) (bool
 func renderLoop(s tcell.Screen, app *appState, redraw <-chan struct{}, quit <-chan struct{}) {
 	var curBuf *frameBuffer
 	lastShowHelp := false
+	lastStatus := ""
 
 	for {
 		select {
@@ -603,7 +673,7 @@ func renderLoop(s tcell.Screen, app *appState, redraw <-chan struct{}, quit <-ch
 			if w <= 0 || h <= 0 {
 				break
 			}
-			targetVP, targetGen, showHelp := app.snapshotState()
+			targetVP, targetGen, showHelp, status := app.snapshotState()
 			subH := h * 2
 
 			presented := false
@@ -612,29 +682,33 @@ func renderLoop(s tcell.Screen, app *appState, redraw <-chan struct{}, quit <-ch
 				nextBuf := newFrameBuffer(w, subH, targetVP)
 				if curBuf != nil && nextBuf.reprojectFrom(curBuf) > 0 {
 					// Immediately show shifted/upscaled preview before refining.
-					presentBuffer(s, nextBuf, showHelp)
+					presentBuffer(s, nextBuf, showHelp, status)
 					lastShowHelp = showHelp
+					lastStatus = status
 					presented = true
 				}
 				curBuf = nextBuf
 			}
 
-			if !presented && showHelp != lastShowHelp {
-				// Toggling help overlay re-presents the cached buffer with zero pixel recalculation.
-				presentBuffer(s, curBuf, showHelp)
+			if !presented && (showHelp != lastShowHelp || status != lastStatus) {
+				// Toggling help or updating status re-presents the cached buffer with zero pixel recalculation.
+				presentBuffer(s, curBuf, showHelp, status)
 				lastShowHelp = showHelp
+				lastStatus = status
 			}
 
 			isCancelled := func() bool {
 				return app.generation() != targetGen
 			}
 			completed, _ := refineBuffer(curBuf, func() {
-				curHelp := app.helpVisible()
-				presentBuffer(s, curBuf, curHelp)
+				curHelp, curStatus := app.overlayState()
+				presentBuffer(s, curBuf, curHelp, curStatus)
 				lastShowHelp = curHelp
+				lastStatus = curStatus
 			}, isCancelled)
 
-			if completed && app.generation() == targetGen && app.helpVisible() == lastShowHelp {
+			curHelp, curStatus := app.overlayState()
+			if completed && app.generation() == targetGen && curHelp == lastShowHelp && curStatus == lastStatus {
 				break
 			}
 		}
@@ -642,10 +716,13 @@ func renderLoop(s tcell.Screen, app *appState, redraw <-chan struct{}, quit <-ch
 }
 
 type appState struct {
-	mu       sync.Mutex
-	vp       viewport
-	showHelp bool
-	gen      atomic.Uint64
+	mu          sync.Mutex
+	vp          viewport
+	charAspect  float64
+	showHelp    bool
+	statusMsg   string
+	statusUntil time.Time
+	gen         atomic.Uint64
 
 	primaryDown   bool
 	dragging      bool
@@ -657,8 +734,29 @@ type appState struct {
 
 func newAppState() *appState {
 	return &appState{
-		vp: defaultViewport(),
+		vp:         defaultViewport(),
+		charAspect: defaultCharAspect,
 	}
+}
+
+func (a *appState) resetForSize(w, h int) {
+	a.mu.Lock()
+	a.vp = defaultViewportForSize(w, h, a.charAspect)
+	a.gen.Add(1)
+	a.mu.Unlock()
+}
+
+func (a *appState) adjustForResize(w, h int) {
+	a.mu.Lock()
+	a.vp = a.vp.withAspect(w, h, a.charAspect)
+	a.gen.Add(1)
+	a.mu.Unlock()
+}
+
+func (a *appState) charAspectRatio() float64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.charAspect
 }
 
 func (a *appState) viewportSnapshot() viewport {
@@ -673,10 +771,23 @@ func (a *appState) helpVisible() bool {
 	return a.showHelp
 }
 
-func (a *appState) snapshotState() (viewport, uint64, bool) {
+func (a *appState) activeStatusLocked(now time.Time) string {
+	if a.statusMsg != "" && now.Before(a.statusUntil) {
+		return a.statusMsg
+	}
+	return ""
+}
+
+func (a *appState) overlayState() (bool, string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.vp, a.gen.Load(), a.showHelp
+	return a.showHelp, a.activeStatusLocked(time.Now())
+}
+
+func (a *appState) snapshotState() (viewport, uint64, bool, string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.vp, a.gen.Load(), a.showHelp, a.activeStatusLocked(time.Now())
 }
 
 func (a *appState) generation() uint64 {
@@ -694,7 +805,7 @@ func drawScreen(s tcell.Screen, curVP viewport) {
 	}
 	buf := newFrameBuffer(w, h*2, curVP)
 	refineBuffer(buf, nil, nil)
-	presentBuffer(s, buf, false)
+	presentBuffer(s, buf, false, "")
 }
 
 // Whether or not the given point is in the Mandelbrot set
@@ -793,8 +904,20 @@ func (a *appState) handleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
 		case 'X':
 			a.vp = a.vp.zoomAtCenter(fastKeyZoomFactor)
 			vpChanged = true
+		case '[':
+			a.charAspect = clampFloat(a.charAspect-charAspectStep, minCharAspect, maxCharAspect)
+			a.vp = a.vp.withAspect(w, h, a.charAspect)
+			a.statusMsg = fmt.Sprintf("Char aspect: %.2f (W:H)", a.charAspect)
+			a.statusUntil = time.Now().Add(statusDisplayDuration)
+			vpChanged = true
+		case ']':
+			a.charAspect = clampFloat(a.charAspect+charAspectStep, minCharAspect, maxCharAspect)
+			a.vp = a.vp.withAspect(w, h, a.charAspect)
+			a.statusMsg = fmt.Sprintf("Char aspect: %.2f (W:H)", a.charAspect)
+			a.statusUntil = time.Now().Add(statusDisplayDuration)
+			vpChanged = true
 		case 'r', '0':
-			a.vp = defaultViewport()
+			a.vp = defaultViewportForSize(w, h, a.charAspect)
 			vpChanged = true
 		case 'w', 'k':
 			a.vp = panViewport(a.vp, 0, -1, w, h)
@@ -834,7 +957,7 @@ func (a *appState) handleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
 		a.vp = panViewport(a.vp, stepMult, 0, w, h)
 		vpChanged = true
 	case tcell.KeyHome:
-		a.vp = defaultViewport()
+		a.vp = defaultViewportForSize(w, h, a.charAspect)
 		vpChanged = true
 	case tcell.KeyPgUp:
 		a.vp = a.vp.zoomAtCenter(1.0 / keyZoomFactor)
@@ -971,6 +1094,16 @@ func (a *appState) handleMouseEvent(ev *tcell.EventMouse, w, h int) bool {
 	return changed
 }
 
+func clampFloat(v, lo, hi float64) float64 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
 func pollEvents(s tcell.Screen, app *appState, triggerRedraw func()) {
 	for {
 		ev := s.PollEvent()
@@ -987,6 +1120,9 @@ func pollEvents(s tcell.Screen, app *appState, triggerRedraw func()) {
 			}
 			if changed {
 				triggerRedraw()
+				if _, status := app.overlayState(); status != "" {
+					time.AfterFunc(statusDisplayDuration+50*time.Millisecond, triggerRedraw)
+				}
 			}
 		case *tcell.EventMouse:
 			w, h := s.Size()
@@ -995,7 +1131,8 @@ func pollEvents(s tcell.Screen, app *appState, triggerRedraw func()) {
 			}
 		case *tcell.EventResize:
 			s.Sync()
-			app.bumpGeneration()
+			w, h := s.Size()
+			app.adjustForResize(w, h)
 			triggerRedraw()
 		}
 	}

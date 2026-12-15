@@ -43,6 +43,7 @@ go test ./...
 * **Keyboard**:
   * Pan: arrow keys, `wasd`, or `hjkl` (hold `Shift` for faster panning).
   * Zoom: `z`/`+`/`PgUp` to zoom in, `x`/`-`/`PgDn` to zoom out (`Z`/`X` for 2x fast zoom).
+  * Character aspect ratio: `[` / `]` to tweak the terminal cell width:height ratio live (default `0.50`, i.e. 1:2 full cell / square half-blocks).
   * Reset view: `r`, `0`, or `Home`.
   * Quit: `q`, `Ctrl+C`, or `Esc` (when no overlay is open).
 * **Mouse**:

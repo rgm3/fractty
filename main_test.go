@@ -502,14 +502,15 @@ func TestExtendedKeyboardShortcuts(t *testing.T) {
 		t.Fatalf("expected 'h' to invert 'l'")
 	}
 
-	// Fast zoom in ('Z') zooms 2x, 'r' resets to default.
+	// Fast zoom in ('Z') zooms 2x, 'r' resets to aspect-fitted default.
 	app.handleKeyEvent(tcell.NewEventKey(tcell.KeyRune, 'Z', tcell.ModShift), w, h)
 	if !almostEqual(app.viewportSnapshot().width(), orig.width()/fastKeyZoomFactor) {
 		t.Fatalf("expected 'Z' to fast zoom by %vx", fastKeyZoomFactor)
 	}
 	app.handleKeyEvent(tcell.NewEventKey(tcell.KeyRune, 'r', tcell.ModNone), w, h)
-	if app.viewportSnapshot() != orig {
-		t.Fatalf("expected 'r' to reset viewport")
+	wantReset := defaultViewportForSize(w, h, defaultCharAspect)
+	if app.viewportSnapshot() != wantReset {
+		t.Fatalf("expected 'r' to reset viewport to %+v, got %+v", wantReset, app.viewportSnapshot())
 	}
 
 	// Fast pan ('Shift+Right') moves fastPanMultiplier times farther than 'Right'.
@@ -533,7 +534,7 @@ func TestDrawHelpOverlayRendersBoxAndTitle(t *testing.T) {
 	sim.SetSize(80, 24)
 
 	buf := newFrameBuffer(80, 48, defaultViewport())
-	presentBuffer(sim, buf, true)
+	presentBuffer(sim, buf, true, "")
 
 	// Verify top-left corner of centered 54x18 box is at (13, 3).
 	x0, y0 := (80-54)/2, (24-(len(helpEntries)+4))/2
@@ -564,4 +565,58 @@ func containsSubstr(s, sub string) bool {
 		}
 	}
 	return false
+}
+
+func TestAspectRatioFittingAndInteractiveTuning(t *testing.T) {
+	// Tall terminal (80x40) with 0.50 char aspect has physical aspect 1.0 (< 1.5):
+	// should expand Y so the canonical [-2, 1] x [-1, 1] box fits without vertical stretching.
+	vpTall := defaultViewportForSize(80, 40, 0.50)
+	if !almostEqual(vpTall.width()/vpTall.height(), (80.0/40.0)*0.50) {
+		t.Fatalf("tall viewport aspect = %v, want 1.0", vpTall.width()/vpTall.height())
+	}
+	if vpTall.x0 > -2.0+eps || vpTall.x1 < 1.0-eps || vpTall.y0 > -1.0+eps || vpTall.y1 < 1.0-eps {
+		t.Fatalf("tall viewport does not contain canonical Mandelbrot bounds: %+v", vpTall)
+	}
+
+	// Wide terminal (120x24) with 0.50 char aspect has physical aspect 2.5 (> 1.5):
+	// should expand X while keeping Y = [-1, 1].
+	vpWide := defaultViewportForSize(120, 24, 0.50)
+	if !almostEqual(vpWide.width()/vpWide.height(), (120.0/24.0)*0.50) {
+		t.Fatalf("wide viewport aspect = %v, want 2.5", vpWide.width()/vpWide.height())
+	}
+	if !almostEqual(vpWide.y0, -1.0) || !almostEqual(vpWide.y1, 1.0) {
+		t.Fatalf("wide viewport should preserve Y=[-1,1], got [%v,%v]", vpWide.y0, vpWide.y1)
+	}
+
+	// Interactive '[' and ']' adjust charAspect, update viewport aspect, and set status pill.
+	app := newAppState()
+	w, h := 80, 24
+	app.resetForSize(w, h)
+	origAspect := app.charAspectRatio()
+
+	app.handleKeyEvent(tcell.NewEventKey(tcell.KeyRune, ']', tcell.ModNone), w, h)
+	if !almostEqual(app.charAspectRatio(), origAspect+charAspectStep) {
+		t.Fatalf("']' charAspect = %v, want %v", app.charAspectRatio(), origAspect+charAspectStep)
+	}
+	vp := app.viewportSnapshot()
+	wantScreenAspect := (float64(w) / float64(h)) * app.charAspectRatio()
+	if !almostEqual(vp.width()/vp.height(), wantScreenAspect) {
+		t.Fatalf("viewport aspect after ']' = %v, want %v", vp.width()/vp.height(), wantScreenAspect)
+	}
+	if _, status := app.overlayState(); !containsSubstr(status, "Char aspect:") {
+		t.Fatalf("expected status pill after ']', got %q", status)
+	}
+
+	// Resize adapts viewport aspect ratio while preserving center.
+	beforeCenterRe := (vp.x0 + vp.x1) / 2.0
+	beforeCenterIm := (vp.y0 + vp.y1) / 2.0
+	app.adjustForResize(100, 40)
+	after := app.viewportSnapshot()
+	if !almostEqual((after.x0+after.x1)/2.0, beforeCenterRe) || !almostEqual((after.y0+after.y1)/2.0, beforeCenterIm) {
+		t.Fatalf("resize shifted viewport center")
+	}
+	wantResizeAspect := (100.0 / 40.0) * app.charAspectRatio()
+	if !almostEqual(after.width()/after.height(), wantResizeAspect) {
+		t.Fatalf("resize viewport aspect = %v, want %v", after.width()/after.height(), wantResizeAspect)
+	}
 }
