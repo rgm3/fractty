@@ -1,10 +1,28 @@
-# macos
-.DS_Store
-._*
+# Binaries for programs and plugins
+/fractty
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
 
-# external deps
+# Test binaries and coverage output
+*.test
+*.out
+coverage.*
+
+# Go workspace & vendor
+go.work
+go.work.sum
 vendor/
 
-# generated artifacts
-fractty
-*.test
+# Editor swap and backup files
+*.swp
+*.swo
+*~
+
+# OS metadata
+.DS_Store
+._*
+Thumbs.db
+Desktop.ini

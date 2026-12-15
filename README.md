@@ -19,6 +19,24 @@ Or more likely pseudo-TTY.
 [mb]: https://en.wikipedia.org/wiki/Benoit_Mandelbrot
 [ken_shirriff]: http://www.righto.com/2015/03/12-minute-mandelbrot-fractals-on-50.html
 
+## Install & Build
+
+Requires [Go](https://go.dev/).
+
+```sh
+# Install directly
+go install github.com/rgm3/fractty@latest
+
+# Or run from a local clone
+go run .
+
+# Build a binary
+go build .
+
+# Run tests
+go test ./...
+```
+
 ## Usage
 
 Use the `z` and `x` keys to zoom in and out.

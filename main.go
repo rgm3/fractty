@@ -8,8 +8,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/gdamore/tcell/encoding"
 	"github.com/gdamore/tcell/v2"
+	"github.com/gdamore/tcell/v2/encoding"
 )
 
 var style = tcell.StyleDefault
