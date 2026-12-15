@@ -44,6 +44,33 @@ go test ./...
   * Pan: arrow keys or `wasd` (hold `Shift` for faster panning).
   * Zoom: `z`/`+`/`PgUp` to zoom in, `x`/`-`/`PgDn` to zoom out (`Z`/`X` for 2x fast zoom).
   * Character aspect ratio: `[` / `]` to tweak the terminal cell width:height ratio live (default `0.50`, i.e. 1:2 full cell / square half-blocks).
+* **Color palettes**: `c` / `C` to cycle smooth color palettes (defaults to `Aurora` on 256/truecolor terminals, `Ocean` on 16-color; use `--color=16|256|truecolor` to test modes); `,` / `.` to adjust color density live.
+* **Iterations**: scales automatically with zoom depth; press `i` / `I` to increase or decrease the iteration cap manually.
+
+### Command-Line Flags & Classic Coordinates
+
+Run `fractty --help` for all options (`--color`, `--palette`, `--center`, `--zoom`, `--bookmark`, `--iter`).
+
+Copy/paste any of these classic Mandelbrot locations to launch directly there:
+
+```sh
+# Seahorse Valley spirals
+fractty --center -0.7436438870371587,0.13182590420531197 --zoom 1e4
+fractty --bookmark seahorse
+
+# Elephant Valley curling trunks
+fractty --center 0.275,0.006 --zoom 500
+fractty --bookmark elephant
+
+# Triple Spiral Valley
+fractty --center -0.088,0.654 --zoom 250 --palette Sunset
+
+# Scepter / Needle
+fractty --center -1.368,0.005 --zoom 400
+
+# Period-2 antenna minibrot (deep zoom)
+fractty --center -1.768778833,-0.001738996 --zoom 2e5
+```
   * Reset view: `r`, `0`, or `Home`.
   * Quit: `q`, `Ctrl+C`, or `Esc` (when no overlay is open).
 * **Mouse**:
@@ -58,6 +85,7 @@ go test ./...
 ![m2](img/mandelb2.png?raw=true "m2")
 ![m3](img/mandelb3.png?raw=true "m3")
 ![m4](img/mandelb4.png?raw=true "m4")
+![m5](img/mandelb5.png?raw=true "m5")
 
 ## FAQ
 
