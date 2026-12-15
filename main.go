@@ -137,6 +137,70 @@ func (v viewport) withAspect(w, h int, charAspect float64) viewport {
 	}
 }
 
+// zoomToBox zooms into the bounding box defined by terminal cells (x0, y0) and (x1, y1).
+// If the dragged box has a different aspect ratio than the viewport, it clamps to the
+// larger dimension (expanding the smaller dimension) so the entire selected region fits
+// without stretching.
+func (v viewport) zoomToBox(x0, y0, x1, y1, w, h int, charAspect float64) viewport {
+	if w <= 0 || h <= 0 {
+		return v
+	}
+	if x0 > x1 {
+		x0, x1 = x1, x0
+	}
+	if y0 > y1 {
+		y0, y1 = y1, y0
+	}
+	if x0 < 0 {
+		x0 = 0
+	}
+	if y0 < 0 {
+		y0 = 0
+	}
+	if x1 >= w {
+		x1 = w - 1
+	}
+	if y1 >= h {
+		y1 = h - 1
+	}
+
+	minRe := v.x0 + float64(x0)/float64(w)*v.width()
+	maxRe := v.x0 + float64(x1+1)/float64(w)*v.width()
+	minIm := v.y0 + float64(y0)/float64(h)*v.height()
+	maxIm := v.y0 + float64(y1+1)/float64(h)*v.height()
+
+	boxW := maxRe - minRe
+	boxH := maxIm - minIm
+	if boxW <= 0 || boxH <= 0 {
+		return v
+	}
+
+	screenAspect := v.width() / v.height()
+	if charAspect > 0 {
+		screenAspect = (float64(w) / float64(h)) * charAspect
+	}
+
+	newW, newH := boxW, boxH
+	if boxW/boxH >= screenAspect {
+		newH = boxW / screenAspect
+	} else {
+		newW = boxH * screenAspect
+	}
+
+	if newW < minViewportSpan || newH < minViewportSpan {
+		return v
+	}
+
+	cx := (minRe + maxRe) / 2.0
+	cy := (minIm + maxIm) / 2.0
+	return viewport{
+		x0: cx - newW/2.0,
+		x1: cx + newW/2.0,
+		y0: cy - newH/2.0,
+		y1: cy + newH/2.0,
+	}
+}
+
 func (v viewport) width() float64 {
 	return v.x1 - v.x0
 }
@@ -379,7 +443,12 @@ func pixelColor(val int16, state pixelState) tcell.Color {
 	return asColor(int(val))
 }
 
-func presentBuffer(s tcell.Screen, buf *frameBuffer, showHelp bool, status string) {
+type selectionBox struct {
+	active         bool
+	x0, y0, x1, y1 int
+}
+
+func presentBuffer(s tcell.Screen, buf *frameBuffer, showHelp bool, status string, sel selectionBox) {
 	if buf == nil || buf.w <= 0 || buf.h <= 0 {
 		return
 	}
@@ -405,6 +474,9 @@ func presentBuffer(s tcell.Screen, buf *frameBuffer, showHelp bool, status strin
 			s.SetContent(x, row, gl, nil, st.Background(bg).Foreground(fg))
 		}
 	}
+	if sel.active {
+		drawSelectionBox(s, sel)
+	}
 	if status != "" {
 		drawStatusPill(s, status)
 	}
@@ -414,12 +486,60 @@ func presentBuffer(s tcell.Screen, buf *frameBuffer, showHelp bool, status strin
 	s.Show()
 }
 
+func drawSelectionBox(s tcell.Screen, sel selectionBox) {
+	sw, sh := s.Size()
+	if sw <= 0 || sh <= 0 {
+		return
+	}
+	x0, x1 := sel.x0, sel.x1
+	y0, y1 := sel.y0, sel.y1
+	if x0 > x1 {
+		x0, x1 = x1, x0
+	}
+	if y0 > y1 {
+		y0, y1 = y1, y0
+	}
+	if x0 < 0 {
+		x0 = 0
+	}
+	if y0 < 0 {
+		y0 = 0
+	}
+	if x1 >= sw {
+		x1 = sw - 1
+	}
+	if y1 >= sh {
+		y1 = sh - 1
+	}
+	if x0 > x1 || y0 > y1 {
+		return
+	}
+
+	st := tcell.StyleDefault.Background(tcell.ColorBlack).Foreground(tcell.ColorYellow).Bold(true)
+	if x0 == x1 && y0 == y1 {
+		s.SetContent(x0, y0, '┼', nil, st)
+		return
+	}
+	for x := x0 + 1; x < x1; x++ {
+		s.SetContent(x, y0, '─', nil, st)
+		s.SetContent(x, y1, '─', nil, st)
+	}
+	for y := y0 + 1; y < y1; y++ {
+		s.SetContent(x0, y, '│', nil, st)
+		s.SetContent(x1, y, '│', nil, st)
+	}
+	s.SetContent(x0, y0, '┌', nil, st)
+	s.SetContent(x1, y0, '┐', nil, st)
+	s.SetContent(x0, y1, '└', nil, st)
+	s.SetContent(x1, y1, '┘', nil, st)
+}
+
 func drawStatusPill(s tcell.Screen, msg string) {
 	sw, sh := s.Size()
 	if sw < 4 || sh < 1 || msg == "" {
 		return
 	}
-	st := tcell.StyleDefault.Background(tcell.ColorNavy).Foreground(tcell.ColorYellow).Bold(true)
+	st := tcell.StyleDefault.Background(tcell.ColorBlack).Foreground(tcell.ColorYellow).Bold(true)
 	y := sh - 1
 	text := " " + msg + " "
 	col := 0
@@ -438,8 +558,8 @@ type helpEntry struct {
 }
 
 var helpEntries = []helpEntry{
-	{key: "Pan", desc: "Arrows / WASD / HJKL"},
-	{key: "Fast pan", desc: "Shift + Arrows / WASD / HJKL"},
+	{key: "Pan", desc: "Arrows / WASD"},
+	{key: "Fast pan", desc: "Shift + Arrows / WASD"},
 	{key: "Zoom in/out", desc: "z, +, PgUp  /  x, -, PgDn"},
 	{key: "Fast zoom", desc: "Z (in)  /  X (out)"},
 	{key: "Char aspect", desc: "[ / ] (tweak cell W:H ratio)"},
@@ -448,6 +568,7 @@ var helpEntries = []helpEntry{
 	{key: "Left click", desc: "Center & zoom in (2x)"},
 	{key: "Right click", desc: "Zoom out at cursor (2x)"},
 	{key: "Left drag", desc: "Pan smoothly"},
+	{key: "Box zoom", desc: "Alt/Ctrl+Left drag or Right drag"},
 	{key: "Wheel", desc: "Zoom at cursor (Alt/Ctrl: fast)"},
 	{key: "Shift+Wheel", desc: "Pan left / right (or horiz wheel)"},
 	{key: "---", desc: ""},
@@ -480,7 +601,7 @@ func drawHelpOverlay(s tcell.Screen) {
 	x0 := (sw - w) / 2
 	y0 := (sh - h) / 2
 
-	bgColor := tcell.ColorNavy
+	bgColor := tcell.ColorBlack
 	borderStyle := tcell.StyleDefault.Background(bgColor).Foreground(tcell.ColorAqua)
 	titleStyle := tcell.StyleDefault.Background(bgColor).Foreground(tcell.ColorYellow).Bold(true)
 	keyStyle := tcell.StyleDefault.Background(bgColor).Foreground(tcell.ColorYellow).Bold(true)
@@ -694,6 +815,7 @@ func renderLoop(s tcell.Screen, app *appState, redraw <-chan struct{}, quit <-ch
 	var curBuf *frameBuffer
 	lastShowHelp := false
 	lastStatus := ""
+	var lastSel selectionBox
 
 	for {
 		select {
@@ -713,7 +835,7 @@ func renderLoop(s tcell.Screen, app *appState, redraw <-chan struct{}, quit <-ch
 			if w <= 0 || h <= 0 {
 				break
 			}
-			targetVP, targetGen, showHelp, status := app.snapshotState()
+			targetVP, targetGen, showHelp, status, sel := app.snapshotState()
 			subH := h * 2
 
 			presented := false
@@ -722,33 +844,36 @@ func renderLoop(s tcell.Screen, app *appState, redraw <-chan struct{}, quit <-ch
 				nextBuf := newFrameBuffer(w, subH, targetVP)
 				if curBuf != nil && nextBuf.reprojectFrom(curBuf) > 0 {
 					// Immediately show shifted/upscaled preview before refining.
-					presentBuffer(s, nextBuf, showHelp, status)
+					presentBuffer(s, nextBuf, showHelp, status, sel)
 					lastShowHelp = showHelp
 					lastStatus = status
+					lastSel = sel
 					presented = true
 				}
 				curBuf = nextBuf
 			}
 
-			if !presented && (showHelp != lastShowHelp || status != lastStatus) {
-				// Toggling help or updating status re-presents the cached buffer with zero pixel recalculation.
-				presentBuffer(s, curBuf, showHelp, status)
+			if !presented && (showHelp != lastShowHelp || status != lastStatus || sel != lastSel) {
+				// Toggling help, updating status, or dragging a box re-presents the cached buffer with zero pixel recalculation.
+				presentBuffer(s, curBuf, showHelp, status, sel)
 				lastShowHelp = showHelp
 				lastStatus = status
+				lastSel = sel
 			}
 
 			isCancelled := func() bool {
 				return app.generation() != targetGen
 			}
 			completed, _ := refineBuffer(curBuf, func() {
-				curHelp, curStatus := app.overlayState()
-				presentBuffer(s, curBuf, curHelp, curStatus)
+				curHelp, curStatus, curSel := app.overlayState()
+				presentBuffer(s, curBuf, curHelp, curStatus, curSel)
 				lastShowHelp = curHelp
 				lastStatus = curStatus
+				lastSel = curSel
 			}, isCancelled)
 
-			curHelp, curStatus := app.overlayState()
-			if completed && app.generation() == targetGen && curHelp == lastShowHelp && curStatus == lastStatus {
+			curHelp, curStatus, curSel := app.overlayState()
+			if completed && app.generation() == targetGen && curHelp == lastShowHelp && curStatus == lastStatus && curSel == lastSel {
 				break
 			}
 		}
@@ -762,14 +887,19 @@ type appState struct {
 	showHelp    bool
 	statusMsg   string
 	statusUntil time.Time
+	box         selectionBox
 	gen         atomic.Uint64
 
 	primaryDown   bool
 	dragging      bool
+	boxSelecting  bool
 	dragStartX    int
 	dragStartY    int
 	dragAnchorVP  viewport
 	secondaryDown bool
+	secDragging   bool
+	secStartX     int
+	secStartY     int
 }
 
 func newAppState() *appState {
@@ -811,6 +941,20 @@ func (a *appState) helpVisible() bool {
 	return a.showHelp
 }
 
+func (a *appState) setStatusLocked(msg string) {
+	a.statusMsg = msg
+	a.statusUntil = time.Now().Add(statusDisplayDuration)
+}
+
+func (a *appState) applyZoomInLocked(newVP viewport) (vpChanged, uiChanged bool) {
+	if newVP.width() >= a.vp.width() {
+		a.setStatusLocked("Max zoom reached (float64 limit)")
+		return false, true
+	}
+	a.vp = newVP
+	return true, false
+}
+
 func (a *appState) activeStatusLocked(now time.Time) string {
 	if a.statusMsg != "" && now.Before(a.statusUntil) {
 		return a.statusMsg
@@ -818,16 +962,16 @@ func (a *appState) activeStatusLocked(now time.Time) string {
 	return ""
 }
 
-func (a *appState) overlayState() (bool, string) {
+func (a *appState) overlayState() (bool, string, selectionBox) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.showHelp, a.activeStatusLocked(time.Now())
+	return a.showHelp, a.activeStatusLocked(time.Now()), a.box
 }
 
-func (a *appState) snapshotState() (viewport, uint64, bool, string) {
+func (a *appState) snapshotState() (viewport, uint64, bool, string, selectionBox) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.vp, a.gen.Load(), a.showHelp, a.activeStatusLocked(time.Now())
+	return a.vp, a.gen.Load(), a.showHelp, a.activeStatusLocked(time.Now()), a.box
 }
 
 func (a *appState) generation() uint64 {
@@ -845,7 +989,7 @@ func drawScreen(s tcell.Screen, curVP viewport) {
 	}
 	buf := newFrameBuffer(w, h*2, curVP)
 	refineBuffer(buf, nil, nil)
-	presentBuffer(s, buf, false, "")
+	presentBuffer(s, buf, false, "", selectionBox{})
 }
 
 func evalMandelbrot(ca, cb float64) int16 {
@@ -972,11 +1116,9 @@ func (a *appState) handleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
 		case 'q':
 			return false, true
 		case 'z', '+', '=':
-			a.vp = a.vp.zoomAtCenter(1.0 / keyZoomFactor)
-			vpChanged = true
+			vpChanged, uiChanged = a.applyZoomInLocked(a.vp.zoomAtCenter(1.0 / keyZoomFactor))
 		case 'Z':
-			a.vp = a.vp.zoomAtCenter(1.0 / fastKeyZoomFactor)
-			vpChanged = true
+			vpChanged, uiChanged = a.applyZoomInLocked(a.vp.zoomAtCenter(1.0 / fastKeyZoomFactor))
 		case 'x', '-', '_':
 			a.vp = a.vp.zoomAtCenter(keyZoomFactor)
 			vpChanged = true
@@ -986,40 +1128,38 @@ func (a *appState) handleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
 		case '[':
 			a.charAspect = clampFloat(a.charAspect-charAspectStep, minCharAspect, maxCharAspect)
 			a.vp = a.vp.withAspect(w, h, a.charAspect)
-			a.statusMsg = fmt.Sprintf("Char aspect: %.2f (W:H)", a.charAspect)
-			a.statusUntil = time.Now().Add(statusDisplayDuration)
+			a.setStatusLocked(fmt.Sprintf("Char aspect: %.2f (W:H)", a.charAspect))
 			vpChanged = true
 		case ']':
 			a.charAspect = clampFloat(a.charAspect+charAspectStep, minCharAspect, maxCharAspect)
 			a.vp = a.vp.withAspect(w, h, a.charAspect)
-			a.statusMsg = fmt.Sprintf("Char aspect: %.2f (W:H)", a.charAspect)
-			a.statusUntil = time.Now().Add(statusDisplayDuration)
+			a.setStatusLocked(fmt.Sprintf("Char aspect: %.2f (W:H)", a.charAspect))
 			vpChanged = true
 		case 'r', '0':
 			a.vp = defaultViewportForSize(w, h, a.charAspect)
 			vpChanged = true
-		case 'w', 'k':
+		case 'w':
 			a.vp = panViewport(a.vp, 0, -1, w, h)
 			vpChanged = true
-		case 'W', 'K':
+		case 'W':
 			a.vp = panViewport(a.vp, 0, -fastPanMultiplier, w, h)
 			vpChanged = true
-		case 'a', 'h':
+		case 'a':
 			a.vp = panViewport(a.vp, -1, 0, w, h)
 			vpChanged = true
-		case 'A', 'H':
+		case 'A':
 			a.vp = panViewport(a.vp, -fastPanMultiplier, 0, w, h)
 			vpChanged = true
-		case 's', 'j':
+		case 's':
 			a.vp = panViewport(a.vp, 0, 1, w, h)
 			vpChanged = true
-		case 'S', 'J':
+		case 'S':
 			a.vp = panViewport(a.vp, 0, fastPanMultiplier, w, h)
 			vpChanged = true
-		case 'd', 'l':
+		case 'd':
 			a.vp = panViewport(a.vp, 1, 0, w, h)
 			vpChanged = true
-		case 'D', 'L':
+		case 'D':
 			a.vp = panViewport(a.vp, fastPanMultiplier, 0, w, h)
 			vpChanged = true
 		}
@@ -1039,8 +1179,7 @@ func (a *appState) handleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
 		a.vp = defaultViewportForSize(w, h, a.charAspect)
 		vpChanged = true
 	case tcell.KeyPgUp:
-		a.vp = a.vp.zoomAtCenter(1.0 / keyZoomFactor)
-		vpChanged = true
+		vpChanged, uiChanged = a.applyZoomInLocked(a.vp.zoomAtCenter(1.0 / keyZoomFactor))
 	case tcell.KeyPgDn:
 		a.vp = a.vp.zoomAtCenter(keyZoomFactor)
 		vpChanged = true
@@ -1109,9 +1248,11 @@ func (a *appState) handleMouseEvent(ev *tcell.EventMouse, w, h int) bool {
 			factor = fastWheelZoomFactor
 		}
 		if buttons&tcell.WheelUp != 0 {
-			a.vp = a.vp.zoomAtCell(x, y, w, h, 1.0/factor)
-			a.gen.Add(1)
-			return true
+			vpChanged, uiChanged := a.applyZoomInLocked(a.vp.zoomAtCell(x, y, w, h, 1.0/factor))
+			if vpChanged {
+				a.gen.Add(1)
+			}
+			return vpChanged || uiChanged
 		}
 		if buttons&tcell.WheelDown != 0 {
 			a.vp = a.vp.zoomAtCell(x, y, w, h, factor)
@@ -1121,56 +1262,109 @@ func (a *appState) handleMouseEvent(ev *tcell.EventMouse, w, h int) bool {
 		return false
 	}
 
-	changed := false
+	vpChanged := false
+	uiChanged := false
 
-	// Primary button: click centers on tile and zooms in one level; click+drag pans the viewport.
+	// Primary button:
+	// - Plain click: center on tile and zoom in one level.
+	// - Plain click+drag: pan the viewport.
+	// - Alt/Ctrl + click+drag: draw a bounding box and zoom into that region.
 	if buttons&tcell.ButtonPrimary != 0 {
 		if !a.primaryDown {
 			a.primaryDown = true
 			a.dragging = false
+			a.boxSelecting = mods&(tcell.ModAlt|tcell.ModCtrl) != 0
 			a.dragStartX = x
 			a.dragStartY = y
 			a.dragAnchorVP = a.vp
+			if a.boxSelecting {
+				a.box = selectionBox{active: true, x0: x, y0: y, x1: x, y1: y}
+				uiChanged = true
+			}
+		} else if a.boxSelecting {
+			if a.box.x1 != x || a.box.y1 != y {
+				a.dragging = true
+				a.box.x1 = x
+				a.box.y1 = y
+				uiChanged = true
+			}
 		} else if a.dragging || x != a.dragStartX || y != a.dragStartY {
 			a.dragging = true
 			newVP := a.dragAnchorVP.pannedByCells(x-a.dragStartX, y-a.dragStartY, w, h)
 			if newVP != a.vp {
 				a.vp = newVP
-				changed = true
+				vpChanged = true
 			}
 		}
 	} else if a.primaryDown {
 		a.primaryDown = false
-		if a.dragging || x != a.dragStartX || y != a.dragStartY {
+		if a.boxSelecting {
+			a.boxSelecting = false
+			a.box.active = false
+			uiChanged = true
+			if a.dragging || x != a.dragStartX || y != a.dragStartY {
+				vc, uc := a.applyZoomInLocked(a.vp.zoomToBox(a.dragStartX, a.dragStartY, x, y, w, h, a.charAspect))
+				vpChanged = vpChanged || vc
+				uiChanged = uiChanged || uc
+			} else {
+				vc, uc := a.applyZoomInLocked(a.vp.centerAndZoom(x, y, w, h, 1.0/clickZoomFactor))
+				vpChanged = vpChanged || vc
+				uiChanged = uiChanged || uc
+			}
+		} else if a.dragging || x != a.dragStartX || y != a.dragStartY {
 			// Finalize drag (also supports terminals that only send press and release events).
 			newVP := a.dragAnchorVP.pannedByCells(x-a.dragStartX, y-a.dragStartY, w, h)
 			if newVP != a.vp {
 				a.vp = newVP
-				changed = true
+				vpChanged = true
 			}
 		} else {
 			// Clean click: center on clicked cell and zoom in one level.
-			a.vp = a.vp.centerAndZoom(x, y, w, h, 1.0/clickZoomFactor)
-			changed = true
+			vc, uc := a.applyZoomInLocked(a.vp.centerAndZoom(x, y, w, h, 1.0/clickZoomFactor))
+			vpChanged = vpChanged || vc
+			uiChanged = uiChanged || uc
 		}
 		a.dragging = false
 	}
 
-	// Secondary button: click zooms out one level anchored at the clicked tile.
+	// Secondary button:
+	// - Plain click: zoom out one level anchored at the clicked tile.
+	// - Click+drag: draw a bounding box and zoom into that region.
 	if buttons&tcell.ButtonSecondary != 0 {
 		if !a.secondaryDown {
 			a.secondaryDown = true
+			a.secDragging = false
+			a.secStartX = x
+			a.secStartY = y
+			a.box = selectionBox{active: true, x0: x, y0: y, x1: x, y1: y}
+			uiChanged = true
+		} else if a.secDragging || x != a.secStartX || y != a.secStartY {
+			if a.box.x1 != x || a.box.y1 != y {
+				a.secDragging = true
+				a.box.x1 = x
+				a.box.y1 = y
+				uiChanged = true
+			}
 		}
 	} else if a.secondaryDown {
 		a.secondaryDown = false
-		a.vp = a.vp.zoomAtCell(x, y, w, h, clickZoomFactor)
-		changed = true
+		a.box.active = false
+		uiChanged = true
+		if a.secDragging || x != a.secStartX || y != a.secStartY {
+			vc, uc := a.applyZoomInLocked(a.vp.zoomToBox(a.secStartX, a.secStartY, x, y, w, h, a.charAspect))
+			vpChanged = vpChanged || vc
+			uiChanged = uiChanged || uc
+		} else {
+			a.vp = a.vp.zoomAtCell(x, y, w, h, clickZoomFactor)
+			vpChanged = true
+		}
+		a.secDragging = false
 	}
 
-	if changed {
+	if vpChanged {
 		a.gen.Add(1)
 	}
-	return changed
+	return vpChanged || uiChanged
 }
 
 func clampFloat(v, lo, hi float64) float64 {
@@ -1199,7 +1393,7 @@ func pollEvents(s tcell.Screen, app *appState, triggerRedraw func()) {
 			}
 			if changed {
 				triggerRedraw()
-				if _, status := app.overlayState(); status != "" {
+				if _, status, _ := app.overlayState(); status != "" {
 					time.AfterFunc(statusDisplayDuration+50*time.Millisecond, triggerRedraw)
 				}
 			}
@@ -1207,6 +1401,9 @@ func pollEvents(s tcell.Screen, app *appState, triggerRedraw func()) {
 			w, h := s.Size()
 			if app.handleMouseEvent(ev, w, h) {
 				triggerRedraw()
+				if _, status, _ := app.overlayState(); status != "" {
+					time.AfterFunc(statusDisplayDuration+50*time.Millisecond, triggerRedraw)
+				}
 			}
 		case *tcell.EventResize:
 			s.Sync()

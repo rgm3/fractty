@@ -492,14 +492,14 @@ func TestExtendedKeyboardShortcuts(t *testing.T) {
 	w, h := 80, 24
 	orig := app.viewportSnapshot()
 
-	// Vim pan right ('l') then left ('h') restores viewport.
-	app.handleKeyEvent(tcell.NewEventKey(tcell.KeyRune, 'l', tcell.ModNone), w, h)
+	// WASD pan right ('d') then left ('a') restores viewport.
+	app.handleKeyEvent(tcell.NewEventKey(tcell.KeyRune, 'd', tcell.ModNone), w, h)
 	if !(app.viewportSnapshot().x0 > orig.x0) {
-		t.Fatalf("expected 'l' to pan right")
+		t.Fatalf("expected 'd' to pan right")
 	}
-	app.handleKeyEvent(tcell.NewEventKey(tcell.KeyRune, 'h', tcell.ModNone), w, h)
+	app.handleKeyEvent(tcell.NewEventKey(tcell.KeyRune, 'a', tcell.ModNone), w, h)
 	if !almostEqual(app.viewportSnapshot().x0, orig.x0) {
-		t.Fatalf("expected 'h' to invert 'l'")
+		t.Fatalf("expected 'a' to invert 'd'")
 	}
 
 	// Fast zoom in ('Z') zooms 2x, 'r' resets to aspect-fitted default.
@@ -534,7 +534,7 @@ func TestDrawHelpOverlayRendersBoxAndTitle(t *testing.T) {
 	sim.SetSize(80, 24)
 
 	buf := newFrameBuffer(80, 48, defaultViewport())
-	presentBuffer(sim, buf, true, "")
+	presentBuffer(sim, buf, true, "", selectionBox{})
 
 	// Verify top-left corner of centered 54x18 box is at (13, 3).
 	x0, y0 := (80-54)/2, (24-(len(helpEntries)+4))/2
@@ -603,7 +603,7 @@ func TestAspectRatioFittingAndInteractiveTuning(t *testing.T) {
 	if !almostEqual(vp.width()/vp.height(), wantScreenAspect) {
 		t.Fatalf("viewport aspect after ']' = %v, want %v", vp.width()/vp.height(), wantScreenAspect)
 	}
-	if _, status := app.overlayState(); !containsSubstr(status, "Char aspect:") {
+	if _, status, _ := app.overlayState(); !containsSubstr(status, "Char aspect:") {
 		t.Fatalf("expected status pill after ']', got %q", status)
 	}
 
@@ -682,5 +682,108 @@ func TestMarianiSilverSkipsBlackInterior(t *testing.T) {
 	}
 	if !convergentFound {
 		t.Fatalf("zoomed-out view erroneously erased the Mandelbrot set")
+	}
+}
+
+func TestBoxZoomClampsToLargerDimensionAndDrawsMarquee(t *testing.T) {
+	app := newAppState()
+	w, h := 80, 24
+	app.resetForSize(w, h)
+	orig := app.viewportSnapshot()
+
+	// Alt + Left-drag a tall, narrow box from (30, 4) to (35, 19).
+	// Expected: center matches box center, height matches dragged height,
+	// width expands to preserve viewport aspect ratio.
+	if !app.handleMouseEvent(tcell.NewEventMouse(30, 4, tcell.ButtonPrimary, tcell.ModAlt), w, h) {
+		t.Fatalf("expected Alt+Left press to activate marquee")
+	}
+	if !app.handleMouseEvent(tcell.NewEventMouse(35, 19, tcell.ButtonPrimary, tcell.ModAlt), w, h) {
+		t.Fatalf("expected Alt+Left drag to update marquee")
+	}
+	_, _, sel := app.overlayState()
+	if !sel.active || sel.x0 != 30 || sel.y0 != 4 || sel.x1 != 35 || sel.y1 != 19 {
+		t.Fatalf("unexpected marquee state: %+v", sel)
+	}
+
+	// Render marquee to SimulationScreen and verify box corners.
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("sim.Init failed: %v", err)
+	}
+	defer sim.Fini()
+	sim.SetSize(w, h)
+	buf := newFrameBuffer(w, h*2, orig)
+	presentBuffer(sim, buf, false, "", sel)
+	if ch, _, _, _ := sim.GetContent(30, 4); ch != '┌' {
+		t.Fatalf("expected marquee top-left '┌' at (30,4), got %q", ch)
+	}
+	if ch, _, _, _ := sim.GetContent(35, 19); ch != '┘' {
+		t.Fatalf("expected marquee bottom-right '┘' at (35,19), got %q", ch)
+	}
+
+	// Release completes box zoom and clears marquee.
+	if !app.handleMouseEvent(tcell.NewEventMouse(35, 19, tcell.ButtonNone, tcell.ModAlt), w, h) {
+		t.Fatalf("expected Alt+Left release to zoom into box")
+	}
+	_, _, selAfter := app.overlayState()
+	if selAfter.active {
+		t.Fatalf("expected marquee to clear on release")
+	}
+
+	got := app.viewportSnapshot()
+	wantBoxH := (float64(19-4+1) / float64(h)) * orig.height()
+	wantAspect := (float64(w) / float64(h)) * app.charAspectRatio()
+	if !almostEqual(got.height(), wantBoxH) {
+		t.Fatalf("tall box zoom height = %v, want %v", got.height(), wantBoxH)
+	}
+	if !almostEqual(got.width()/got.height(), wantAspect) {
+		t.Fatalf("tall box zoom aspect = %v, want %v", got.width()/got.height(), wantAspect)
+	}
+
+	// Right-drag also triggers box zoom (wide box: width is larger dimension).
+	app2 := newAppState()
+	app2.resetForSize(w, h)
+	orig2 := app2.viewportSnapshot()
+	app2.handleMouseEvent(tcell.NewEventMouse(10, 10, tcell.ButtonSecondary, tcell.ModNone), w, h)
+	app2.handleMouseEvent(tcell.NewEventMouse(50, 12, tcell.ButtonSecondary, tcell.ModNone), w, h)
+	app2.handleMouseEvent(tcell.NewEventMouse(50, 12, tcell.ButtonNone, tcell.ModNone), w, h)
+
+	got2 := app2.viewportSnapshot()
+	wantBoxW := (float64(50-10+1) / float64(w)) * orig2.width()
+	if !almostEqual(got2.width(), wantBoxW) {
+		t.Fatalf("wide right-drag box zoom width = %v, want %v", got2.width(), wantBoxW)
+	}
+	if !almostEqual(got2.width()/got2.height(), wantAspect) {
+		t.Fatalf("wide right-drag box zoom aspect = %v, want %v", got2.width()/got2.height(), wantAspect)
+	}
+}
+
+func TestMaxZoomReachedAlert(t *testing.T) {
+	app := newAppState()
+	w, h := 80, 24
+
+	// Position viewport right at the minimum span limit.
+	app.mu.Lock()
+	app.vp = NewViewport(-0.5, -0.5+minViewportSpan*1.1, 0.0, minViewportSpan*1.1)
+	app.mu.Unlock()
+
+	// Keyboard zoom-in should clamp and surface the max-zoom status alert.
+	redraw, _ := app.handleKeyEvent(tcell.NewEventKey(tcell.KeyRune, 'z', tcell.ModNone), w, h)
+	if !redraw {
+		t.Fatalf("expected redraw to show max zoom alert")
+	}
+	if _, status, _ := app.overlayState(); !containsSubstr(status, "Max zoom reached") {
+		t.Fatalf("expected max zoom status alert on key zoom, got %q", status)
+	}
+
+	// WheelUp at max zoom should also trigger the alert.
+	app.mu.Lock()
+	app.statusMsg = ""
+	app.mu.Unlock()
+	if !app.handleMouseEvent(tcell.NewEventMouse(40, 12, tcell.WheelUp, tcell.ModNone), w, h) {
+		t.Fatalf("expected redraw to show max zoom alert on WheelUp")
+	}
+	if _, status, _ := app.overlayState(); !containsSubstr(status, "Max zoom reached") {
+		t.Fatalf("expected max zoom status alert on WheelUp, got %q", status)
 	}
 }

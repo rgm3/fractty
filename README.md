@@ -41,7 +41,7 @@ go test ./...
 
 * **Help overlay**: Press `?` or `F1` to toggle the in-app controls overlay (`?`, `Esc`, `Backspace`, `Space`, `Enter`, or click to dismiss).
 * **Keyboard**:
-  * Pan: arrow keys, `wasd`, or `hjkl` (hold `Shift` for faster panning).
+  * Pan: arrow keys or `wasd` (hold `Shift` for faster panning).
   * Zoom: `z`/`+`/`PgUp` to zoom in, `x`/`-`/`PgDn` to zoom out (`Z`/`X` for 2x fast zoom).
   * Character aspect ratio: `[` / `]` to tweak the terminal cell width:height ratio live (default `0.50`, i.e. 1:2 full cell / square half-blocks).
   * Reset view: `r`, `0`, or `Home`.
@@ -49,6 +49,7 @@ go test ./...
 * **Mouse**:
   * Left-click a tile to center on it and zoom in one level (2x); right-click to zoom out one level at the cursor.
   * Left click-and-drag to pan smoothly.
+  * `Alt`/`Ctrl` + Left click-and-drag, or Right click-and-drag, to draw a box and zoom into that region.
   * Scroll wheel to zoom in/out anchored at the pointer (`Alt`/`Ctrl` + scroll for faster zoom); `Shift` + scroll or horizontal scroll to pan left/right.
 
 ## Gallery
