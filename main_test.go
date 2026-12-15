@@ -762,9 +762,9 @@ func TestMaxZoomReachedAlert(t *testing.T) {
 	app := newAppState()
 	w, h := 80, 24
 
-	// Position viewport right at the minimum span limit.
+	// Position viewport right at the minimum double-double span limit.
 	app.mu.Lock()
-	app.vp = NewViewport(-0.5, -0.5+minViewportSpan*1.1, 0.0, minViewportSpan*1.1)
+	app.vp = newViewportCenter(ddFromFloat(-0.5), ddFromFloat(0.0), minViewportSpan*1.1, minViewportSpan*1.1)
 	app.mu.Unlock()
 
 	// Keyboard zoom-in should clamp and surface the max-zoom status alert.
@@ -785,5 +785,55 @@ func TestMaxZoomReachedAlert(t *testing.T) {
 	}
 	if _, status, _ := app.overlayState(); !containsSubstr(status, "Max zoom reached") {
 		t.Fatalf("expected max zoom status alert on WheelUp, got %q", status)
+	}
+}
+
+func TestDoubleDoublePrecisionAndDeepZoom(t *testing.T) {
+	// Verify double-double preserves 1e-22 offset added to 1.0 (impossible in float64).
+	one := ddFromFloat(1.0)
+	tiny := 1e-22
+	sum := ddAddFloat(one, tiny)
+	diff := ddSub(sum, one).float64()
+	if math.Abs(diff-tiny) > 1e-30 {
+		t.Fatalf("dd (1 + 1e-22) - 1 = %e, want %e", diff, tiny)
+	}
+
+	// Verify isConvergentDD matches float64 isConvergent across a test grid.
+	vp := defaultViewport()
+	for x := 0; x < 20; x++ {
+		re := vp.subpixelXToReal(x, 20)
+		for y := 0; y < 20; y++ {
+			im := vp.subpixelYToImag(y, 20)
+			c1, i1 := isConvergent(re, im)
+			c2, i2 := isConvergentDD(ddFromFloat(re), ddFromFloat(im))
+			if c1 != c2 || i1 != i2 {
+				t.Fatalf("dd mismatch at (%v,%v): dd=(%v,%d) vs f64=(%v,%d)", re, im, c2, i2, c1, i1)
+			}
+		}
+	}
+
+	// Verify deep zoom at span=1e-20 resolves distinct subpixels and reprojects cleanly on pan.
+	deepVP := newViewportCenter(ddFromFloat(-0.7436438870371587), ddFromFloat(0.13182590420531197), 1e-20, 1e-20)
+	if !deepVP.needsDeepPrecision() {
+		t.Fatalf("expected needsDeepPrecision() true at span 1e-20")
+	}
+	p0 := deepVP.subpixelXToRealDD(0, 20)
+	p1 := deepVP.subpixelXToRealDD(1, 20)
+	step := ddSub(p1, p0).float64()
+	if math.Abs(step-1e-20/20.0) > 1e-30 {
+		t.Fatalf("deep subpixel step = %e, want %e", step, 1e-20/20.0)
+	}
+
+	buf1 := newFrameBuffer(16, 16, deepVP)
+	completed, _ := refineBuffer(buf1, nil, nil)
+	if !completed {
+		t.Fatalf("expected deep zoom refine to complete")
+	}
+
+	panned := deepVP.pannedByCells(-2, 0, 16, 8)
+	buf2 := newFrameBuffer(16, 16, panned)
+	reused := buf2.reprojectFrom(buf1)
+	if reused != 14*16 {
+		t.Fatalf("deep zoom pan reused = %d, want %d", reused, 14*16)
 	}
 }

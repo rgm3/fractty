@@ -30,8 +30,9 @@ const (
 	panStepFraction     = 0.1
 	fastPanMultiplier   = 3
 
-	minViewportSpan = 1e-13
-	maxViewportSpan = 1e6
+	minViewportSpan   = 1e-28
+	deepZoomThreshold = 1e-12
+	maxViewportSpan   = 1e6
 
 	// Full character cell width:height ratio (0.50 = 1:2 full cell, i.e. square half-blocks).
 	defaultCharAspect     = 0.50
@@ -89,10 +90,31 @@ func main() {
 
 type viewport struct {
 	x0, x1, y0, y1 float64
+	cx, cy         dd
+	spanX, spanY   float64
+}
+
+func newViewportCenter(cx, cy dd, spanX, spanY float64) viewport {
+	halfW := spanX / 2.0
+	halfH := spanY / 2.0
+	return viewport{
+		x0:    ddAddFloat(cx, -halfW).float64(),
+		x1:    ddAddFloat(cx, halfW).float64(),
+		y0:    ddAddFloat(cy, -halfH).float64(),
+		y1:    ddAddFloat(cy, halfH).float64(),
+		cx:    cx,
+		cy:    cy,
+		spanX: spanX,
+		spanY: spanY,
+	}
 }
 
 func NewViewport(x0, x1, y0, y1 float64) viewport {
-	return viewport{x0: x0, x1: x1, y0: y0, y1: y1}
+	cx := ddFromFloat((x0 + x1) / 2.0)
+	cy := ddFromFloat((y0 + y1) / 2.0)
+	vp := newViewportCenter(cx, cy, x1-x0, y1-y0)
+	vp.x0, vp.x1, vp.y0, vp.y1 = x0, x1, y0, y1
+	return vp
 }
 
 func defaultViewport() viewport {
@@ -109,15 +131,11 @@ func defaultViewportForSize(w, h int, charAspect float64) viewport {
 	}
 	screenAspect := (float64(w) / float64(h)) * charAspect
 	baseAspect := base.width() / base.height()
-	cx := (base.x0 + base.x1) / 2.0
-	cy := (base.y0 + base.y1) / 2.0
 
 	if screenAspect >= baseAspect {
-		halfW := base.height() * screenAspect / 2.0
-		return viewport{x0: cx - halfW, x1: cx + halfW, y0: base.y0, y1: base.y1}
+		return newViewportCenter(base.cx, base.cy, base.height()*screenAspect, base.height())
 	}
-	halfH := base.width() / screenAspect / 2.0
-	return viewport{x0: base.x0, x1: base.x1, y0: cy - halfH, y1: cy + halfH}
+	return newViewportCenter(base.cx, base.cy, base.width(), base.width()/screenAspect)
 }
 
 // withAspect adjusts the viewport's width-to-height ratio to match the terminal's
@@ -127,14 +145,7 @@ func (v viewport) withAspect(w, h int, charAspect float64) viewport {
 		return v
 	}
 	screenAspect := (float64(w) / float64(h)) * charAspect
-	cx := (v.x0 + v.x1) / 2.0
-	halfW := v.height() * screenAspect / 2.0
-	return viewport{
-		x0: cx - halfW,
-		x1: cx + halfW,
-		y0: v.y0,
-		y1: v.y1,
-	}
+	return newViewportCenter(v.cx, v.cy, v.height()*screenAspect, v.height())
 }
 
 // zoomToBox zooms into the bounding box defined by terminal cells (x0, y0) and (x1, y1).
@@ -164,18 +175,18 @@ func (v viewport) zoomToBox(x0, y0, x1, y1, w, h int, charAspect float64) viewpo
 		y1 = h - 1
 	}
 
-	minRe := v.x0 + float64(x0)/float64(w)*v.width()
-	maxRe := v.x0 + float64(x1+1)/float64(w)*v.width()
-	minIm := v.y0 + float64(y0)/float64(h)*v.height()
-	maxIm := v.y0 + float64(y1+1)/float64(h)*v.height()
+	minFracX := float64(x0) / float64(w)
+	maxFracX := float64(x1+1) / float64(w)
+	minFracY := float64(y0) / float64(h)
+	maxFracY := float64(y1+1) / float64(h)
 
-	boxW := maxRe - minRe
-	boxH := maxIm - minIm
+	boxW := (maxFracX - minFracX) * v.spanX
+	boxH := (maxFracY - minFracY) * v.spanY
 	if boxW <= 0 || boxH <= 0 {
 		return v
 	}
 
-	screenAspect := v.width() / v.height()
+	screenAspect := v.spanX / v.spanY
 	if charAspect > 0 {
 		screenAspect = (float64(w) / float64(h)) * charAspect
 	}
@@ -191,38 +202,52 @@ func (v viewport) zoomToBox(x0, y0, x1, y1, w, h int, charAspect float64) viewpo
 		return v
 	}
 
-	cx := (minRe + maxRe) / 2.0
-	cy := (minIm + maxIm) / 2.0
-	return viewport{
-		x0: cx - newW/2.0,
-		x1: cx + newW/2.0,
-		y0: cy - newH/2.0,
-		y1: cy + newH/2.0,
-	}
+	centerOffsetX := ((minFracX+maxFracX)/2.0 - 0.5) * v.spanX
+	centerOffsetY := ((minFracY+maxFracY)/2.0 - 0.5) * v.spanY
+	newCX := ddAddFloat(v.cx, centerOffsetX)
+	newCY := ddAddFloat(v.cy, centerOffsetY)
+	return newViewportCenter(newCX, newCY, newW, newH)
 }
 
 func (v viewport) width() float64 {
-	return v.x1 - v.x0
+	return v.spanX
 }
 
 func (v viewport) height() float64 {
-	return v.y1 - v.y0
+	return v.spanY
+}
+
+func (v viewport) needsDeepPrecision() bool {
+	return v.spanX < deepZoomThreshold || v.spanY < deepZoomThreshold
 }
 
 // subpixelXToReal maps a horizontal pixel index [0, w) to the real axis using pixel centers.
 func (v viewport) subpixelXToReal(px, w int) float64 {
-	return v.x0 + (float64(px)+0.5)/float64(w)*v.width()
+	return v.subpixelXToRealDD(px, w).float64()
 }
 
 // subpixelYToImag maps a vertical subpixel index [0, subH) to the imaginary axis using subpixel centers.
 func (v viewport) subpixelYToImag(py, subH int) float64 {
-	return v.y0 + (float64(py)+0.5)/float64(subH)*v.height()
+	return v.subpixelYToImagDD(py, subH).float64()
+}
+
+func (v viewport) subpixelXToRealDD(px, w int) dd {
+	return ddAddFloat(v.cx, ((float64(px)+0.5)/float64(w)-0.5)*v.spanX)
+}
+
+func (v viewport) subpixelYToImagDD(py, subH int) dd {
+	return ddAddFloat(v.cy, ((float64(py)+0.5)/float64(subH)-0.5)*v.spanY)
 }
 
 // cellToComplex maps a terminal cell (x, y) to the complex coordinate at the center of that cell.
 func (v viewport) cellToComplex(x, y, w, h int) (float64, float64) {
-	re := v.x0 + (float64(x)+0.5)/float64(w)*v.width()
-	im := v.y0 + (float64(y)+0.5)/float64(h)*v.height()
+	re, im := v.cellToComplexDD(x, y, w, h)
+	return re.float64(), im.float64()
+}
+
+func (v viewport) cellToComplexDD(x, y, w, h int) (dd, dd) {
+	re := ddAddFloat(v.cx, ((float64(x)+0.5)/float64(w)-0.5)*v.spanX)
+	im := ddAddFloat(v.cy, ((float64(y)+0.5)/float64(h)-0.5)*v.spanY)
 	return re, im
 }
 
@@ -231,8 +256,8 @@ func (v viewport) clampedScale(scale float64) float64 {
 	if scale <= 0 {
 		return 1.0
 	}
-	newW := v.width() * scale
-	newH := v.height() * scale
+	newW := v.spanX * scale
+	newH := v.spanY * scale
 	if newW < minViewportSpan || newH < minViewportSpan {
 		return 1.0
 	}
@@ -245,16 +270,7 @@ func (v viewport) clampedScale(scale float64) float64 {
 // zoomAtCenter scales the viewport around its center. scale < 1 zooms in, scale > 1 zooms out.
 func (v viewport) zoomAtCenter(scale float64) viewport {
 	scale = v.clampedScale(scale)
-	cx := (v.x0 + v.x1) / 2.0
-	cy := (v.y0 + v.y1) / 2.0
-	halfW := v.width() * scale / 2.0
-	halfH := v.height() * scale / 2.0
-	return viewport{
-		x0: cx - halfW,
-		x1: cx + halfW,
-		y0: cy - halfH,
-		y1: cy + halfH,
-	}
+	return newViewportCenter(v.cx, v.cy, v.spanX*scale, v.spanY*scale)
 }
 
 // centerAndZoom centers the viewport on terminal cell (x, y) and scales by scale.
@@ -263,15 +279,8 @@ func (v viewport) centerAndZoom(x, y, w, h int, scale float64) viewport {
 		return v.zoomAtCenter(scale)
 	}
 	scale = v.clampedScale(scale)
-	cx, cy := v.cellToComplex(x, y, w, h)
-	halfW := v.width() * scale / 2.0
-	halfH := v.height() * scale / 2.0
-	return viewport{
-		x0: cx - halfW,
-		x1: cx + halfW,
-		y0: cy - halfH,
-		y1: cy + halfH,
-	}
+	cx, cy := v.cellToComplexDD(x, y, w, h)
+	return newViewportCenter(cx, cy, v.spanX*scale, v.spanY*scale)
 }
 
 // zoomAtCell scales the viewport while keeping the complex point under cell (x, y) fixed on screen.
@@ -281,20 +290,14 @@ func (v viewport) zoomAtCell(x, y, w, h int, scale float64) viewport {
 		return v.zoomAtCenter(scale)
 	}
 	scale = v.clampedScale(scale)
-	fx := (float64(x) + 0.5) / float64(w)
-	fy := (float64(y) + 0.5) / float64(h)
-	anchorRe := v.x0 + fx*v.width()
-	anchorIm := v.y0 + fy*v.height()
-	newW := v.width() * scale
-	newH := v.height() * scale
-	newX0 := anchorRe - fx*newW
-	newY0 := anchorIm - fy*newH
-	return viewport{
-		x0: newX0,
-		x1: newX0 + newW,
-		y0: newY0,
-		y1: newY0 + newH,
-	}
+	fx := (float64(x)+0.5)/float64(w) - 0.5
+	fy := (float64(y)+0.5)/float64(h) - 0.5
+	newW := v.spanX * scale
+	newH := v.spanY * scale
+	// Keep anchor = cx + fx*spanX == newCX + fx*newW => newCX = cx + fx*(spanX - newW)
+	newCX := ddAddFloat(v.cx, fx*(v.spanX-newW))
+	newCY := ddAddFloat(v.cy, fy*(v.spanY-newH))
+	return newViewportCenter(newCX, newCY, newW, newH)
 }
 
 // pannedByCells shifts the viewport as if the user grabbed the canvas and dragged by (dx, dy) cells.
@@ -303,27 +306,17 @@ func (v viewport) pannedByCells(dx, dy, w, h int) viewport {
 	if w <= 0 || h <= 0 {
 		return v
 	}
-	shiftX := float64(dx) / float64(w) * v.width()
-	shiftY := float64(dy) / float64(h) * v.height()
-	return viewport{
-		x0: v.x0 - shiftX,
-		x1: v.x1 - shiftX,
-		y0: v.y0 - shiftY,
-		y1: v.y1 - shiftY,
-	}
+	shiftX := float64(dx) / float64(w) * v.spanX
+	shiftY := float64(dy) / float64(h) * v.spanY
+	return newViewportCenter(ddAddFloat(v.cx, -shiftX), ddAddFloat(v.cy, -shiftY), v.spanX, v.spanY)
 }
 
 // pannedByFraction shifts the viewport by a fraction of its current width and height.
 // Positive fx moves the viewport right; positive fy moves the viewport down.
 func (v viewport) pannedByFraction(fx, fy float64) viewport {
-	shiftX := fx * v.width()
-	shiftY := fy * v.height()
-	return viewport{
-		x0: v.x0 + shiftX,
-		x1: v.x1 + shiftX,
-		y0: v.y0 + shiftY,
-		y1: v.y1 + shiftY,
-	}
+	shiftX := fx * v.spanX
+	shiftY := fy * v.spanY
+	return newViewportCenter(ddAddFloat(v.cx, shiftX), ddAddFloat(v.cy, shiftY), v.spanX, v.spanY)
 }
 
 type pixelState uint8
@@ -387,12 +380,12 @@ func (dst *frameBuffer) reprojectFrom(src *frameBuffer) int {
 	dstDy := dstH / float64(dst.h)
 	sameScale := math.Abs(dstDx/srcDx-1.0) < 1e-6 && math.Abs(dstDy/srcDy-1.0) < 1e-6
 
-	// Precompute horizontal mapping so the inner loop is fast.
+	// Precompute horizontal mapping in double-double precision so deep zooms reproject accurately.
 	srcXIdx := make([]int, dst.w)
 	srcXExact := make([]bool, dst.w)
 	for x := 0; x < dst.w; x++ {
-		re := dst.vp.subpixelXToReal(x, dst.w)
-		fx := (re-src.vp.x0)/srcW*float64(src.w) - 0.5
+		reDD := dst.vp.subpixelXToRealDD(x, dst.w)
+		fx := ddSub(reDD, src.vp.cx).float64()/srcW*float64(src.w) + float64(src.w)/2.0 - 0.5
 		ix := int(math.Round(fx))
 		if ix >= 0 && ix < src.w {
 			srcXIdx[x] = ix
@@ -404,8 +397,8 @@ func (dst *frameBuffer) reprojectFrom(src *frameBuffer) int {
 
 	populated := 0
 	for y := 0; y < dst.h; y++ {
-		im := dst.vp.subpixelYToImag(y, dst.h)
-		fy := (im-src.vp.y0)/srcH*float64(src.h) - 0.5
+		imDD := dst.vp.subpixelYToImagDD(y, dst.h)
+		fy := ddSub(imDD, src.vp.cy).float64()/srcH*float64(src.h) + float64(src.h)/2.0 - 0.5
 		iy := int(math.Round(fy))
 		if iy < 0 || iy >= src.h {
 			continue
@@ -730,18 +723,24 @@ func refineRect(buf *frameBuffer, x0, y0, x1, y1 int, computed *int, dirty *bool
 		return true
 	}
 
+	deep := buf.vp.needsDeepPrecision()
+	evalAt := func(x, y int) int16 {
+		if deep {
+			return evalMandelbrotDD(buf.vp.subpixelXToRealDD(x, buf.w), buf.vp.subpixelYToImagDD(y, buf.h))
+		}
+		return evalMandelbrot(buf.vp.subpixelXToReal(x, buf.w), buf.vp.subpixelYToImag(y, buf.h))
+	}
+
 	// Small rectangles: compute remaining non-exact pixels directly.
 	if w <= 4 || h <= 4 {
 		for y := y0; y < y1; y++ {
-			im := buf.vp.subpixelYToImag(y, buf.h)
 			row := y * buf.w
 			for x := x0; x < x1; x++ {
 				idx := row + x
 				if buf.states[idx] == pixelExact {
 					continue
 				}
-				re := buf.vp.subpixelXToReal(x, buf.w)
-				buf.vals[idx] = evalMandelbrot(re, im)
+				buf.vals[idx] = evalAt(x, y)
 				buf.states[idx] = pixelExact
 				*computed++
 				*dirty = true
@@ -758,9 +757,7 @@ func refineRect(buf *frameBuffer, x0, y0, x1, y1 int, computed *int, dirty *bool
 	evalBorder := func(x, y int) {
 		idx := y*buf.w + x
 		if buf.states[idx] != pixelExact {
-			re := buf.vp.subpixelXToReal(x, buf.w)
-			im := buf.vp.subpixelYToImag(y, buf.h)
-			buf.vals[idx] = evalMandelbrot(re, im)
+			buf.vals[idx] = evalAt(x, y)
 			buf.states[idx] = pixelExact
 			*computed++
 			*dirty = true
@@ -948,7 +945,7 @@ func (a *appState) setStatusLocked(msg string) {
 
 func (a *appState) applyZoomInLocked(newVP viewport) (vpChanged, uiChanged bool) {
 	if newVP.width() >= a.vp.width() {
-		a.setStatusLocked("Max zoom reached (float64 limit)")
+		a.setStatusLocked("Max zoom reached (double-double limit)")
 		return false, true
 	}
 	a.vp = newVP
