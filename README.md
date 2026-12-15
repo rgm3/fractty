@@ -98,6 +98,6 @@ character "▄" (U+2584), so an old-school 80 column, 24 row terminal
 window is effectively a measely 80x48 pixels.  You can increase
 the resolution by shrinking the font in the terminal window.
 
-### Why is it slow weird and broken
+## AI Usage Disclosure
 
-* I only barely know what I'm doing!
+Parts of this repository—including interactive mouse/viewport fixes, rendering optimizations, double-double precision, color palettes, CLI flags, and unit tests—were developed with the assistance of Google Gemini (via Antigravity). All generated code was reviewed, tested, and verified by the maintainer.
