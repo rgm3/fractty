@@ -1,0 +1,168 @@
+// SPDX-FileCopyrightText: 2022 Roland G. McIntosh
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Package config parses command-line flags, built-in bookmarks, and build metadata.
+package config
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+
+	"github.com/rgm3/fractty/internal/palette"
+)
+
+// ErrHelp is returned by ParseFlags when --help / -h is requested.
+var ErrHelp = flag.ErrHelp
+
+// Bookmark is a named classic location in the Mandelbrot set.
+type Bookmark struct {
+	Name   string
+	Re, Im float64
+	Zoom   float64
+	Desc   string
+}
+
+// BuiltinBookmarks lists the curated coordinates available via --bookmark.
+var BuiltinBookmarks = []Bookmark{
+	{Name: "seahorse", Re: -0.7436438870371587, Im: 0.13182590420531197, Zoom: 1e4, Desc: "Seahorse Valley spirals"},
+	{Name: "elephant", Re: 0.275, Im: 0.006, Zoom: 500, Desc: "Elephant Valley trunks"},
+	{Name: "triple-spiral", Re: -0.088, Im: 0.654, Zoom: 250, Desc: "Triple Spiral Valley"},
+	{Name: "scepter", Re: -1.368, Im: 0.005, Zoom: 400, Desc: "Scepter / Needle"},
+	{Name: "minibrot", Re: -1.768, Im: 0.0, Zoom: 50, Desc: "Period-3 antenna minibrot"},
+}
+
+// FindBookmark performs a case-insensitive lookup of a built-in bookmark.
+func FindBookmark(name string) (Bookmark, bool) {
+	needle := strings.ToLower(strings.TrimSpace(name))
+	for _, b := range BuiltinBookmarks {
+		if b.Name == needle {
+			return b, true
+		}
+	}
+	return Bookmark{}, false
+}
+
+// BookmarkNames returns the list of built-in bookmark names.
+func BookmarkNames() []string {
+	names := make([]string, len(BuiltinBookmarks))
+	for i, b := range BuiltinBookmarks {
+		names[i] = b.Name
+	}
+	return names
+}
+
+// ParseCenter parses a "re,im" coordinate string.
+func ParseCenter(val string) (float64, float64, error) {
+	parts := strings.Split(strings.TrimSpace(val), ",")
+	if len(parts) != 2 {
+		return 0, 0, fmt.Errorf("center must be in re,im format (e.g. -0.7436,0.1318)")
+	}
+	re, err := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
+	if err != nil {
+		return 0, 0, fmt.Errorf("invalid real coordinate %q: %w", parts[0], err)
+	}
+	im, err := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+	if err != nil {
+		return 0, 0, fmt.Errorf("invalid imaginary coordinate %q: %w", parts[1], err)
+	}
+	return re, im, nil
+}
+
+// Options holds the validated startup configuration parsed from CLI flags.
+type Options struct {
+	ColorMode       string
+	PaletteIndex    int // -1 means use terminal default
+	HasCustomCenter bool
+	CenterRe        float64
+	CenterIm        float64
+	Zoom            float64
+	IterOverride    int
+	ShowVersion     bool
+}
+
+// ParseFlags parses command-line arguments (typically os.Args[1:]) into Options.
+func ParseFlags(args []string, stderr io.Writer) (Options, error) {
+	fs := flag.NewFlagSet("fractty", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	colorFlag := fs.String("color", "auto", "Color mode override: auto, 16, 256, or truecolor")
+	paletteFlag := fs.String("palette", "", "Initial color palette name")
+	centerFlag := fs.String("center", "", "Initial center coordinate as re,im")
+	zoomFlag := fs.Float64("zoom", 0, "Initial zoom magnification (e.g. 1, 1000, 1e6)")
+	bookmarkFlag := fs.String("bookmark", "", "Launch at a built-in bookmark")
+	iterFlag := fs.Int("iter", 0, "Override initial iteration limit")
+	versionFlag := fs.Bool("version", false, "Print version information and exit")
+
+	fs.Usage = func() {
+		fmt.Fprintf(stderr, "fractty - interactive Mandelbrot set explorer in your terminal\n\n")
+		fmt.Fprintf(stderr, "Usage: fractty [options]\n\n")
+		fmt.Fprintf(stderr, "Options:\n")
+		fmt.Fprintf(stderr, "  --color <mode>       Color mode: auto, 16, 256, or truecolor (default \"auto\")\n")
+		fmt.Fprintf(stderr, "  --palette <name>     Initial palette (%s)\n", strings.Join(palette.Names(), ", "))
+		fmt.Fprintf(stderr, "  --center <re,im>     Center coordinate (e.g. --center -0.7436,0.1318)\n")
+		fmt.Fprintf(stderr, "  --zoom <factor>      Zoom magnification relative to default view (e.g. --zoom 1e4)\n")
+		fmt.Fprintf(stderr, "  --bookmark <name>    Jump to a built-in location (%s)\n", strings.Join(BookmarkNames(), ", "))
+		fmt.Fprintf(stderr, "  --iter <n>           Override initial max iterations (200..12000)\n")
+		fmt.Fprintf(stderr, "  --version            Print version information and exit\n")
+		fmt.Fprintf(stderr, "  --help, -h           Show this help message and exit\n")
+		fmt.Fprintf(stderr, "\nPress '?' inside fractty for interactive keyboard and mouse controls.\n")
+	}
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return Options{}, ErrHelp
+		}
+		return Options{}, err
+	}
+
+	opts := Options{
+		ColorMode:    *colorFlag,
+		PaletteIndex: -1,
+		Zoom:         *zoomFlag,
+		IterOverride: *iterFlag,
+		ShowVersion:  *versionFlag,
+	}
+
+	if opts.ShowVersion {
+		return opts, nil
+	}
+
+	if *bookmarkFlag != "" {
+		bm, ok := FindBookmark(*bookmarkFlag)
+		if !ok {
+			return Options{}, fmt.Errorf("unknown bookmark %q (available: %s)", *bookmarkFlag, strings.Join(BookmarkNames(), ", "))
+		}
+		opts.CenterRe, opts.CenterIm = bm.Re, bm.Im
+		opts.HasCustomCenter = true
+		if opts.Zoom <= 0 {
+			opts.Zoom = bm.Zoom
+		}
+	}
+
+	if *centerFlag != "" {
+		re, im, err := ParseCenter(*centerFlag)
+		if err != nil {
+			return Options{}, err
+		}
+		opts.CenterRe, opts.CenterIm = re, im
+		opts.HasCustomCenter = true
+	}
+
+	if opts.HasCustomCenter && opts.Zoom <= 0 {
+		opts.Zoom = 1.0
+	}
+
+	if *paletteFlag != "" {
+		idx, ok := palette.FindIndex(*paletteFlag)
+		if !ok {
+			return Options{}, fmt.Errorf("unknown palette %q (available: %s)", *paletteFlag, strings.Join(palette.Names(), ", "))
+		}
+		opts.PaletteIndex = idx
+	}
+
+	return opts, nil
+}

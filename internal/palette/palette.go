@@ -1,51 +1,80 @@
-package main
+// SPDX-FileCopyrightText: 2022 Roland G. McIntosh
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Package palette implements smooth fractal color palettes across 16-color,
+// 256-color, and 24-bit truecolor terminal modes using tcell/v3/color.
+package palette
 
 import (
 	"math"
+	"strings"
 
-	"github.com/gdamore/tcell/v2"
+	"github.com/gdamore/tcell/v3/color"
 )
-
-// colorMode represents the color depth supported by the active terminal.
-type colorMode uint8
 
 const (
-	colorMode16 colorMode = iota
-	colorMode256
-	colorModeTrueColor
+	DefaultColorScale = 1.0
+	ColorScaleFactor  = 1.25
+	MinColorScale     = 0.05
+	MaxColorScale     = 16.0
 )
 
-func (m colorMode) String() string {
+// ColorMode represents the color depth supported by the active terminal.
+type ColorMode uint8
+
+const (
+	Mode16 ColorMode = iota
+	Mode256
+	ModeTrueColor
+)
+
+// String returns a human-readable name for the color mode.
+func (m ColorMode) String() string {
 	switch m {
-	case colorModeTrueColor:
+	case ModeTrueColor:
 		return "truecolor"
-	case colorMode256:
+	case Mode256:
 		return "256-color"
 	default:
 		return "16-color"
 	}
 }
 
-// terminalCaps centralizes discovered terminal display capabilities.
-type terminalCaps struct {
-	colors    int
-	colorMode colorMode
+// TerminalCaps centralizes discovered terminal color capabilities.
+type TerminalCaps struct {
+	Colors    int
+	ColorMode ColorMode
 }
 
-func detectTerminalCaps(s tcell.Screen) terminalCaps {
-	colors := 16
-	if s != nil {
-		colors = s.Colors()
+// DetectCaps classifies a terminal's reported color count into TerminalCaps.
+func DetectCaps(colors int) TerminalCaps {
+	if colors <= 0 {
+		colors = 16
 	}
-	mode := colorMode16
+	mode := Mode16
 	if colors >= 1<<24 {
-		mode = colorModeTrueColor
+		mode = ModeTrueColor
 	} else if colors >= 256 {
-		mode = colorMode256
+		mode = Mode256
 	}
-	return terminalCaps{
-		colors:    colors,
-		colorMode: mode,
+	return TerminalCaps{
+		Colors:    colors,
+		ColorMode: mode,
+	}
+}
+
+// ParseColorMode applies a user --color override ("16", "256", "truecolor", "24bit")
+// on top of detected terminal capabilities.
+func ParseColorMode(val string, detected TerminalCaps) TerminalCaps {
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "16":
+		return TerminalCaps{Colors: 16, ColorMode: Mode16}
+	case "256":
+		return TerminalCaps{Colors: 256, ColorMode: Mode256}
+	case "truecolor", "24bit":
+		return TerminalCaps{Colors: 1 << 24, ColorMode: ModeTrueColor}
+	default:
+		return detected
 	}
 }
 
@@ -57,17 +86,19 @@ type hsvStop struct {
 	h, s, v float64 // h in [0, 360), s and v in [0, 1]
 }
 
-type colorPalette struct {
-	name     string
+// Palette defines a smooth fractal color scheme across truecolor, 256-color,
+// and 16-color terminals.
+type Palette struct {
+	Name     string
 	stopsRGB []rgbStop
 	stopsHSV []hsvStop
 	ramp256  []int
-	ramp16   []tcell.Color
+	ramp16   []color.Color
 }
 
-var palettes = []colorPalette{
+var allPalettes = []Palette{
 	{
-		name: "Ocean",
+		Name: "Ocean",
 		stopsRGB: []rgbStop{
 			{9, 12, 46},
 			{14, 48, 120},
@@ -79,10 +110,10 @@ var palettes = []colorPalette{
 			{9, 12, 46},
 		},
 		ramp256: []int{17, 18, 19, 20, 26, 32, 38, 44, 51, 87, 123, 159, 195, 230, 222, 179, 136, 94, 52, 18},
-		ramp16:  []tcell.Color{tcell.ColorNavy, tcell.ColorBlue, tcell.ColorTeal, tcell.ColorAqua, tcell.ColorWhite, tcell.ColorYellow, tcell.ColorOlive, tcell.ColorBlue},
+		ramp16:  []color.Color{color.Navy, color.Blue, color.Teal, color.Aqua, color.White, color.Yellow, color.Olive, color.Blue},
 	},
 	{
-		name: "Fire",
+		Name: "Fire",
 		stopsRGB: []rgbStop{
 			{20, 4, 8},
 			{110, 12, 18},
@@ -95,10 +126,10 @@ var palettes = []colorPalette{
 			{20, 4, 8},
 		},
 		ramp256: []int{52, 88, 124, 160, 196, 202, 208, 214, 220, 226, 229, 231, 222, 215, 203, 167, 131, 95, 52},
-		ramp16:  []tcell.Color{tcell.ColorMaroon, tcell.ColorRed, tcell.ColorOlive, tcell.ColorYellow, tcell.ColorWhite, tcell.ColorYellow, tcell.ColorRed},
+		ramp16:  []color.Color{color.Maroon, color.Red, color.Olive, color.Yellow, color.White, color.Yellow, color.Red},
 	},
 	{
-		name: "Twilight",
+		Name: "Twilight",
 		stopsRGB: []rgbStop{
 			{18, 12, 44},
 			{64, 24, 112},
@@ -111,10 +142,10 @@ var palettes = []colorPalette{
 			{18, 12, 44},
 		},
 		ramp256: []int{17, 53, 54, 55, 91, 127, 163, 199, 205, 211, 217, 223, 229, 187, 145, 103, 61, 19},
-		ramp16:  []tcell.Color{tcell.ColorNavy, tcell.ColorPurple, tcell.ColorFuchsia, tcell.ColorRed, tcell.ColorYellow, tcell.ColorWhite, tcell.ColorSilver, tcell.ColorPurple},
+		ramp16:  []color.Color{color.Navy, color.Purple, color.Fuchsia, color.Red, color.Yellow, color.White, color.Silver, color.Purple},
 	},
 	{
-		name: "Emerald",
+		Name: "Emerald",
 		stopsRGB: []rgbStop{
 			{6, 24, 18},
 			{12, 74, 56},
@@ -127,10 +158,10 @@ var palettes = []colorPalette{
 			{6, 24, 18},
 		},
 		ramp256: []int{22, 23, 29, 30, 36, 42, 48, 84, 120, 156, 193, 230, 151, 109, 66, 29, 23},
-		ramp16:  []tcell.Color{tcell.ColorGreen, tcell.ColorTeal, tcell.ColorLime, tcell.ColorAqua, tcell.ColorWhite, tcell.ColorLime, tcell.ColorTeal},
+		ramp16:  []color.Color{color.Green, color.Teal, color.Lime, color.Aqua, color.White, color.Lime, color.Teal},
 	},
 	{
-		name: "Spectrum",
+		Name: "Spectrum",
 		stopsRGB: []rgbStop{
 			{48, 64, 210},
 			{32, 180, 220},
@@ -142,10 +173,10 @@ var palettes = []colorPalette{
 			{48, 64, 210},
 		},
 		ramp256: []int{21, 27, 33, 39, 45, 50, 49, 48, 83, 118, 154, 190, 226, 220, 214, 208, 202, 196, 198, 200, 165, 129, 93, 57},
-		ramp16:  []tcell.Color{tcell.ColorBlue, tcell.ColorAqua, tcell.ColorLime, tcell.ColorYellow, tcell.ColorRed, tcell.ColorFuchsia, tcell.ColorPurple},
+		ramp16:  []color.Color{color.Blue, color.Aqua, color.Lime, color.Yellow, color.Red, color.Fuchsia, color.Purple},
 	},
 	{
-		name: "Grayscale",
+		Name: "Grayscale",
 		stopsRGB: []rgbStop{
 			{24, 24, 28},
 			{90, 92, 98},
@@ -156,10 +187,10 @@ var palettes = []colorPalette{
 			{24, 24, 28},
 		},
 		ramp256: []int{234, 236, 238, 240, 242, 244, 246, 248, 250, 252, 254, 255, 253, 251, 249, 247, 245, 243, 241, 239, 237, 235},
-		ramp16:  []tcell.Color{tcell.ColorGray, tcell.ColorSilver, tcell.ColorWhite, tcell.ColorSilver},
+		ramp16:  []color.Color{color.Gray, color.Silver, color.White, color.Silver},
 	},
 	{
-		name: "Aurora",
+		Name: "Aurora",
 		stopsHSV: []hsvStop{
 			{235, 0.88, 0.36}, // midnight indigo (kept above black so set interior stays distinct)
 			{185, 0.90, 0.72}, // glacial cyan
@@ -169,10 +200,10 @@ var palettes = []colorPalette{
 			{235, 0.88, 0.36}, // wrap to midnight indigo
 		},
 		ramp256: []int{17, 18, 24, 30, 36, 43, 49, 85, 121, 141, 135, 98, 61, 25, 18},
-		ramp16:  []tcell.Color{tcell.ColorNavy, tcell.ColorTeal, tcell.ColorAqua, tcell.ColorLime, tcell.ColorPurple, tcell.ColorFuchsia, tcell.ColorBlue},
+		ramp16:  []color.Color{color.Navy, color.Teal, color.Aqua, color.Lime, color.Purple, color.Fuchsia, color.Blue},
 	},
 	{
-		name: "Sunset",
+		Name: "Sunset",
 		stopsHSV: []hsvStop{
 			{275, 0.82, 0.28}, // twilight plum
 			{340, 0.88, 0.75}, // rose crimson
@@ -182,46 +213,79 @@ var palettes = []colorPalette{
 			{275, 0.82, 0.28}, // wrap to twilight plum
 		},
 		ramp256: []int{53, 89, 125, 161, 197, 203, 209, 215, 221, 229, 188, 146, 104, 62, 54},
-		ramp16:  []tcell.Color{tcell.ColorPurple, tcell.ColorRed, tcell.ColorOlive, tcell.ColorYellow, tcell.ColorAqua, tcell.ColorBlue},
+		ramp16:  []color.Color{color.Purple, color.Red, color.Olive, color.Yellow, color.Aqua, color.Blue},
 	},
 }
 
-func paletteIndexByName(name string) int {
-	for i, p := range palettes {
-		if p.name == name {
+// Count returns the number of built-in palettes.
+func Count() int {
+	return len(allPalettes)
+}
+
+// At returns the palette at index i (wrapping safely if out of bounds).
+func At(i int) Palette {
+	n := len(allPalettes)
+	return allPalettes[((i%n)+n)%n]
+}
+
+// Names returns the display names of all built-in palettes in order.
+func Names() []string {
+	names := make([]string, len(allPalettes))
+	for i, p := range allPalettes {
+		names[i] = p.Name
+	}
+	return names
+}
+
+// IndexByName returns the index of the palette with exact name, or 0 if not found.
+func IndexByName(name string) int {
+	for i, p := range allPalettes {
+		if p.Name == name {
 			return i
 		}
 	}
 	return 0
 }
 
-func defaultPaletteForMode(mode colorMode) int {
-	if mode != colorMode16 {
-		return paletteIndexByName("Aurora")
+// FindIndex performs a case-insensitive lookup for a palette name.
+func FindIndex(name string) (int, bool) {
+	needle := strings.ToLower(strings.TrimSpace(name))
+	for i, p := range allPalettes {
+		if strings.ToLower(p.Name) == needle {
+			return i, true
+		}
 	}
-	return paletteIndexByName("Ocean")
+	return 0, false
 }
 
-// effectiveColorScale gently damps color density as zoom depth increases so deep-zoom
+// DefaultIndexForMode returns the recommended default palette index for mode.
+func DefaultIndexForMode(mode ColorMode) int {
+	if mode != Mode16 {
+		return IndexByName("Aurora")
+	}
+	return IndexByName("Ocean")
+}
+
+// EffectiveColorScale gently damps color density as zoom depth increases so deep-zoom
 // spirals stay smooth and never hit Nyquist checkerboard aliasing, while remaining 100%
 // pan-invariant.
-func effectiveColorScale(vp viewport, userScale float64) float64 {
+func EffectiveColorScale(spanX, spanY, userScale float64) float64 {
 	if userScale <= 0 {
 		userScale = 1.0
 	}
 	depth := 0.0
-	span := math.Min(vp.spanX, vp.spanY)
+	span := math.Min(spanX, spanY)
 	if span > 0 && span < 1.0 {
 		depth = -math.Log10(span)
 	}
 	return userScale / (1.0 + 0.06*depth)
 }
 
-// colorForSmooth maps a continuous smooth escape value to a terminal color
-// appropriate for the active palette, terminal colorMode, and colorScale.
-func (p colorPalette) colorForSmooth(smooth float32, mode colorMode, colorScale float64) tcell.Color {
+// ColorForSmooth maps a continuous smooth escape value to a terminal color
+// appropriate for the active palette, terminal ColorMode, and colorScale.
+func (p Palette) ColorForSmooth(smooth float32, mode ColorMode, colorScale float64) color.Color {
 	if smooth < 0 {
-		return tcell.ColorBlack
+		return color.Black
 	}
 	if colorScale <= 0 {
 		colorScale = 1.0
@@ -237,26 +301,26 @@ func (p colorPalette) colorForSmooth(smooth float32, mode colorMode, colorScale 
 	}
 
 	switch mode {
-	case colorModeTrueColor:
+	case ModeTrueColor:
 		r, g, b := p.sampleTrueColor(t)
-		return tcell.NewRGBColor(r, g, b)
-	case colorMode256:
+		return color.NewRGBColor(r, g, b)
+	case Mode256:
 		idx := int(t*float64(len(p.ramp256))) % len(p.ramp256)
-		return tcell.PaletteColor(p.ramp256[idx])
+		return color.PaletteColor(p.ramp256[idx])
 	default:
 		idx := int(t*float64(len(p.ramp16))) % len(p.ramp16)
 		return p.ramp16[idx]
 	}
 }
 
-func (p colorPalette) sampleTrueColor(t float64) (int32, int32, int32) {
+func (p Palette) sampleTrueColor(t float64) (int32, int32, int32) {
 	if len(p.stopsHSV) > 0 {
 		return sampleHSVValues(p.stopsHSV, t)
 	}
 	return sampleRGBValues(p.stopsRGB, t)
 }
 
-func (p colorPalette) rgbForSmooth(smooth float32, colorScale float64) (int32, int32, int32) {
+func (p Palette) rgbForSmooth(smooth float32, colorScale float64) (int32, int32, int32) {
 	if smooth < 0 {
 		return 0, 0, 0
 	}
@@ -271,9 +335,9 @@ func (p colorPalette) rgbForSmooth(smooth float32, colorScale float64) (int32, i
 	return p.sampleTrueColor(t)
 }
 
-// colorForSmoothSS averages 4 sub-pixel samples in RGB space for smooth anti-aliased edges
+// ColorForSmoothSS averages 4 sub-pixel samples in RGB space for smooth anti-aliased edges
 // on truecolor terminals.
-func (p colorPalette) colorForSmoothSS(samples [4]float32, colorScale float64) tcell.Color {
+func (p Palette) ColorForSmoothSS(samples [4]float32, colorScale float64) color.Color {
 	var sr, sg, sb int32
 	for _, v := range samples {
 		r, g, b := p.rgbForSmooth(v, colorScale)
@@ -281,12 +345,7 @@ func (p colorPalette) colorForSmoothSS(samples [4]float32, colorScale float64) t
 		sg += g
 		sb += b
 	}
-	return tcell.NewRGBColor((sr+2)/4, (sg+2)/4, (sb+2)/4)
-}
-
-func sampleRGBStops(stops []rgbStop, t float64) tcell.Color {
-	r, g, b := sampleRGBValues(stops, t)
-	return tcell.NewRGBColor(r, g, b)
+	return color.NewRGBColor((sr+2)/4, (sg+2)/4, (sb+2)/4)
 }
 
 func sampleRGBValues(stops []rgbStop, t float64) (int32, int32, int32) {

@@ -1,0 +1,60 @@
+// SPDX-FileCopyrightText: 2022 Roland G. McIntosh
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package config
+
+import (
+	"bytes"
+	"errors"
+	"math"
+	"testing"
+
+	"github.com/rgm3/fractty/internal/palette"
+)
+
+func TestParseCenterAndBookmarks(t *testing.T) {
+	re, im, err := ParseCenter(" -0.7436438870371587 , 0.13182590420531197 ")
+	if err != nil || math.Abs(re-(-0.7436438870371587)) > 1e-12 || math.Abs(im-0.13182590420531197) > 1e-12 {
+		t.Fatalf("ParseCenter failed: re=%v im=%v err=%v", re, im, err)
+	}
+	if _, _, err := ParseCenter("bad"); err == nil {
+		t.Fatalf("expected ParseCenter error on malformed input")
+	}
+
+	if bm, ok := FindBookmark("SEAHORSE"); !ok || bm.Name != "seahorse" {
+		t.Fatalf("FindBookmark('SEAHORSE') = (%+v, %v)", bm, ok)
+	}
+}
+
+func TestParseFlags(t *testing.T) {
+	var stderr bytes.Buffer
+
+	opts, err := ParseFlags([]string{"--bookmark", "seahorse", "--palette", "fire", "--iter", "3500", "--color", "truecolor"}, &stderr)
+	if err != nil {
+		t.Fatalf("ParseFlags failed: %v", err)
+	}
+	if !opts.HasCustomCenter || opts.Zoom != 1e4 || opts.IterOverride != 3500 || opts.ColorMode != "truecolor" {
+		t.Fatalf("unexpected opts: %+v", opts)
+	}
+	if palette.At(opts.PaletteIndex).Name != "Fire" {
+		t.Fatalf("unexpected palette: %s", palette.At(opts.PaletteIndex).Name)
+	}
+
+	// --version flag
+	vOpts, err := ParseFlags([]string{"--version"}, &stderr)
+	if err != nil || !vOpts.ShowVersion {
+		t.Fatalf("expected ShowVersion=true, got opts=%+v err=%v", vOpts, err)
+	}
+
+	// --help returns ErrHelp
+	stderr.Reset()
+	_, err = ParseFlags([]string{"--help"}, &stderr)
+	if !errors.Is(err, ErrHelp) {
+		t.Fatalf("expected ErrHelp, got %v", err)
+	}
+
+	// Unknown bookmark returns error
+	if _, err := ParseFlags([]string{"--bookmark", "nope"}, &stderr); err == nil {
+		t.Fatalf("expected error on unknown bookmark")
+	}
+}

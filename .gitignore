@@ -26,3 +26,6 @@ vendor/
 ._*
 Thumbs.db
 Desktop.ini
+
+# Private project notes
+NOTES.md
