@@ -19,12 +19,10 @@ import (
 
 const (
 	// Click zooms in/out by a full 2x level; wheel/key zooms smoothly.
-	clickZoomFactor     = 2.0
-	wheelZoomFactor     = 1.2
-	fastWheelZoomFactor = 2.0
-	keyZoomFactor       = 1.2
-	fastKeyZoomFactor   = 2.0
-	fastPanMultiplier   = 3
+	clickZoomFactor   = 2.0
+	wheelZoomFactor   = 1.2
+	keyZoomFactor     = 1.2
+	fastPanMultiplier = 3
 
 	statusDisplayDuration = 2 * time.Second
 )
@@ -38,12 +36,14 @@ type SelectionBox struct {
 // OverlayState holds all presentation-only state that can change without
 // recalculating the underlying Mandelbrot framebuffer.
 type OverlayState struct {
-	ShowHelp   bool
-	Status     string
-	Selection  SelectionBox
-	PaletteIdx int
-	ColorMode  palette.ColorMode
-	ColorScale float64
+	ShowHelp    bool
+	Status      string
+	HUD         string // pinned coordinate & zoom readout when showHUD is enabled
+	Selection   SelectionBox
+	PaletteIdx  int
+	ColorMode   palette.ColorMode
+	ColorScale  float64
+	EdgeShading bool // darken pixels near the set boundary using the distance estimate
 }
 
 // RenderSnapshot captures a consistent view of both fractal parameters and
@@ -63,9 +63,19 @@ type State struct {
 	caps        palette.TerminalCaps
 	paletteIdx  int
 	colorScale  float64
+	noEdgeShade bool // edge shading is on by default
 	iterBonus   int
 	charAspect  float64
+	scrW, scrH  int // last known terminal size in cells (iteration limits depend on resolution)
 	showHelp    bool
+	showHUD     bool
+
+	// Automatic iteration tuning (see maxIterLocked / AutoTuneIterations).
+	// manualIter is set once the user picks a limit with i/I or --iter; it
+	// disables auto-boosting until the view is reset.
+	manualIter  bool
+	autoLevel   int     // auto boost: base limit is multiplied by 2^autoLevel
+	autoDepth   float64 // PixelDepth at which autoLevel was last raised
 	statusMsg   string
 	statusUntil time.Time
 	box         SelectionBox
@@ -103,19 +113,39 @@ func (s *State) SetCaps(caps palette.TerminalCaps) {
 	s.mu.Unlock()
 }
 
-// ResetForSize resets the viewport to the aspect-fitted default Mandelbrot bounds.
+// ResetForSize resets the viewport to the aspect-fitted default Mandelbrot bounds
+// and restores automatic iteration limits.
 func (s *State) ResetForSize(w, h int) {
 	s.mu.Lock()
-	s.vp = fractal.DefaultViewportForSize(w, h, s.charAspect)
-	s.userMoved = false
+	s.setSizeLocked(w, h)
+	s.resetViewLocked(w, h)
 	s.gen.Add(1)
 	s.mu.Unlock()
+}
+
+func (s *State) setSizeLocked(w, h int) {
+	if w > 0 && h > 0 {
+		s.scrW, s.scrH = w, h
+	}
+}
+
+// resetViewLocked restores the default view and automatic iteration limits.
+func (s *State) resetViewLocked(w, h int) {
+	s.vp = fractal.DefaultViewportForSize(w, h, s.charAspect)
+	s.userMoved = false
+	s.manualIter = false
+	s.iterBonus = 0
+	s.autoLevel = 0
 }
 
 // ApplyStartupOptions configures the initial viewport, palette, and iteration limit
 // from parsed CLI options.
 func (s *State) ApplyStartupOptions(w, h int, opts config.Options) {
 	s.mu.Lock()
+	s.setSizeLocked(w, h)
+	s.manualIter = false
+	s.iterBonus = 0
+	s.autoLevel = 0
 	if opts.HasCustomCenter {
 		s.vp = fractal.ViewportFromCenterZoom(opts.CenterRe, opts.CenterIm, opts.Zoom, w, h, s.charAspect)
 		s.userMoved = true
@@ -130,8 +160,7 @@ func (s *State) ApplyStartupOptions(w, h int, opts config.Options) {
 		s.paletteIdx = opts.PaletteIndex
 	}
 	if opts.IterOverride > 0 {
-		clamped := min(max(opts.IterOverride, fractal.MinMaxIter), fractal.MaxMaxIter)
-		s.iterBonus = clamped - fractal.EffectiveMaxIter(s.vp, 0)
+		s.setManualMaxIterLocked(fractal.ClampMaxIter(opts.IterOverride))
 	}
 	s.gen.Add(1)
 	s.mu.Unlock()
@@ -140,6 +169,7 @@ func (s *State) ApplyStartupOptions(w, h int, opts config.Options) {
 // AdjustForResize updates the viewport aspect ratio when the terminal is resized.
 func (s *State) AdjustForResize(w, h int) {
 	s.mu.Lock()
+	s.setSizeLocked(w, h)
 	if !s.userMoved {
 		s.vp = fractal.DefaultViewportForSize(w, h, s.charAspect)
 	} else {
@@ -184,7 +214,7 @@ func (s *State) Snapshot() RenderSnapshot {
 	return RenderSnapshot{
 		VP:         s.vp,
 		Generation: s.gen.Load(),
-		MaxIter:    fractal.EffectiveMaxIter(s.vp, s.iterBonus),
+		MaxIter:    s.maxIterLocked(),
 		Overlay:    s.overlayLocked(time.Now()),
 	}
 }
@@ -195,19 +225,33 @@ func (s *State) Generation() uint64 {
 }
 
 func (s *State) overlayLocked(now time.Time) OverlayState {
+	hud := ""
+	if s.showHUD {
+		hud = s.vp.FormatStatus()
+	}
 	return OverlayState{
-		ShowHelp:   s.showHelp,
-		Status:     s.activeStatusLocked(now),
-		Selection:  s.box,
-		PaletteIdx: s.paletteIdx,
-		ColorMode:  s.caps.ColorMode,
-		ColorScale: s.colorScale,
+		ShowHelp:    s.showHelp,
+		Status:      s.activeStatusLocked(now),
+		HUD:         hud,
+		Selection:   s.box,
+		PaletteIdx:  s.paletteIdx,
+		ColorMode:   s.caps.ColorMode,
+		ColorScale:  s.colorScale,
+		EdgeShading: !s.noEdgeShade,
 	}
 }
 
 func (s *State) setStatusLocked(msg string) {
 	s.statusMsg = msg
 	s.statusUntil = time.Now().Add(statusDisplayDuration)
+}
+
+// showViewStatusLocked displays the current coordinate and zoom briefly unless
+// the HUD is already pinned on screen.
+func (s *State) showViewStatusLocked() {
+	if !s.showHUD {
+		s.setStatusLocked(s.vp.FormatStatus())
+	}
 }
 
 func (s *State) activeStatusLocked(now time.Time) string {
@@ -223,14 +267,88 @@ func (s *State) applyZoomInLocked(newVP fractal.Viewport) (vpChanged, uiChanged 
 		return false, true
 	}
 	s.vp = newVP
+	s.showViewStatusLocked()
 	return true, false
 }
 
-func (s *State) adjustMaxIterLocked(delta int) (vpChanged, uiChanged bool) {
-	base := fractal.EffectiveMaxIter(s.vp, 0)
-	cur := fractal.EffectiveMaxIter(s.vp, s.iterBonus)
-	next := min(max(cur+delta, fractal.MinMaxIter), fractal.MaxMaxIter)
-	s.iterBonus = next - base
-	s.setStatusLocked(fmt.Sprintf("Max iterations: %d", next))
+func (s *State) applyZoomOutLocked(newVP fractal.Viewport) (vpChanged, uiChanged bool) {
+	if newVP.Width() <= s.vp.Width() {
+		s.setStatusLocked("Max zoom-out reached")
+		return false, true
+	}
+	s.vp = newVP
+	s.showViewStatusLocked()
+	return true, false
+}
+
+// baseMaxIterLocked returns the zoom- and resolution-aware automatic limit
+// for the current viewport, before auto-boost or manual adjustments.
+func (s *State) baseMaxIterLocked() int {
+	return fractal.BaseMaxIter(s.vp, s.scrW, s.scrH*2)
+}
+
+// effectiveAutoLevelLocked returns the auto boost that applies to the current
+// viewport. A boost earned at some depth is dropped once the user zooms out by
+// more than 10x from there, since shallower views need far fewer iterations.
+func (s *State) effectiveAutoLevelLocked() int {
+	if s.manualIter || s.autoLevel <= 0 {
+		return 0
+	}
+	if fractal.PixelDepth(s.vp, s.scrW, s.scrH*2) < s.autoDepth-1 {
+		return 0
+	}
+	return s.autoLevel
+}
+
+// maxIterLocked returns the iteration limit to render the current viewport with:
+//
+//	clamp(BaseMaxIter * 2^autoLevel + iterBonus)
+//
+// In automatic mode iterBonus is 0; in manual mode autoLevel is 0 and
+// iterBonus holds the user's offset from the base so it carries across zooms.
+func (s *State) maxIterLocked() int {
+	return fractal.ClampMaxIter(s.baseMaxIterLocked()<<s.effectiveAutoLevelLocked() + s.iterBonus)
+}
+
+// setManualMaxIterLocked pins the current limit to n and disables auto-boosting.
+func (s *State) setManualMaxIterLocked(n int) {
+	s.manualIter = true
+	s.autoLevel = 0
+	s.iterBonus = n - s.baseMaxIterLocked()
+}
+
+// adjustMaxIterLocked doubles (dir > 0) or halves (dir < 0) the iteration limit
+// and switches to manual iteration control until the view is reset.
+func (s *State) adjustMaxIterLocked(dir int) (vpChanged, uiChanged bool) {
+	cur := s.maxIterLocked()
+	next := cur * 2
+	if dir < 0 {
+		next = cur / 2
+	}
+	next = fractal.ClampMaxIter(next)
+	s.setManualMaxIterLocked(next)
+	s.setStatusLocked(fmt.Sprintf("Max iterations: %d (manual, r resets)", next))
 	return next != cur, true
+}
+
+// AutoTuneIterations inspects a fully refined frame rendered for generation gen
+// and, if it looks under-iterated (see fractal.IterStats.NeedsMoreIterations),
+// doubles the iteration limit and bumps the generation so the frame is refined
+// again. Escaped pixels are reused by FrameBuffer.ReprojectFrom, so only the
+// pixels that did not escape are recomputed. Returns true if the limit was raised.
+func (s *State) AutoTuneIterations(gen uint64, stats fractal.IterStats) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.manualIter || gen != s.gen.Load() || !stats.NeedsMoreIterations() {
+		return false
+	}
+	cur := s.maxIterLocked()
+	if cur >= fractal.MaxMaxIter {
+		return false
+	}
+	s.autoLevel = s.effectiveAutoLevelLocked() + 1
+	s.autoDepth = fractal.PixelDepth(s.vp, s.scrW, s.scrH*2)
+	s.setStatusLocked(fmt.Sprintf("Auto iterations: %d", s.maxIterLocked()))
+	s.gen.Add(1)
+	return true
 }

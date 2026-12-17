@@ -51,6 +51,34 @@ func TestPalettesAcrossColorModes(t *testing.T) {
 	}
 }
 
+func TestEdgeShade(t *testing.T) {
+	if got := EdgeShade(0); got != EdgeShadeFloor {
+		t.Fatalf("EdgeShade(0) = %v, want floor %v", got, EdgeShadeFloor)
+	}
+	if got := EdgeShade(EdgeShadeWidthPx); got != 1 {
+		t.Fatalf("EdgeShade(width) = %v, want 1", got)
+	}
+	if a, b := EdgeShade(0.1), EdgeShade(0.3); !(a < b) {
+		t.Fatalf("EdgeShade should increase with distance: %v >= %v", a, b)
+	}
+
+	pal := At(0)
+	full := pal.ColorForSmoothShaded(10, 1, ModeTrueColor, DefaultColorScale)
+	dim := pal.ColorForSmoothShaded(10, 0.5, ModeTrueColor, DefaultColorScale)
+	fr, fg, fb := full.RGB()
+	dr, dg, db := dim.RGB()
+	if dr > fr || dg > fg || db > fb || dr+dg+db >= fr+fg+fb {
+		t.Fatalf("shaded truecolor %v should be darker than %v", dim, full)
+	}
+	// Indexed modes cannot dim, so heavily shaded pixels go black.
+	if got := pal.ColorForSmoothShaded(10, EdgeShadeFloor, Mode256, DefaultColorScale); got != color.Black {
+		t.Fatalf("256-color near-boundary pixel = %v, want Black", got)
+	}
+	if got := pal.ColorForSmoothShaded(10, 1, Mode256, DefaultColorScale); got != pal.ColorForSmooth(10, Mode256, DefaultColorScale) {
+		t.Fatalf("unshaded 256-color pixel changed: %v", got)
+	}
+}
+
 func TestHSVInterpolationShortestArcAndZoomDamping(t *testing.T) {
 	// Interpolating from 350 deg (red-pink) to 20 deg (orange) should cross 0 deg (red),
 	// not wrap the long way through green/blue.

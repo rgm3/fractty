@@ -3,7 +3,10 @@
 
 package fractal
 
-import "math"
+import (
+	"fmt"
+	"math"
+)
 
 const (
 	DefaultX0 = -2.0
@@ -13,7 +16,7 @@ const (
 
 	MinViewportSpan   = 1e-28
 	DeepZoomThreshold = 1e-12
-	MaxViewportSpan   = 1e6
+	MaxViewportSpan   = 40.0
 
 	// DefaultCharAspect is the full character cell width:height ratio
 	// (0.50 = 1:2 full cell, i.e. square half-blocks).
@@ -103,6 +106,36 @@ func (v Viewport) Width() float64 {
 // Height returns the imaginary-axis span of the viewport.
 func (v Viewport) Height() float64 {
 	return v.SpanY
+}
+
+// Zoom returns the magnification relative to the default vertical span of 2.0.
+func (v Viewport) Zoom() float64 {
+	if v.SpanY <= 0 {
+		return 1.0
+	}
+	return 2.0 / v.SpanY
+}
+
+// FormatStatus formats the viewport's center coordinate and zoom magnification
+// with enough decimal digits to reflect the current zoom depth.
+func (v Viewport) FormatStatus() string {
+	zoom := v.Zoom()
+	prec := 4
+	if zoom > 1 {
+		prec = min(max(int(math.Ceil(math.Log10(zoom)))+3, 4), 28)
+	}
+	var zoomStr string
+	switch {
+	case zoom >= 1e4:
+		zoomStr = fmt.Sprintf("%.2ex", zoom)
+	case zoom >= 100:
+		zoomStr = fmt.Sprintf("%.0fx", zoom)
+	case zoom >= 10:
+		zoomStr = fmt.Sprintf("%.1fx", zoom)
+	default:
+		zoomStr = fmt.Sprintf("%.2fx", zoom)
+	}
+	return fmt.Sprintf("%s, %s  %s", v.CX.Format(prec), v.CY.Format(prec), zoomStr)
 }
 
 // NeedsDeepPrecision reports whether the viewport span is narrow enough to

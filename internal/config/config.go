@@ -94,7 +94,7 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 	centerFlag := fs.String("center", "", "Initial center coordinate as re,im")
 	zoomFlag := fs.Float64("zoom", 0, "Initial zoom magnification (e.g. 1, 1000, 1e6)")
 	bookmarkFlag := fs.String("bookmark", "", "Launch at a built-in bookmark")
-	iterFlag := fs.Int("iter", 0, "Override initial iteration limit")
+	iterFlag := fs.Int("iter", 0, "Fix the iteration limit instead of auto-tuning")
 	versionFlag := fs.Bool("version", false, "Print version information and exit")
 
 	fs.Usage = func() {
@@ -106,7 +106,7 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 		fmt.Fprintf(stderr, "  --center <re,im>     Center coordinate (e.g. --center -0.7436,0.1318)\n")
 		fmt.Fprintf(stderr, "  --zoom <factor>      Zoom magnification relative to default view (e.g. --zoom 1e4)\n")
 		fmt.Fprintf(stderr, "  --bookmark <name>    Jump to a built-in location (%s)\n", strings.Join(BookmarkNames(), ", "))
-		fmt.Fprintf(stderr, "  --iter <n>           Override initial max iterations (200..12000)\n")
+		fmt.Fprintf(stderr, "  --iter <n>           Fix max iterations (200..50000) instead of auto-tuning\n")
 		fmt.Fprintf(stderr, "  --version            Print version information and exit\n")
 		fmt.Fprintf(stderr, "  --help, -h           Show this help message and exit\n")
 		fmt.Fprintf(stderr, "\nPress '?' inside fractty for interactive keyboard and mouse controls.\n")

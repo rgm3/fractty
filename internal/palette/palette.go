@@ -284,7 +284,39 @@ func EffectiveColorScale(spanX, spanY, userScale float64) float64 {
 // ColorForSmooth maps a continuous smooth escape value to a terminal color
 // appropriate for the active palette, terminal ColorMode, and colorScale.
 func (p Palette) ColorForSmooth(smooth float32, mode ColorMode, colorScale float64) color.Color {
+	return p.ColorForSmoothShaded(smooth, 1.0, mode, colorScale)
+}
+
+// EdgeShadeWidthPx is the distance (in pixels) from the set boundary over which
+// distance-estimator shading fades from EdgeShadeFloor to full brightness.
+// Keeping the width tight (0.25 px) and the floor at 0.55 (~30% linear light in
+// sRGB) draws thin filaments clearly without darkening whole deep-zoom spirals.
+const (
+	EdgeShadeWidthPx = 0.25
+	EdgeShadeFloor   = 0.55
+)
+
+// EdgeShade maps a distance estimate to the set boundary, in pixels, to a
+// brightness factor in [EdgeShadeFloor, 1]: dimmest on the boundary, rising
+// smoothly to full brightness at EdgeShadeWidthPx and beyond.
+//
+// Filaments of the Mandelbrot set are much thinner than a pixel, so single-point
+// sampling lands on or beside them at random and their escape-time colors turn
+// into noise. Darkening pixels the filaments pass through draws them as
+// coherent dark lines instead.
+func EdgeShade(distPx float32) float64 {
+	t := min(max(float64(distPx)/EdgeShadeWidthPx, 0), 1)
+	return EdgeShadeFloor + (1-EdgeShadeFloor)*t*t*(3-2*t)
+}
+
+// ColorForSmoothShaded is ColorForSmooth with a brightness factor shade in
+// [0, 1] (see EdgeShade). Truecolor scales the RGB value; palette-indexed modes
+// cannot dim a color, so they draw pixels darker than half brightness as black.
+func (p Palette) ColorForSmoothShaded(smooth float32, shade float64, mode ColorMode, colorScale float64) color.Color {
 	if smooth < 0 {
+		return color.Black
+	}
+	if mode != ModeTrueColor && shade < EdgeShadeFloor+(1-EdgeShadeFloor)*0.25 {
 		return color.Black
 	}
 	if colorScale <= 0 {
@@ -303,6 +335,7 @@ func (p Palette) ColorForSmooth(smooth float32, mode ColorMode, colorScale float
 	switch mode {
 	case ModeTrueColor:
 		r, g, b := p.sampleTrueColor(t)
+		r, g, b = dimRGB(r, g, b, shade)
 		return color.NewRGBColor(r, g, b)
 	case Mode256:
 		idx := int(t*float64(len(p.ramp256))) % len(p.ramp256)
@@ -335,12 +368,30 @@ func (p Palette) rgbForSmooth(smooth float32, colorScale float64) (int32, int32,
 	return p.sampleTrueColor(t)
 }
 
+// dimRGB scales an RGB color by shade in [0, 1].
+func dimRGB(r, g, b int32, shade float64) (int32, int32, int32) {
+	if shade >= 1 {
+		return r, g, b
+	}
+	shade = max(shade, 0)
+	return int32(math.Round(float64(r) * shade)),
+		int32(math.Round(float64(g) * shade)),
+		int32(math.Round(float64(b) * shade))
+}
+
 // ColorForSmoothSS averages 4 sub-pixel samples in RGB space for smooth anti-aliased edges
 // on truecolor terminals.
 func (p Palette) ColorForSmoothSS(samples [4]float32, colorScale float64) color.Color {
+	return p.ColorForSmoothSSShaded(samples, [4]float64{1, 1, 1, 1}, colorScale)
+}
+
+// ColorForSmoothSSShaded is ColorForSmoothSS with a per-sample brightness factor
+// (see EdgeShade) applied before averaging.
+func (p Palette) ColorForSmoothSSShaded(samples [4]float32, shades [4]float64, colorScale float64) color.Color {
 	var sr, sg, sb int32
-	for _, v := range samples {
+	for i, v := range samples {
 		r, g, b := p.rgbForSmooth(v, colorScale)
+		r, g, b = dimRGB(r, g, b, shades[i])
 		sr += r
 		sg += g
 		sb += b

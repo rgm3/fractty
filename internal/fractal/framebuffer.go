@@ -19,23 +19,65 @@ const (
 // immediately display a resampled preview while full-resolution pixels fill in.
 //
 // Vals and SSVals store smooth escape counts as float32 rather than float64:
-// escape counts lie in [0, MaxMaxIter] (~12000) where float32's 24-bit
-// significand resolves sub-0.001 iteration differences—far finer than 8-bit RGB
+// escape counts lie in [0, MaxMaxIter] (50000) where float32's 24-bit
+// significand resolves ~0.004 iteration differences—far finer than 8-bit RGB
 // palette steps—while halving memory bandwidth and cache footprint.
 type FrameBuffer struct {
 	W, H    int
 	VP      Viewport
 	MaxIter int
-	Vals    []float32    // < 0 means converged (in set); >= 0 is smooth continuous escape count
+	Vals    []float32    // >= 0 is smooth escape count; SmoothConverged / SmoothUnresolved (< 0) are drawn as interior
+	Dists   []float32    // escaped pixels: distance estimate to the set boundary, in pixels (see MaxDistPx)
 	States  []PixelState // PixelEmpty, PixelApprox, or PixelExact
 	SSVals  [][4]float32 // 2x2 supersampled smooth values for anti-aliased edge pixels
+	SSDists [][4]float32 // distance estimates (pixels) for the SSVals samples
 	HasSS   []bool       // true when SSVals[i] has been computed for this viewport
 	SSDone  bool         // true when the edge supersampling pass has completed
 }
 
-// NewFrameBuffer allocates a FrameBuffer sized (w x h) using the adaptive iteration limit for vp.
+// MaxDistPx caps stored distance estimates. Anything this far from the
+// boundary is shaded identically, and the cap keeps values finite in float32.
+const MaxDistPx = 1e6
+
+// PixelSize returns the complex-plane height of one subpixel of buf.
+func (buf *FrameBuffer) PixelSize() float64 {
+	if buf == nil || buf.H <= 0 {
+		return 0
+	}
+	return buf.VP.SpanY / float64(buf.H)
+}
+
+// NewFrameBuffer allocates a FrameBuffer sized (w x h) using the automatic
+// zoom- and resolution-aware iteration limit for vp (see BaseMaxIter).
 func NewFrameBuffer(w, h int, vp Viewport) *FrameBuffer {
-	return NewFrameBufferWithIter(w, h, vp, EffectiveMaxIter(vp, 0))
+	return NewFrameBufferWithIter(w, h, vp, BaseMaxIter(vp, w, h))
+}
+
+// IterStats tallies how the exact pixels of buf terminated relative to
+// buf.MaxIter. Callers use it after a completed refine to decide whether the
+// iteration limit should be raised (see IterStats.NeedsMoreIterations).
+func (buf *FrameBuffer) IterStats() IterStats {
+	var st IterStats
+	if buf == nil {
+		return st
+	}
+	nearLimit := float32(buf.MaxIter) * 0.75
+	for i, v := range buf.Vals {
+		if buf.States[i] != PixelExact {
+			continue
+		}
+		st.Total++
+		switch {
+		case v >= 0:
+			st.Escaped++
+			if v > nearLimit {
+				st.NearLimit++
+			}
+		case v == SmoothUnresolved:
+			st.Unresolved++
+		}
+	}
+	return st
 }
 
 // NewFrameBufferWithIter allocates a FrameBuffer sized (w x h) with an explicit iteration limit.
@@ -51,8 +93,10 @@ func NewFrameBufferWithIter(w, h int, vp Viewport, limit int) *FrameBuffer {
 		VP:      vp,
 		MaxIter: limit,
 		Vals:    make([]float32, n),
+		Dists:   make([]float32, n),
 		States:  make([]PixelState, n),
 		SSVals:  make([][4]float32, n),
+		SSDists: make([][4]float32, n),
 		HasSS:   make([]bool, n),
 	}
 }
@@ -85,6 +129,8 @@ func (dst *FrameBuffer) ReprojectFrom(src *FrameBuffer) int {
 	dstDx := dstW / float64(dst.W)
 	dstDy := dstH / float64(dst.H)
 	sameScale := math.Abs(dstDx/srcDx-1.0) < 1e-6 && math.Abs(dstDy/srcDy-1.0) < 1e-6
+	// Distances are stored in pixels, so rescale them when the pixel size changes.
+	distScale := float32(srcDy / dstDy)
 
 	// Precompute horizontal mapping in double-double precision so deep zooms reproject accurately.
 	srcXIdx := make([]int, dst.W)
@@ -125,6 +171,7 @@ func (dst *FrameBuffer) ReprojectFrom(src *FrameBuffer) int {
 			dstIdx := dstRow + x
 			val := src.Vals[srcRow+ix]
 			dst.Vals[dstIdx] = val
+			dst.Dists[dstIdx] = min(src.Dists[srcRow+ix]*distScale, MaxDistPx)
 			// Preserve PixelExact on 1:1 pan reuse. If MaxIter increased, already-escaped
 			// pixels (val >= 0) stay exact while converged pixels (< 0) are re-evaluated.
 			iterCompatible := dst.MaxIter == src.MaxIter || (dst.MaxIter > src.MaxIter && val >= 0)
@@ -132,6 +179,7 @@ func (dst *FrameBuffer) ReprojectFrom(src *FrameBuffer) int {
 				dst.States[dstIdx] = PixelExact
 				if dst.MaxIter == src.MaxIter && src.HasSS[srcRow+ix] {
 					dst.SSVals[dstIdx] = src.SSVals[srcRow+ix]
+					dst.SSDists[dstIdx] = src.SSDists[srcRow+ix]
 					dst.HasSS[dstIdx] = true
 				}
 			} else {

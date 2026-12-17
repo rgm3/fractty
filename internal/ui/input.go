@@ -19,6 +19,7 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.setSizeLocked(w, h)
 
 	vpChanged := false
 	uiChanged := false
@@ -64,16 +65,10 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
 			}
 		case "q":
 			return false, true
-		case "z", "+", "=":
+		case "+", "=":
 			vpChanged, uiChanged = s.applyZoomInLocked(s.vp.ZoomAtCenter(1.0 / keyZoomFactor))
-		case "Z":
-			vpChanged, uiChanged = s.applyZoomInLocked(s.vp.ZoomAtCenter(1.0 / fastKeyZoomFactor))
-		case "x", "-", "_":
-			s.vp = s.vp.ZoomAtCenter(keyZoomFactor)
-			vpChanged = true
-		case "X":
-			s.vp = s.vp.ZoomAtCenter(fastKeyZoomFactor)
-			vpChanged = true
+		case "-", "_":
+			vpChanged, uiChanged = s.applyZoomOutLocked(s.vp.ZoomAtCenter(keyZoomFactor))
 		case "[":
 			s.charAspect = min(max(s.charAspect-fractal.CharAspectStep, fractal.MinCharAspect), fractal.MaxCharAspect)
 			s.vp = s.vp.WithAspect(w, h, s.charAspect)
@@ -100,62 +95,59 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
 			s.colorScale = min(max(s.colorScale*palette.ColorScaleFactor, palette.MinColorScale), palette.MaxColorScale)
 			s.setStatusLocked(fmt.Sprintf("Color density: %.2fx", s.colorScale))
 			uiChanged = true
+		case "e", "E":
+			s.noEdgeShade = !s.noEdgeShade
+			state := "on"
+			if s.noEdgeShade {
+				state = "off"
+			}
+			s.setStatusLocked("Edge shading: " + state)
+			uiChanged = true
+		case "h", "H":
+			s.showHUD = !s.showHUD
+			if s.showHUD {
+				s.statusMsg = ""
+			} else {
+				s.setStatusLocked("HUD: off")
+			}
+			uiChanged = true
 		case "i":
-			vpChanged, uiChanged = s.adjustMaxIterLocked(fractal.IterStep)
+			vpChanged, uiChanged = s.adjustMaxIterLocked(1)
 		case "I":
-			vpChanged, uiChanged = s.adjustMaxIterLocked(-fractal.IterStep)
-		case "r", "0":
-			s.vp = fractal.DefaultViewportForSize(w, h, s.charAspect)
-			vpChanged = true
-		case "w":
-			s.vp = fractal.PanViewport(s.vp, 0, -1, w, h)
-			vpChanged = true
-		case "W":
-			s.vp = fractal.PanViewport(s.vp, 0, -fastPanMultiplier, w, h)
-			vpChanged = true
-		case "a":
-			s.vp = fractal.PanViewport(s.vp, -1, 0, w, h)
-			vpChanged = true
-		case "A":
-			s.vp = fractal.PanViewport(s.vp, -fastPanMultiplier, 0, w, h)
-			vpChanged = true
-		case "s":
-			s.vp = fractal.PanViewport(s.vp, 0, 1, w, h)
-			vpChanged = true
-		case "S":
-			s.vp = fractal.PanViewport(s.vp, 0, fastPanMultiplier, w, h)
-			vpChanged = true
-		case "d":
-			s.vp = fractal.PanViewport(s.vp, 1, 0, w, h)
-			vpChanged = true
-		case "D":
-			s.vp = fractal.PanViewport(s.vp, fastPanMultiplier, 0, w, h)
+			vpChanged, uiChanged = s.adjustMaxIterLocked(-1)
+		case "r":
+			s.resetViewLocked(w, h)
+			s.showViewStatusLocked()
 			vpChanged = true
 		}
 	case tcell.KeyUp:
 		s.vp = fractal.PanViewport(s.vp, 0, -stepMult, w, h)
+		s.showViewStatusLocked()
 		vpChanged = true
 	case tcell.KeyDown:
 		s.vp = fractal.PanViewport(s.vp, 0, stepMult, w, h)
+		s.showViewStatusLocked()
 		vpChanged = true
 	case tcell.KeyLeft:
 		s.vp = fractal.PanViewport(s.vp, -stepMult, 0, w, h)
+		s.showViewStatusLocked()
 		vpChanged = true
 	case tcell.KeyRight:
 		s.vp = fractal.PanViewport(s.vp, stepMult, 0, w, h)
+		s.showViewStatusLocked()
 		vpChanged = true
 	case tcell.KeyHome:
-		s.vp = fractal.DefaultViewportForSize(w, h, s.charAspect)
+		s.resetViewLocked(w, h)
+		s.showViewStatusLocked()
 		vpChanged = true
 	case tcell.KeyPgUp:
 		vpChanged, uiChanged = s.applyZoomInLocked(s.vp.ZoomAtCenter(1.0 / keyZoomFactor))
 	case tcell.KeyPgDn:
-		s.vp = s.vp.ZoomAtCenter(keyZoomFactor)
-		vpChanged = true
+		vpChanged, uiChanged = s.applyZoomOutLocked(s.vp.ZoomAtCenter(keyZoomFactor))
 	}
 
 	if vpChanged {
-		isReset := ev.Key() == tcell.KeyHome || (ev.Key() == tcell.KeyRune && (ev.Str() == "r" || ev.Str() == "0"))
+		isReset := ev.Key() == tcell.KeyHome || (ev.Key() == tcell.KeyRune && ev.Str() == "r")
 		s.userMoved = !isReset
 		s.gen.Add(1)
 	}
@@ -166,6 +158,7 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
 func (s *State) HandleMouseEvent(ev *tcell.EventMouse, w, h int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.setSizeLocked(w, h)
 
 	x, y := ev.Position()
 	buttons := ev.Buttons()
@@ -184,9 +177,9 @@ func (s *State) HandleMouseEvent(ev *tcell.EventMouse, w, h int) bool {
 	}
 
 	// Handle scroll wheel impulses first (wheel events do not have release events).
-	const wheelMask = tcell.WheelUp | tcell.WheelDown | tcell.WheelLeft | tcell.WheelRight
+	const wheelMask = tcell.WheelUp | tcell.WheelDown
 	if buttons&wheelMask != 0 {
-		return s.handleWheelLocked(x, y, w, h, buttons, mods)
+		return s.handleWheelLocked(x, y, w, h, buttons)
 	}
 
 	vpChanged := false
@@ -200,7 +193,7 @@ func (s *State) HandleMouseEvent(ev *tcell.EventMouse, w, h int) bool {
 		if !s.primaryDown {
 			s.primaryDown = true
 			s.dragging = false
-			s.boxSelecting = mods&(tcell.ModAlt|tcell.ModCtrl) != 0
+			s.boxSelecting = mods&(tcell.ModAlt|tcell.ModCtrl|tcell.ModMeta) != 0
 			s.dragStartX = x
 			s.dragStartY = y
 			s.dragAnchorVP = s.vp
@@ -220,6 +213,7 @@ func (s *State) HandleMouseEvent(ev *tcell.EventMouse, w, h int) bool {
 			newVP := s.dragAnchorVP.PannedByCells(x-s.dragStartX, y-s.dragStartY, w, h)
 			if newVP != s.vp {
 				s.vp = newVP
+				s.showViewStatusLocked()
 				vpChanged = true
 			}
 		}
@@ -242,6 +236,7 @@ func (s *State) HandleMouseEvent(ev *tcell.EventMouse, w, h int) bool {
 			newVP := s.dragAnchorVP.PannedByCells(x-s.dragStartX, y-s.dragStartY, w, h)
 			if newVP != s.vp {
 				s.vp = newVP
+				s.showViewStatusLocked()
 				vpChanged = true
 			}
 		} else {
@@ -280,8 +275,9 @@ func (s *State) HandleMouseEvent(ev *tcell.EventMouse, w, h int) bool {
 			vpChanged = vpChanged || vc
 			uiChanged = uiChanged || uc
 		} else {
-			s.vp = s.vp.ZoomAtCell(x, y, w, h, clickZoomFactor)
-			vpChanged = true
+			vc, uc := s.applyZoomOutLocked(s.vp.ZoomAtCell(x, y, w, h, clickZoomFactor))
+			vpChanged = vpChanged || vc
+			uiChanged = uiChanged || uc
 		}
 		s.secDragging = false
 	}
@@ -293,43 +289,10 @@ func (s *State) HandleMouseEvent(ev *tcell.EventMouse, w, h int) bool {
 	return vpChanged || uiChanged
 }
 
-func (s *State) handleWheelLocked(x, y, w, h int, buttons tcell.ButtonMask, mods tcell.ModMask) bool {
-	if buttons&tcell.WheelLeft != 0 {
-		s.vp = fractal.PanViewport(s.vp, -1, 0, w, h)
-		s.userMoved = true
-		s.gen.Add(1)
-		return true
-	}
-	if buttons&tcell.WheelRight != 0 {
-		s.vp = fractal.PanViewport(s.vp, 1, 0, w, h)
-		s.userMoved = true
-		s.gen.Add(1)
-		return true
-	}
-
-	// Shift + vertical wheel pans left/right at the current zoom level.
-	if mods&tcell.ModShift != 0 {
-		if buttons&tcell.WheelUp != 0 {
-			s.vp = fractal.PanViewport(s.vp, -1, 0, w, h)
-			s.userMoved = true
-			s.gen.Add(1)
-			return true
-		}
-		if buttons&tcell.WheelDown != 0 {
-			s.vp = fractal.PanViewport(s.vp, 1, 0, w, h)
-			s.userMoved = true
-			s.gen.Add(1)
-			return true
-		}
-	}
-
+func (s *State) handleWheelLocked(x, y, w, h int, buttons tcell.ButtonMask) bool {
 	// Vertical wheel zooms in (WheelUp) or out (WheelDown) anchored at pointer position.
-	factor := wheelZoomFactor
-	if mods&(tcell.ModAlt|tcell.ModCtrl) != 0 {
-		factor = fastWheelZoomFactor
-	}
 	if buttons&tcell.WheelUp != 0 {
-		vpChanged, uiChanged := s.applyZoomInLocked(s.vp.ZoomAtCell(x, y, w, h, 1.0/factor))
+		vpChanged, uiChanged := s.applyZoomInLocked(s.vp.ZoomAtCell(x, y, w, h, 1.0/wheelZoomFactor))
 		if vpChanged {
 			s.userMoved = true
 			s.gen.Add(1)
@@ -337,10 +300,12 @@ func (s *State) handleWheelLocked(x, y, w, h int, buttons tcell.ButtonMask, mods
 		return vpChanged || uiChanged
 	}
 	if buttons&tcell.WheelDown != 0 {
-		s.vp = s.vp.ZoomAtCell(x, y, w, h, factor)
-		s.userMoved = true
-		s.gen.Add(1)
-		return true
+		vpChanged, uiChanged := s.applyZoomOutLocked(s.vp.ZoomAtCell(x, y, w, h, wheelZoomFactor))
+		if vpChanged {
+			s.userMoved = true
+			s.gen.Add(1)
+		}
+		return vpChanged || uiChanged
 	}
 	return false
 }

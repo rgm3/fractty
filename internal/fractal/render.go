@@ -14,7 +14,66 @@ import (
 const (
 	ProgressiveFlushInterval = 33 * time.Millisecond
 	RenderTileSize           = 24
+
+	// EdgeDistPx flags escaped pixels closer than this many pixels to the set
+	// boundary (by distance estimate) for supersampling: a filament passes
+	// through or right next to them, so a single sample is unreliable.
+	EdgeDistPx = 1.0
 )
+
+// pixelEvaluator evaluates subpixels of a (w x h)-pixel rendering of vp,
+// choosing float64 or double-double arithmetic and converting distance
+// estimates from complex-plane units into pixels.
+type pixelEvaluator struct {
+	vp       Viewport
+	w, h     int
+	limit    int
+	deep     bool
+	invPixel float64 // pixels per complex-plane unit
+}
+
+func newPixelEvaluator(buf *FrameBuffer) pixelEvaluator {
+	return pixelEvaluator{
+		vp:       buf.VP,
+		w:        buf.W,
+		h:        buf.H,
+		limit:    buf.MaxIter,
+		deep:     buf.VP.NeedsDeepPrecision(),
+		invPixel: 1.0 / buf.PixelSize(),
+	}
+}
+
+// at evaluates the center of subpixel (x, y).
+func (e pixelEvaluator) at(x, y int) (float32, float32) {
+	return e.atFrac(float64(x)+0.5, float64(y)+0.5)
+}
+
+// atFrac evaluates a fractional subpixel coordinate (pixel centers are at +0.5).
+func (e pixelEvaluator) atFrac(px, py float64) (float32, float32) {
+	re := e.vp.SubpixelFracXToRealDD(px, e.w)
+	im := e.vp.SubpixelFracYToImagDD(py, e.h)
+	var v float32
+	var dist float64
+	if e.deep {
+		v, dist = EvalDEDD(re, im, e.limit)
+	} else {
+		v, dist = EvalDE(re.Float64(), im.Float64(), e.limit)
+	}
+	return v, float32(min(dist*e.invPixel, MaxDistPx))
+}
+
+// pixelSpan is a strided view of per-pixel buffers (the full framebuffer or an
+// isolated per-tile copy).
+type pixelSpan struct {
+	vals, dists []float32
+	states      []PixelState
+}
+
+func (p pixelSpan) set(idx int, v, d float32) {
+	p.vals[idx] = v
+	p.dists[idx] = d
+	p.states[idx] = PixelExact
+}
 
 type tileRect struct {
 	x0, y0, x1, y1 int
@@ -22,8 +81,7 @@ type tileRect struct {
 
 type tileResult struct {
 	rect      tileRect
-	vals      []float32
-	states    []PixelState
+	px        pixelSpan
 	computed  int
 	completed bool
 }
@@ -69,13 +127,12 @@ func RefineBufferParallel(buf *FrameBuffer, workers int, flush func(), isCancell
 		}
 	}
 
-	deep := buf.VP.NeedsDeepPrecision()
-	limit := buf.MaxIter
+	ev := newPixelEvaluator(buf)
+	full := pixelSpan{vals: buf.Vals, dists: buf.Dists, states: buf.States}
 
 	// Small buffers or single-core: run directly on the calling goroutine.
 	if workers == 1 || buf.W <= 4 || buf.H <= 4 {
-		completed := refineSubRect(buf.VP, buf.W, buf.H, limit, deep, 0, 0, buf.W,
-			buf.Vals, buf.States, 0, 0, buf.W, buf.H, &computed, &dirty, maybeFlush, isCancelled)
+		completed := refineSubRect(ev, 0, 0, buf.W, full, 0, 0, buf.W, buf.H, &computed, &dirty, maybeFlush, isCancelled)
 		maybeFlush(true)
 		return completed, computed
 	}
@@ -86,19 +143,12 @@ func RefineBufferParallel(buf *FrameBuffer, workers int, flush func(), isCancell
 
 	// Fast top-level perimeter check: if the entire viewport is inside a black region,
 	// fill the interior immediately without spawning tile workers.
-	evalAt := func(x, y int) float32 {
-		if deep {
-			return EvalDD(buf.VP.SubpixelXToRealDD(x, buf.W), buf.VP.SubpixelYToImagDD(y, buf.H), limit)
-		}
-		return Eval(buf.VP.SubpixelXToReal(x, buf.W), buf.VP.SubpixelYToImag(y, buf.H), limit)
-	}
-
 	allConvergent := true
 	evalBorder := func(x, y int) {
 		idx := y*buf.W + x
 		if buf.States[idx] != PixelExact {
-			buf.Vals[idx] = evalAt(x, y)
-			buf.States[idx] = PixelExact
+			v, d := ev.at(x, y)
+			full.set(idx, v, d)
 			computed++
 			dirty = true
 		}
@@ -121,8 +171,7 @@ func RefineBufferParallel(buf *FrameBuffer, workers int, flush func(), isCancell
 			for x := 1; x < buf.W-1; x++ {
 				idx := row + x
 				if buf.States[idx] != PixelExact {
-					buf.Vals[idx] = SmoothConverged
-					buf.States[idx] = PixelExact
+					full.set(idx, SmoothConverged, 0)
 					dirty = true
 				}
 			}
@@ -159,36 +208,36 @@ func RefineBufferParallel(buf *FrameBuffer, workers int, flush func(), isCancell
 	}
 	if len(tiles) == 1 {
 		t := tiles[0]
-		completed := refineSubRect(buf.VP, buf.W, buf.H, limit, deep, 0, 0, buf.W,
-			buf.Vals, buf.States, t.x0, t.y0, t.x1, t.y1, &computed, &dirty, maybeFlush, isCancelled)
+		completed := refineSubRect(ev, 0, 0, buf.W, full, t.x0, t.y0, t.x1, t.y1, &computed, &dirty, maybeFlush, isCancelled)
 		maybeFlush(true)
 		return completed, computed
 	}
 
 	// Snapshot per-tile initial state so workers operate on isolated buffers (zero data races).
 	type tileTask struct {
-		rect   tileRect
-		vals   []float32
-		states []PixelState
+		rect tileRect
+		px   pixelSpan
 	}
 	tasks := make([]tileTask, len(tiles))
 	for i, r := range tiles {
 		tw, th := r.x1-r.x0, r.y1-r.y0
-		lv := make([]float32, tw*th)
-		ls := make([]PixelState, tw*th)
+		local := pixelSpan{
+			vals:   make([]float32, tw*th),
+			dists:  make([]float32, tw*th),
+			states: make([]PixelState, tw*th),
+		}
 		for y := range th {
 			srcOff := (r.y0+y)*buf.W + r.x0
 			dstOff := y * tw
-			copy(lv[dstOff:dstOff+tw], buf.Vals[srcOff:srcOff+tw])
-			copy(ls[dstOff:dstOff+tw], buf.States[srcOff:srcOff+tw])
+			copy(local.vals[dstOff:dstOff+tw], buf.Vals[srcOff:srcOff+tw])
+			copy(local.dists[dstOff:dstOff+tw], buf.Dists[srcOff:srcOff+tw])
+			copy(local.states[dstOff:dstOff+tw], buf.States[srcOff:srcOff+tw])
 		}
-		tasks[i] = tileTask{rect: r, vals: lv, states: ls}
+		tasks[i] = tileTask{rect: r, px: local}
 	}
 
 	workers = min(workers, len(tasks))
 
-	vp := buf.VP
-	fullW, fullH := buf.W, buf.H
 	var nextIdx atomic.Int64
 	doneCh := make(chan tileResult, len(tasks))
 
@@ -205,12 +254,11 @@ func RefineBufferParallel(buf *FrameBuffer, workers int, flush func(), isCancell
 				th := task.rect.y1 - task.rect.y0
 				localComputed := 0
 				localDirty := false
-				ok := refineSubRect(vp, fullW, fullH, limit, deep, task.rect.x0, task.rect.y0, tw,
-					task.vals, task.states, 0, 0, tw, th, &localComputed, &localDirty, nil, isCancelled)
+				ok := refineSubRect(ev, task.rect.x0, task.rect.y0, tw,
+					task.px, 0, 0, tw, th, &localComputed, &localDirty, nil, isCancelled)
 				doneCh <- tileResult{
 					rect:      task.rect,
-					vals:      task.vals,
-					states:    task.states,
+					px:        task.px,
 					computed:  localComputed,
 					completed: ok,
 				}
@@ -234,8 +282,9 @@ func RefineBufferParallel(buf *FrameBuffer, workers int, flush func(), isCancell
 		for y := range th {
 			dstOff := (r.y0+y)*buf.W + r.x0
 			srcOff := y * tw
-			copy(buf.Vals[dstOff:dstOff+tw], res.vals[srcOff:srcOff+tw])
-			copy(buf.States[dstOff:dstOff+tw], res.states[srcOff:srcOff+tw])
+			copy(buf.Vals[dstOff:dstOff+tw], res.px.vals[srcOff:srcOff+tw])
+			copy(buf.Dists[dstOff:dstOff+tw], res.px.dists[srcOff:srcOff+tw])
+			copy(buf.States[dstOff:dstOff+tw], res.px.states[srcOff:srcOff+tw])
 		}
 		if res.computed > 0 {
 			dirty = true
@@ -247,12 +296,13 @@ func RefineBufferParallel(buf *FrameBuffer, workers int, flush func(), isCancell
 	return allCompleted, computed
 }
 
-// refineSubRect performs recursive Mariani-Silver subdivision on a local buffer
-// backed by stride tw, offset by (baseX, baseY) inside the full (fullW x fullH) viewport.
+// refineSubRect performs recursive Mariani-Silver subdivision on px (stride
+// columns wide), whose local (0, 0) sits at subpixel (baseX, baseY) of the
+// full rendering described by ev.
 func refineSubRect(
-	vp Viewport, fullW, fullH, limit int, deep bool,
+	ev pixelEvaluator,
 	baseX, baseY, stride int,
-	vals []float32, states []PixelState,
+	px pixelSpan,
 	x0, y0, x1, y1 int,
 	computed *int, dirty *bool, maybeFlush func(bool), isCancelled func() bool,
 ) bool {
@@ -265,12 +315,11 @@ func refineSubRect(
 		return true
 	}
 
-	evalAt := func(lx, ly int) float32 {
-		gx, gy := baseX+lx, baseY+ly
-		if deep {
-			return EvalDD(vp.SubpixelXToRealDD(gx, fullW), vp.SubpixelYToImagDD(gy, fullH), limit)
-		}
-		return Eval(vp.SubpixelXToReal(gx, fullW), vp.SubpixelYToImag(gy, fullH), limit)
+	evalInto := func(lx, ly int) {
+		v, d := ev.at(baseX+lx, baseY+ly)
+		px.set(ly*stride+lx, v, d)
+		*computed++
+		*dirty = true
 	}
 
 	// Small rectangles: compute remaining non-exact pixels directly.
@@ -278,14 +327,9 @@ func refineSubRect(
 		for y := y0; y < y1; y++ {
 			row := y * stride
 			for x := x0; x < x1; x++ {
-				idx := row + x
-				if states[idx] == PixelExact {
-					continue
+				if px.states[row+x] != PixelExact {
+					evalInto(x, y)
 				}
-				vals[idx] = evalAt(x, y)
-				states[idx] = PixelExact
-				*computed++
-				*dirty = true
 			}
 		}
 		if maybeFlush != nil {
@@ -300,13 +344,10 @@ func refineSubRect(
 	allConvergent := true
 	evalBorder := func(x, y int) {
 		idx := y*stride + x
-		if states[idx] != PixelExact {
-			vals[idx] = evalAt(x, y)
-			states[idx] = PixelExact
-			*computed++
-			*dirty = true
+		if px.states[idx] != PixelExact {
+			evalInto(x, y)
 		}
-		if vals[idx] >= 0 {
+		if px.vals[idx] >= 0 {
 			allConvergent = false
 		}
 	}
@@ -327,9 +368,8 @@ func refineSubRect(
 			row := y * stride
 			for x := x0 + 1; x < x1-1; x++ {
 				idx := row + x
-				if states[idx] != PixelExact {
-					vals[idx] = SmoothConverged
-					states[idx] = PixelExact
+				if px.states[idx] != PixelExact {
+					px.set(idx, SmoothConverged, 0)
 					*dirty = true
 				}
 			}
@@ -339,30 +379,31 @@ func refineSubRect(
 
 	// Not uniformly convergent: split the strict interior along the longer axis and recurse.
 	ix0, iy0, ix1, iy1 := x0+1, y0+1, x1-1, y1-1
+	recurse := func(ax0, ay0, ax1, ay1 int) bool {
+		return refineSubRect(ev, baseX, baseY, stride, px, ax0, ay0, ax1, ay1, computed, dirty, maybeFlush, isCancelled)
+	}
 	if ix1-ix0 >= iy1-iy0 {
 		mid := ix0 + (ix1-ix0)/2
-		if !refineSubRect(vp, fullW, fullH, limit, deep, baseX, baseY, stride, vals, states, ix0, iy0, mid, iy1, computed, dirty, maybeFlush, isCancelled) {
-			return false
-		}
-		return refineSubRect(vp, fullW, fullH, limit, deep, baseX, baseY, stride, vals, states, mid, iy0, ix1, iy1, computed, dirty, maybeFlush, isCancelled)
+		return recurse(ix0, iy0, mid, iy1) && recurse(mid, iy0, ix1, iy1)
 	}
 	mid := iy0 + (iy1-iy0)/2
-	if !refineSubRect(vp, fullW, fullH, limit, deep, baseX, baseY, stride, vals, states, ix0, iy0, ix1, mid, computed, dirty, maybeFlush, isCancelled) {
-		return false
-	}
-	return refineSubRect(vp, fullW, fullH, limit, deep, baseX, baseY, stride, vals, states, ix0, mid, ix1, iy1, computed, dirty, maybeFlush, isCancelled)
+	return recurse(ix0, iy0, ix1, mid) && recurse(ix0, mid, ix1, iy1)
 }
 
-// isEdgePixel identifies high-contrast or set-boundary subpixels that benefit
-// from 2x2 supersampling. A pixel is flagged if any 4-connected neighbor crosses
-// the set boundary (converged <-> escaped) or jumps by more than 0.35 in
-// log2(smooth+1), which corresponds to steep palette gradients where single-point
-// sampling produces aliasing ("snow").
+// isEdgePixel identifies subpixels that benefit from 2x2 supersampling. A pixel
+// is flagged if its distance estimate puts it within EdgeDistPx of the set
+// boundary, if any 4-connected neighbor crosses the set boundary (converged <->
+// escaped), or if a neighbor jumps by more than 0.35 in log2(smooth+1), which
+// corresponds to steep palette gradients where single-point sampling produces
+// aliasing ("snow").
 func isEdgePixel(buf *FrameBuffer, x, y int) bool {
 	idx := y*buf.W + x
 	v := buf.Vals[idx]
 	var lv float64
 	if v >= 0 {
+		if buf.Dists[idx] < EdgeDistPx {
+			return true
+		}
 		lv = math.Log2(float64(v) + 1.0)
 	}
 	dirs := [4][2]int{{-1, 0}, {1, 0}, {0, -1}, {0, 1}}
@@ -416,16 +457,15 @@ func SupersampleEdges(buf *FrameBuffer, workers int, flush func(), isCancelled f
 	type ssChunk struct {
 		indices   []int
 		samples   [][4]float32
+		dists     [][4]float32
 		completed bool
 	}
 
 	numChunks := (len(edges) + chunkSize - 1) / chunkSize
 	workers = min(workers, numChunks)
 
-	vp := buf.VP
-	fullW, fullH := buf.W, buf.H
-	limit := buf.MaxIter
-	deep := vp.NeedsDeepPrecision()
+	ev := newPixelEvaluator(buf)
+	fullW := buf.W
 	offsets := [4][2]float64{{0.25, 0.25}, {0.75, 0.25}, {0.25, 0.75}, {0.75, 0.75}}
 
 	var nextChunk atomic.Int64
@@ -443,35 +483,23 @@ func SupersampleEdges(buf *FrameBuffer, workers int, flush func(), isCancelled f
 				end := min(start+chunkSize, len(edges))
 				subIdx := edges[start:end]
 				out := make([][4]float32, len(subIdx))
+				outD := make([][4]float32, len(subIdx))
 				ok := true
 				for i, idx := range subIdx {
 					if isCancelled != nil && isCancelled() {
 						ok = false
 						subIdx = subIdx[:i]
 						out = out[:i]
+						outD = outD[:i]
 						break
 					}
 					px := float64(idx % fullW)
 					py := float64(idx / fullW)
-					var s [4]float32
 					for k, off := range offsets {
-						if deep {
-							s[k] = EvalDD(
-								vp.SubpixelFracXToRealDD(px+off[0], fullW),
-								vp.SubpixelFracYToImagDD(py+off[1], fullH),
-								limit,
-							)
-						} else {
-							s[k] = Eval(
-								vp.SubpixelFracXToRealDD(px+off[0], fullW).Float64(),
-								vp.SubpixelFracYToImagDD(py+off[1], fullH).Float64(),
-								limit,
-							)
-						}
+						out[i][k], outD[i][k] = ev.atFrac(px+off[0], py+off[1])
 					}
-					out[i] = s
 				}
-				doneCh <- ssChunk{indices: subIdx, samples: out, completed: ok}
+				doneCh <- ssChunk{indices: subIdx, samples: out, dists: outD, completed: ok}
 			}
 		})
 	}
@@ -492,6 +520,7 @@ func SupersampleEdges(buf *FrameBuffer, workers int, flush func(), isCancelled f
 		}
 		for i, idx := range chunk.indices {
 			buf.SSVals[idx] = chunk.samples[i]
+			buf.SSDists[idx] = chunk.dists[i]
 			buf.HasSS[idx] = true
 			totalSS++
 			dirty = true

@@ -51,7 +51,7 @@ func Run(s tcell.Screen, opts config.Options) {
 		eventLoop(s, app, triggerRedraw, quit, signalQuit)
 	})
 	wg.Go(func() {
-		renderLoop(s, app, redraw, quit)
+		renderLoop(s, app, redraw, quit, triggerRedraw)
 	})
 
 	triggerRedraw()
@@ -102,7 +102,7 @@ func eventLoop(s tcell.Screen, app *State, triggerRedraw func(), quit <-chan str
 	}
 }
 
-func renderLoop(s tcell.Screen, app *State, redraw <-chan struct{}, quit <-chan struct{}) {
+func renderLoop(s tcell.Screen, app *State, redraw <-chan struct{}, quit <-chan struct{}, triggerRedraw func()) {
 	var curBuf *fractal.FrameBuffer
 	var lastOverlay OverlayState
 	lastOverlay.PaletteIdx = -1
@@ -163,6 +163,12 @@ func renderLoop(s tcell.Screen, app *State, redraw <-chan struct{}, quit <-chan 
 			}
 
 			completed, _ := fractal.RefineBuffer(curBuf, presentNow, isCancelled)
+			// Auto iterations: if the finished frame looks under-iterated, raise the
+			// limit and loop to refine again before spending time on supersampling.
+			if completed && !isCancelled() && app.AutoTuneIterations(snap.Generation, curBuf.IterStats()) {
+				time.AfterFunc(statusDisplayDuration+50*time.Millisecond, triggerRedraw)
+				continue
+			}
 			if completed && snap.Overlay.ColorMode == palette.ModeTrueColor && !curBuf.SSDone && !isCancelled() {
 				completed, _ = fractal.SupersampleEdges(curBuf, runtime.NumCPU(), presentNow, isCancelled)
 			}

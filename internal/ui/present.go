@@ -12,10 +12,37 @@ import (
 )
 
 func pixelColor(val float32, state fractal.PixelState, pal palette.Palette, mode palette.ColorMode, colorScale float64) color.Color {
+	return shadedPixelColor(val, 0, false, state, pal, mode, colorScale)
+}
+
+// edgeShade returns the distance-estimator brightness for a pixel, or 1 when
+// edge shading is disabled.
+func edgeShade(distPx float32, enabled bool) float64 {
+	if !enabled {
+		return 1
+	}
+	return palette.EdgeShade(distPx)
+}
+
+func shadedPixelColor(val, distPx float32, shading bool, state fractal.PixelState, pal palette.Palette, mode palette.ColorMode, colorScale float64) color.Color {
 	if state == fractal.PixelEmpty || val < 0 {
 		return color.Black
 	}
-	return pal.ColorForSmooth(val, mode, colorScale)
+	return pal.ColorForSmoothShaded(val, edgeShade(distPx, shading), mode, colorScale)
+}
+
+// bufferPixelColor colors subpixel i of buf, preferring supersampled values on
+// truecolor terminals.
+func bufferPixelColor(buf *fractal.FrameBuffer, i int, pal palette.Palette, overlay OverlayState, scale float64) color.Color {
+	shading := overlay.EdgeShading
+	if overlay.ColorMode == palette.ModeTrueColor && buf.HasSS[i] {
+		var shades [4]float64
+		for k, d := range buf.SSDists[i] {
+			shades[k] = edgeShade(d, shading)
+		}
+		return pal.ColorForSmoothSSShaded(buf.SSVals[i], shades, scale)
+	}
+	return shadedPixelColor(buf.Vals[i], buf.Dists[i], shading, buf.States[i], pal, overlay.ColorMode, scale)
 }
 
 // PresentBuffer renders buf and any active UI overlays onto s using tcell/v3 Put APIs.
@@ -36,19 +63,8 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 		topRow := (row * 2) * buf.W
 		botRow := (row*2 + 1) * buf.W
 		for x := range cols {
-			ti := topRow + x
-			bi := botRow + x
-			var bg, fg color.Color
-			if overlay.ColorMode == palette.ModeTrueColor && buf.HasSS[ti] {
-				bg = pal.ColorForSmoothSS(buf.SSVals[ti], effScale)
-			} else {
-				bg = pixelColor(buf.Vals[ti], buf.States[ti], pal, overlay.ColorMode, effScale)
-			}
-			if overlay.ColorMode == palette.ModeTrueColor && buf.HasSS[bi] {
-				fg = pal.ColorForSmoothSS(buf.SSVals[bi], effScale)
-			} else {
-				fg = pixelColor(buf.Vals[bi], buf.States[bi], pal, overlay.ColorMode, effScale)
-			}
+			bg := bufferPixelColor(buf, topRow+x, pal, overlay, effScale)
+			fg := bufferPixelColor(buf, botRow+x, pal, overlay, effScale)
 			s.Put(x, row, lowerHalfBlock, st.Background(bg).Foreground(fg))
 		}
 	}
@@ -58,6 +74,8 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 	}
 	if overlay.Status != "" {
 		drawStatusPill(s, overlay.Status)
+	} else if overlay.HUD != "" {
+		drawStatusPill(s, overlay.HUD)
 	}
 	if overlay.ShowHelp {
 		drawHelpOverlay(s)
@@ -129,23 +147,22 @@ type helpEntry struct {
 }
 
 var helpEntries = []helpEntry{
-	{key: "Pan", desc: "Arrows / WASD"},
-	{key: "Fast pan", desc: "Shift + Arrows / WASD"},
-	{key: "Zoom in/out", desc: "z, +, PgUp  /  x, -, PgDn"},
-	{key: "Fast zoom", desc: "Z (in)  /  X (out)"},
-	{key: "Char aspect", desc: "[ / ] (tweak cell W:H ratio)"},
+	{key: "Pan", desc: "Arrows (Shift: faster)"},
+	{key: "Zoom in/out", desc: "+ / -"},
 	{key: "Palette", desc: "c / C (cycle)  , / . (density)"},
-	{key: "Iterations", desc: "i / I (more / fewer iterations)"},
-	{key: "Reset view", desc: "r / 0 / Home"},
+	{key: "Edge shading", desc: "e (toggle filament shading)"},
+	{key: "Iterations", desc: "i / I (2x / half; auto on reset)"},
+	{key: "Char aspect", desc: "[ / ] (tweak cell W:H ratio)"},
+	{key: "Coords HUD", desc: "h (toggle coords & zoom bar)"},
+	{key: "Reset view", desc: "r"},
 	{key: "---", desc: ""},
 	{key: "Left click", desc: "Center & zoom in (2x)"},
 	{key: "Right click", desc: "Zoom out at cursor (2x)"},
 	{key: "Left drag", desc: "Pan smoothly"},
-	{key: "Box zoom", desc: "Alt/Ctrl+Left drag or Right drag"},
-	{key: "Wheel", desc: "Zoom at cursor (Alt/Ctrl: fast)"},
-	{key: "Shift+Wheel", desc: "Pan left / right (or horiz wheel)"},
+	{key: "Box zoom", desc: "Right drag or Alt/Ctrl+Left drag"},
+	{key: "Wheel", desc: "Zoom at cursor"},
 	{key: "---", desc: ""},
-	{key: "Help", desc: "? / F1 (toggle)"},
+	{key: "Help", desc: "? (toggle)"},
 	{key: "Quit", desc: "q / Ctrl+C / Esc"},
 }
 

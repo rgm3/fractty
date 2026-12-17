@@ -3,7 +3,10 @@
 
 package fractal
 
-import "math"
+import (
+	"math"
+	"math/big"
+)
 
 // DD is a double-double floating-point number represented as the unevaluated sum
 // Hi + Lo where |Lo| <= 0.5*ulp(Hi). It provides ~106 bits (~31 decimal digits)
@@ -93,4 +96,14 @@ func DDSqr(a DD) DD {
 // only increments the binary exponent, it is exact with no rounding error.
 func DDMul2(a DD) DD {
 	return DD{Hi: 2.0 * a.Hi, Lo: 2.0 * a.Lo}
+}
+
+// Format formats a with prec digits after the decimal point, preserving all
+// ~31 significant digits of double-double precision.
+func (a DD) Format(prec int) string {
+	var hi, lo, sum big.Float
+	hi.SetPrec(128).SetFloat64(a.Hi)
+	lo.SetPrec(128).SetFloat64(a.Lo)
+	sum.SetPrec(128).Add(&hi, &lo)
+	return sum.Text('f', prec)
 }

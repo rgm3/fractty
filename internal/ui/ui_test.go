@@ -200,43 +200,44 @@ func TestScrollWheelZoomsAtPointerAndInverts(t *testing.T) {
 	}
 }
 
-func TestScrollWheelModifiersAndHorizontalScroll(t *testing.T) {
-	w, h := 80, 24
-
+func TestCoordStatusAndHUDToggle(t *testing.T) {
 	app := NewState()
-	orig := app.ViewportSnapshot()
-	app.HandleMouseEvent(tcell.NewEventMouse(10, 10, tcell.WheelUp, tcell.ModShift), w, h)
-	shifted := app.ViewportSnapshot()
-	if !almostEqual(shifted.Width(), orig.Width()) || !almostEqual(shifted.Height(), orig.Height()) {
-		t.Errorf("Shift+WheelUp changed zoom")
-	}
-	if !(shifted.X0 < orig.X0) {
-		t.Errorf("Shift+WheelUp should pan left: X0 %v not < %v", shifted.X0, orig.X0)
+	w, h := 80, 24
+	app.ApplyStartupOptions(w, h, config.Options{PaletteIndex: -1})
+
+	// View change sets a transient coordinate/zoom status message.
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "+", tcell.ModNone), w, h)
+	ov := app.OverlaySnapshot()
+	if ov.HUD != "" || !strings.Contains(ov.Status, "1.20x") {
+		t.Fatalf("after '+': status=%q hud=%q", ov.Status, ov.HUD)
 	}
 
-	app.HandleMouseEvent(tcell.NewEventMouse(10, 10, tcell.WheelDown, tcell.ModShift), w, h)
-	back := app.ViewportSnapshot()
-	if !almostEqual(back.X0, orig.X0) || !almostEqual(back.X1, orig.X1) {
-		t.Errorf("Shift+WheelDown did not invert Shift+WheelUp: got %+v, want %+v", back, orig)
+	// 'h' pins the HUD on screen without bumping viewport generation.
+	gen := app.Generation()
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "h", tcell.ModNone), w, h)
+	if app.Generation() != gen {
+		t.Fatalf("toggling HUD should not bump viewport generation")
+	}
+	ov = app.OverlaySnapshot()
+	if ov.HUD == "" || !strings.Contains(ov.HUD, "1.20x") || ov.Status != "" {
+		t.Fatalf("with HUD pinned: status=%q hud=%q", ov.Status, ov.HUD)
 	}
 
-	app.HandleMouseEvent(tcell.NewEventMouse(10, 10, tcell.WheelRight, tcell.ModNone), w, h)
-	right := app.ViewportSnapshot()
-	if !(right.X0 > orig.X0) || !almostEqual(right.Width(), orig.Width()) {
-		t.Errorf("WheelRight did not pan right at constant zoom: got %+v", right)
+	// Zooming out past MaxViewportSpan clamps cleanly and alerts the user.
+	for range 30 {
+		app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "-", tcell.ModNone), w, h)
 	}
-	app.HandleMouseEvent(tcell.NewEventMouse(10, 10, tcell.WheelLeft, tcell.ModNone), w, h)
-	back = app.ViewportSnapshot()
-	if !almostEqual(back.X0, orig.X0) {
-		t.Errorf("WheelLeft did not invert WheelRight: got %+v, want %+v", back, orig)
+	if vp := app.ViewportSnapshot(); vp.Width() > fractal.MaxViewportSpan || vp.Height() > fractal.MaxViewportSpan {
+		t.Fatalf("viewport exceeded MaxViewportSpan: %vx%v", vp.Width(), vp.Height())
+	}
+	if ov := app.OverlaySnapshot(); !strings.Contains(ov.Status, "Max zoom-out reached") {
+		t.Fatalf("expected max zoom-out alert, got %q", ov.Status)
 	}
 
-	appPlain := NewState()
-	appFast := NewState()
-	appPlain.HandleMouseEvent(tcell.NewEventMouse(20, 10, tcell.WheelUp, tcell.ModNone), w, h)
-	appFast.HandleMouseEvent(tcell.NewEventMouse(20, 10, tcell.WheelUp, tcell.ModAlt), w, h)
-	if !(appFast.ViewportSnapshot().Width() < appPlain.ViewportSnapshot().Width()) {
-		t.Errorf("Alt+WheelUp should zoom faster than plain WheelUp")
+	// Second 'h' hides the HUD.
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "h", tcell.ModNone), w, h)
+	if ov := app.OverlaySnapshot(); ov.HUD != "" || !strings.Contains(ov.Status, "HUD: off") {
+		t.Fatalf("after second 'h': status=%q hud=%q", ov.Status, ov.HUD)
 	}
 }
 
@@ -393,23 +394,35 @@ func TestExtendedKeyboardShortcuts(t *testing.T) {
 	w, h := 80, 24
 	orig := app.ViewportSnapshot()
 
-	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "d", tcell.ModNone), w, h)
-	if !(app.ViewportSnapshot().X0 > orig.X0) {
-		t.Fatalf("expected 'd' to pan right")
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "+", tcell.ModNone), w, h)
+	if !almostEqual(app.ViewportSnapshot().Width(), orig.Width()/keyZoomFactor) {
+		t.Fatalf("expected '+' to zoom in by %vx", keyZoomFactor)
 	}
-	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "a", tcell.ModNone), w, h)
-	if !almostEqual(app.ViewportSnapshot().X0, orig.X0) {
-		t.Fatalf("expected 'a' to invert 'd'")
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "-", tcell.ModNone), w, h)
+	if !almostEqual(app.ViewportSnapshot().Width(), orig.Width()) {
+		t.Fatalf("expected '-' to invert '+'")
 	}
 
-	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "Z", tcell.ModNone), w, h)
-	if !almostEqual(app.ViewportSnapshot().Width(), orig.Width()/fastKeyZoomFactor) {
-		t.Fatalf("expected 'Z' to fast zoom by %vx", fastKeyZoomFactor)
+	// PgUp / PgDn and Home work as quiet aliases.
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyPgUp, "", tcell.ModNone), w, h)
+	if !almostEqual(app.ViewportSnapshot().Width(), orig.Width()/keyZoomFactor) {
+		t.Fatalf("expected PgUp to zoom in")
 	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyPgDn, "", tcell.ModNone), w, h)
+	if !almostEqual(app.ViewportSnapshot().Width(), orig.Width()) {
+		t.Fatalf("expected PgDn to zoom out")
+	}
+
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "=", tcell.ModNone), w, h)
 	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "r", tcell.ModNone), w, h)
 	wantReset := fractal.DefaultViewportForSize(w, h, fractal.DefaultCharAspect)
 	if app.ViewportSnapshot() != wantReset {
 		t.Fatalf("expected 'r' to reset viewport to %+v, got %+v", wantReset, app.ViewportSnapshot())
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRight, "", tcell.ModNone), w, h)
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyHome, "", tcell.ModNone), w, h)
+	if app.ViewportSnapshot() != wantReset {
+		t.Fatalf("expected Home to reset viewport")
 	}
 
 	appNormal := NewState()
@@ -559,7 +572,7 @@ func TestMaxZoomReachedAlert(t *testing.T) {
 	app.vp = fractal.NewViewportCenter(fractal.DDFromFloat(-0.5), fractal.DDFromFloat(0.0), fractal.MinViewportSpan*1.1, fractal.MinViewportSpan*1.1)
 	app.mu.Unlock()
 
-	redraw, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "z", tcell.ModNone), w, h)
+	redraw, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "+", tcell.ModNone), w, h)
 	if !redraw {
 		t.Fatalf("expected redraw to show max zoom alert")
 	}
@@ -614,15 +627,19 @@ func TestPaletteCyclingColorDensityIterationsAndStartupOptions(t *testing.T) {
 		t.Fatalf("after '.': scale=%v status=%q", ov.ColorScale, ov.Status)
 	}
 
-	// 'i' increases max iterations and bumps generation.
+	// 'i' doubles max iterations, switches to manual mode, and bumps generation.
 	baseIter := app.Snapshot().MaxIter
 	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "i", tcell.ModNone), 80, 24)
 	if app.Generation() == gen0 {
 		t.Fatalf("'i' should bump viewport generation")
 	}
 	snap := app.Snapshot()
-	if snap.MaxIter != baseIter+fractal.IterStep || !strings.Contains(snap.Overlay.Status, "Max iterations:") {
+	if snap.MaxIter != baseIter*2 || !strings.Contains(snap.Overlay.Status, "Max iterations:") {
 		t.Fatalf("after 'i': maxIter=%d status=%q", snap.MaxIter, snap.Overlay.Status)
+	}
+	// Manual mode ignores auto-tuning requests.
+	if app.AutoTuneIterations(app.Generation(), fractal.IterStats{Total: 100, Unresolved: 100}) {
+		t.Fatalf("auto-tuning should be disabled after manual 'i'")
 	}
 
 	// 'I' decrements immediately even after hitting the upper cap (no wind-up).
@@ -633,8 +650,8 @@ func TestPaletteCyclingColorDensityIterationsAndStartupOptions(t *testing.T) {
 		t.Fatalf("expected cap at %d, got %d", fractal.MaxMaxIter, got)
 	}
 	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "I", tcell.ModNone), 80, 24)
-	if got := app.Snapshot().MaxIter; got != fractal.MaxMaxIter-fractal.IterStep {
-		t.Fatalf("first 'I' after cap = %d, want %d", got, fractal.MaxMaxIter-fractal.IterStep)
+	if got := app.Snapshot().MaxIter; got != fractal.MaxMaxIter/2 {
+		t.Fatalf("first 'I' after cap = %d, want %d", got, fractal.MaxMaxIter/2)
 	}
 
 	// 'i' increments immediately even after hitting the lower cap (no wind-up).
@@ -645,8 +662,8 @@ func TestPaletteCyclingColorDensityIterationsAndStartupOptions(t *testing.T) {
 		t.Fatalf("expected floor at %d, got %d", fractal.MinMaxIter, got)
 	}
 	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "i", tcell.ModNone), 80, 24)
-	if got := app.Snapshot().MaxIter; got != fractal.MinMaxIter+fractal.IterStep {
-		t.Fatalf("first 'i' after floor = %d, want %d", got, fractal.MinMaxIter+fractal.IterStep)
+	if got := app.Snapshot().MaxIter; got != fractal.MinMaxIter*2 {
+		t.Fatalf("first 'i' after floor = %d, want %d", got, fractal.MinMaxIter*2)
 	}
 
 	// Key release events (Pressed == false) are ignored.
@@ -673,5 +690,94 @@ func TestPaletteCyclingColorDensityIterationsAndStartupOptions(t *testing.T) {
 	}
 	if palette.At(snap2.Overlay.PaletteIdx).Name != "Fire" || snap2.MaxIter != 3500 {
 		t.Fatalf("unexpected startup palette/iter: pal=%s iter=%d", palette.At(snap2.Overlay.PaletteIdx).Name, snap2.MaxIter)
+	}
+}
+
+func TestAutoIterations(t *testing.T) {
+	app := NewState()
+	app.ApplyStartupOptions(80, 24, config.Options{PaletteIndex: -1})
+	if got := app.Snapshot().MaxIter; got != fractal.DefaultMaxIter {
+		t.Fatalf("launch maxIter = %d, want %d", got, fractal.DefaultMaxIter)
+	}
+
+	// A bigger terminal (smaller font) resolves finer detail and gets more iterations.
+	big := NewState()
+	big.ApplyStartupOptions(320, 100, config.Options{PaletteIndex: -1})
+	if got := big.Snapshot().MaxIter; !(got > fractal.DefaultMaxIter) {
+		t.Fatalf("high-res launch maxIter = %d, want > %d", got, fractal.DefaultMaxIter)
+	}
+
+	truncated := fractal.IterStats{Total: 1000, Escaped: 800, NearLimit: 50}
+	healthy := fractal.IterStats{Total: 1000, Escaped: 800}
+
+	// Stale generations and healthy frames do not change anything.
+	gen := app.Generation()
+	if app.AutoTuneIterations(gen-1, truncated) || app.AutoTuneIterations(gen, healthy) {
+		t.Fatalf("auto-tune should ignore stale generations and healthy frames")
+	}
+
+	// An under-iterated frame doubles the limit and bumps the generation.
+	if !app.AutoTuneIterations(gen, truncated) {
+		t.Fatalf("expected auto-tune to raise the limit")
+	}
+	snap := app.Snapshot()
+	if snap.MaxIter != 2*fractal.DefaultMaxIter || snap.Generation == gen || !strings.Contains(snap.Overlay.Status, "Auto iterations") {
+		t.Fatalf("after auto-tune: maxIter=%d gen=%d status=%q", snap.MaxIter, snap.Generation, snap.Overlay.Status)
+	}
+	app.AutoTuneIterations(app.Generation(), truncated)
+	if got := app.Snapshot().MaxIter; got != 4*fractal.DefaultMaxIter {
+		t.Fatalf("second auto-tune maxIter = %d, want %d", got, 4*fractal.DefaultMaxIter)
+	}
+
+	// The boost survives small zoom-outs but is dropped after zooming out >10x.
+	app.ApplyStartupOptions(80, 24, config.Options{PaletteIndex: -1, Zoom: 1000})
+	app.AutoTuneIterations(app.Generation(), truncated)
+	app.AutoTuneIterations(app.Generation(), truncated)
+	for range 3 {
+		app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "-", tcell.ModNone), 80, 24)
+	}
+	if got := app.Snapshot().MaxIter; got <= fractal.BaseMaxIter(app.ViewportSnapshot(), 80, 48) {
+		t.Fatalf("boost should survive a small zoom-out, maxIter=%d", got)
+	}
+	for range 12 {
+		app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "-", tcell.ModNone), 80, 24)
+	}
+	if got, base := app.Snapshot().MaxIter, fractal.BaseMaxIter(app.ViewportSnapshot(), 80, 48); got != base {
+		t.Fatalf("boost should be dropped after zooming out >10x: maxIter=%d, base=%d", got, base)
+	}
+
+	// --iter pins the limit; reset restores automatic mode.
+	app.ApplyStartupOptions(80, 24, config.Options{PaletteIndex: -1, IterOverride: 3000})
+	if app.AutoTuneIterations(app.Generation(), truncated) || app.Snapshot().MaxIter != 3000 {
+		t.Fatalf("--iter should disable auto-tuning, maxIter=%d", app.Snapshot().MaxIter)
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "r", tcell.ModNone), 80, 24)
+	if got := app.Snapshot().MaxIter; got != fractal.DefaultMaxIter {
+		t.Fatalf("reset maxIter = %d, want %d", got, fractal.DefaultMaxIter)
+	}
+	if !app.AutoTuneIterations(app.Generation(), truncated) {
+		t.Fatalf("auto-tuning should be re-enabled after reset")
+	}
+}
+
+func TestEdgeShadingToggle(t *testing.T) {
+	app := NewState()
+	app.ApplyStartupOptions(80, 24, config.Options{PaletteIndex: -1})
+	if !app.OverlaySnapshot().EdgeShading {
+		t.Fatalf("edge shading should be on by default")
+	}
+	gen := app.Generation()
+	redraw, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "e", tcell.ModNone), 80, 24)
+	ov := app.OverlaySnapshot()
+	if !redraw || ov.EdgeShading || !strings.Contains(ov.Status, "Edge shading: off") {
+		t.Fatalf("after 'e': redraw=%v shading=%v status=%q", redraw, ov.EdgeShading, ov.Status)
+	}
+	// Shading is presentation-only: distances are always computed, so no recalculation.
+	if app.Generation() != gen {
+		t.Fatalf("toggling edge shading should not bump the viewport generation")
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "e", tcell.ModNone), 80, 24)
+	if !app.OverlaySnapshot().EdgeShading {
+		t.Fatalf("second 'e' should re-enable edge shading")
 	}
 }

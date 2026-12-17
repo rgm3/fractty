@@ -320,11 +320,66 @@ func TestParallelRefineMatchesSequential(t *testing.T) {
 }
 
 func TestAdaptiveMaxIter(t *testing.T) {
-	baseIter := EffectiveMaxIter(DefaultViewport(), 0)
-	deepVP := NewViewportCenter(DDFromFloat(-0.7436), DDFromFloat(0.1318), 1e-12, 1e-12)
-	deepIter := EffectiveMaxIter(deepVP, 0)
-	if !(deepIter > baseIter) {
-		t.Fatalf("expected deeper zoom to increase maxIter: deep=%d <= base=%d", deepIter, baseIter)
+	baseIter := BaseMaxIter(DefaultViewport(), 80, 48)
+	if baseIter != DefaultMaxIter {
+		t.Fatalf("default view on 80x24 terminal: maxIter=%d, want %d", baseIter, DefaultMaxIter)
+	}
+
+	// Each IterDoublingDecades of magnification doubles the limit.
+	deepVP := NewViewportCenter(DDFromFloat(-0.7436), DDFromFloat(0.1318), 2e-8, 2e-8)
+	if got := BaseMaxIter(deepVP, 48, 48); got != 4*DefaultMaxIter {
+		t.Fatalf("zoom 1e8: maxIter=%d, want %d", got, 4*DefaultMaxIter)
+	}
+
+	// Higher resolution (smaller font) behaves like extra zoom.
+	hiRes := BaseMaxIter(DefaultViewport(), 800, 480)
+	if !(hiRes > baseIter) {
+		t.Fatalf("expected higher resolution to increase maxIter: hiRes=%d <= base=%d", hiRes, baseIter)
+	}
+
+	// Zoomed far out clamps to the floor; the deepest zoom clamps to the cap.
+	if got := BaseMaxIter(NewViewport(-5e5, 5e5, -5e5, 5e5), 80, 48); got != MinMaxIter {
+		t.Fatalf("far zoom-out: maxIter=%d, want %d", got, MinMaxIter)
+	}
+	if got := BaseMaxIter(NewViewportCenter(DDFromFloat(-0.7436), DDFromFloat(0.1318), MinViewportSpan, MinViewportSpan), 80, 48); got != MaxMaxIter {
+		t.Fatalf("max zoom: maxIter=%d, want %d", got, MaxMaxIter)
+	}
+}
+
+func TestNeedsMoreIterations(t *testing.T) {
+	cases := []struct {
+		name string
+		st   IterStats
+		want bool
+	}{
+		{"empty", IterStats{}, false},
+		{"healthy tail", IterStats{Total: 10000, Escaped: 8000, NearLimit: 10, Unresolved: 50}, false},
+		{"truncated tail", IterStats{Total: 10000, Escaped: 8000, NearLimit: 100, Unresolved: 50}, true},
+		{"all black, unresolved", IterStats{Total: 10000, Unresolved: 400}, true},
+		{"all black, proven interior", IterStats{Total: 10000}, false},
+	}
+	for _, c := range cases {
+		if got := c.st.NeedsMoreIterations(); got != c.want {
+			t.Errorf("%s: NeedsMoreIterations()=%v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestFrameBufferIterStats(t *testing.T) {
+	// Deep in Seahorse Valley every orbit needs >1000 iterations to escape, so a
+	// 200-iteration render is solid black and must request more iterations.
+	vp := NewViewportCenter(DDFromFloat(-0.7436438870371587), DDFromFloat(0.13182590420531197), 2e-8, 2e-8)
+	buf := NewFrameBufferWithIter(24, 24, vp, MinMaxIter)
+	RefineBuffer(buf, nil, nil)
+	st := buf.IterStats()
+	if st.Escaped != 0 || st.Unresolved == 0 || !st.NeedsMoreIterations() {
+		t.Fatalf("low-limit deep render: stats=%+v, want no escapes and a request for more iterations", st)
+	}
+
+	buf = NewFrameBufferWithIter(24, 24, vp, 8000)
+	RefineBuffer(buf, nil, nil)
+	if st := buf.IterStats(); st.Escaped == 0 || st.NeedsMoreIterations() {
+		t.Fatalf("high-limit deep render: stats=%+v, want escapes and no further request", st)
 	}
 }
 
@@ -360,5 +415,76 @@ func TestAdaptiveEdgeSupersampling(t *testing.T) {
 	}
 	if reusedSS == 0 {
 		t.Fatalf("expected pan reprojection to reuse supersampled edge pixels")
+	}
+}
+
+func TestDistanceEstimate(t *testing.T) {
+	// c = 0.5 lies on the real axis 0.25 beyond the cardioid cusp at 0.25, the
+	// nearest point of the set. Asymptotically b/2 lies within [d/2, 2d]; this
+	// orbit escapes after only a few iterations, so allow a little slack.
+	v, d := EvalDE(0.5, 0, DefaultMaxIter)
+	if v < 0 || d < 0.1 || d > 0.5 {
+		t.Fatalf("EvalDE(0.5) = (%v, %v), want escape with distance in [0.1, 0.5]", v, d)
+	}
+	// Far points are farther than near ones; interior points report 0.
+	_, far := EvalDE(3, 3, DefaultMaxIter)
+	if !(far > d) {
+		t.Fatalf("expected distance at 3+3i (%v) > at 0.5 (%v)", far, d)
+	}
+	if v, d := EvalDE(-0.1, 0.1, DefaultMaxIter); v >= 0 || d != 0 {
+		t.Fatalf("interior EvalDE = (%v, %v), want (<0, 0)", v, d)
+	}
+
+	// The double-double path agrees with float64 at shallow zoom.
+	for _, c := range [][2]float64{{0.5, 0}, {-0.75, 0.11}, {0.3, 0.5}, {-1.77, 0.01}} {
+		v1, d1 := EvalDE(c[0], c[1], DefaultMaxIter)
+		v2, d2 := EvalDEDD(DDFromFloat(c[0]), DDFromFloat(c[1]), DefaultMaxIter)
+		if (v1 < 0) != (v2 < 0) || math.Abs(float64(v1-v2)) > 1e-3 || math.Abs(d1-d2) > 1e-6*math.Max(d1, 1e-12) {
+			t.Fatalf("c=%v: float64 (%v, %v) vs DD (%v, %v)", c, v1, d1, v2, d2)
+		}
+	}
+}
+
+func TestFrameBufferDistances(t *testing.T) {
+	vp := DefaultViewport()
+	w, h := 60, 40
+	buf := NewFrameBuffer(w, h, vp)
+	RefineBuffer(buf, nil, nil)
+	near, far := 0, 0
+	for i, v := range buf.Vals {
+		if v < 0 {
+			continue
+		}
+		d := buf.Dists[i]
+		if d <= 0 || d > MaxDistPx {
+			t.Fatalf("pixel %d: escaped with distance %v px", i, d)
+		}
+		if d < 1 {
+			near++
+		} else {
+			far++
+		}
+	}
+	if near == 0 || far == 0 {
+		t.Fatalf("expected both near-boundary and far pixels, got near=%d far=%d", near, far)
+	}
+
+	// Distances are stored in pixels, so a 2x zoom preview doubles them.
+	zoomed := NewFrameBuffer(w, h, vp.ZoomAtCenter(0.5))
+	zoomed.ReprojectFrom(buf)
+	for i, v := range zoomed.Vals {
+		if zoomed.States[i] == PixelEmpty || v < 0 {
+			continue
+		}
+		matched := false
+		for j, sv := range buf.Vals {
+			if sv == v && math.Abs(float64(zoomed.Dists[i]-2*buf.Dists[j])) <= 1e-4*float64(buf.Dists[j]) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			t.Fatalf("reprojected pixel %d: distance %v is not 2x any source pixel with value %v", i, zoomed.Dists[i], v)
+		}
 	}
 }
