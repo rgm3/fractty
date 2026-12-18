@@ -7,6 +7,8 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf8"
 
 	"github.com/gdamore/tcell/v3"
 
@@ -55,10 +57,14 @@ func (m *mockScreen) Colors() int {
 }
 
 func (m *mockScreen) Put(x, y int, str string, style tcell.Style) (string, int) {
-	if x >= 0 && x < m.w && y >= 0 && y < m.h {
-		m.cells[y*m.w+x] = mockCell{str: str, style: style}
+	if str == "" {
+		return "", 0
 	}
-	return "", 1
+	_, size := utf8.DecodeRuneInString(str)
+	if x >= 0 && x < m.w && y >= 0 && y < m.h {
+		m.cells[y*m.w+x] = mockCell{str: str[:size], style: style}
+	}
+	return str[size:], 1
 }
 
 func (m *mockScreen) Get(x, y int) (string, tcell.Style, int) {
@@ -212,9 +218,9 @@ func TestCoordStatusAndHUDToggle(t *testing.T) {
 		t.Fatalf("after '+': status=%q hud=%q", ov.Status, ov.HUD)
 	}
 
-	// 'h' pins the HUD on screen without bumping viewport generation.
+	// Space pins the HUD on screen without bumping viewport generation.
 	gen := app.Generation()
-	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "h", tcell.ModNone), w, h)
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, " ", tcell.ModNone), w, h)
 	if app.Generation() != gen {
 		t.Fatalf("toggling HUD should not bump viewport generation")
 	}
@@ -234,10 +240,10 @@ func TestCoordStatusAndHUDToggle(t *testing.T) {
 		t.Fatalf("expected max zoom-out alert, got %q", ov.Status)
 	}
 
-	// Second 'h' hides the HUD.
-	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "h", tcell.ModNone), w, h)
+	// Second Space hides the HUD.
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, " ", tcell.ModNone), w, h)
 	if ov := app.OverlaySnapshot(); ov.HUD != "" || !strings.Contains(ov.Status, "HUD: off") {
-		t.Fatalf("after second 'h': status=%q hud=%q", ov.Status, ov.HUD)
+		t.Fatalf("after second Space: status=%q hud=%q", ov.Status, ov.HUD)
 	}
 }
 
@@ -282,7 +288,6 @@ func TestPresentBufferUsesCorrectSubpixelRows(t *testing.T) {
 	w, h := scr.Size()
 	pal := palette.At(0)
 	for x := range w {
-		r := vp.SubpixelXToReal(x, w)
 		for row := range h {
 			str, style, _ := scr.Get(x, row)
 			if str != "▄" {
@@ -291,8 +296,10 @@ func TestPresentBufferUsesCorrectSubpixelRows(t *testing.T) {
 			bg := style.GetBackground()
 			fg := style.GetForeground()
 
-			wantBg := pixelColor(fractal.Eval(r, vp.SubpixelYToImag(row*2, h*2), fractal.DefaultMaxIter), fractal.PixelExact, pal, palette.Mode256, palette.DefaultColorScale)
-			wantFg := pixelColor(fractal.Eval(r, vp.SubpixelYToImag(row*2+1, h*2), fractal.DefaultMaxIter), fractal.PixelExact, pal, palette.Mode256, palette.DefaultColorScale)
+			topIdx := (row*2)*w + x
+			botIdx := (row*2+1)*w + x
+			wantBg := shadedPixelColor(buf.Vals[topIdx], buf.Dists[topIdx], buf.States[topIdx], pal, palette.Mode256, palette.DefaultColorScale, palette.RGB{})
+			wantFg := shadedPixelColor(buf.Vals[botIdx], buf.Dists[botIdx], buf.States[botIdx], pal, palette.Mode256, palette.DefaultColorScale, palette.RGB{})
 
 			if bg != wantBg || fg != wantFg {
 				t.Fatalf("cell (%d,%d): got (bg=%v, fg=%v), want (bg=%v, fg=%v)", x, row, bg, fg, wantBg, wantFg)
@@ -330,13 +337,21 @@ func TestHelpOverlayToggleAndDismissal(t *testing.T) {
 	w, h := 80, 24
 	origGen := app.Generation()
 
-	// '?' opens help without bumping viewport generation.
+	// '?' and 'h' toggle help without bumping viewport generation.
 	redraw, quit := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "?", tcell.ModNone), w, h)
 	if !redraw || quit || !app.HelpVisible() {
 		t.Fatalf("expected '?' to open help: redraw=%v quit=%v visible=%v", redraw, quit, app.HelpVisible())
 	}
 	if app.Generation() != origGen {
 		t.Fatalf("toggling help should not bump viewport generation")
+	}
+	redraw, quit = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "h", tcell.ModNone), w, h)
+	if !redraw || quit || app.HelpVisible() {
+		t.Fatalf("expected 'h' to close help: redraw=%v quit=%v visible=%v", redraw, quit, app.HelpVisible())
+	}
+	redraw, quit = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "h", tcell.ModNone), w, h)
+	if !redraw || quit || !app.HelpVisible() {
+		t.Fatalf("expected 'h' to open help: redraw=%v quit=%v visible=%v", redraw, quit, app.HelpVisible())
 	}
 
 	// Esc dismisses help instead of quitting.
@@ -414,15 +429,25 @@ func TestExtendedKeyboardShortcuts(t *testing.T) {
 	}
 
 	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "=", tcell.ModNone), w, h)
-	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "r", tcell.ModNone), w, h)
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "0", tcell.ModNone), w, h)
+	snap := app.Snapshot()
 	wantReset := fractal.DefaultViewportForSize(w, h, fractal.DefaultCharAspect)
+	if !snap.Animating || snap.AnimTo != wantReset {
+		t.Fatalf("expected '0' to fly to overview %+v, got animating=%v to=%+v", wantReset, snap.Animating, snap.AnimTo)
+	}
+	app.FinishAnimation(snap.AnimID)
 	if app.ViewportSnapshot() != wantReset {
-		t.Fatalf("expected 'r' to reset viewport to %+v, got %+v", wantReset, app.ViewportSnapshot())
+		t.Fatalf("expected '0' flight to land on %+v, got %+v", wantReset, app.ViewportSnapshot())
 	}
 	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRight, "", tcell.ModNone), w, h)
 	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyHome, "", tcell.ModNone), w, h)
+	snapHome := app.Snapshot()
+	if !snapHome.Animating || snapHome.AnimTo != wantReset {
+		t.Fatalf("expected Home to fly to overview")
+	}
+	app.FinishAnimation(snapHome.AnimID)
 	if app.ViewportSnapshot() != wantReset {
-		t.Fatalf("expected Home to reset viewport")
+		t.Fatalf("expected Home flight to land on overview")
 	}
 
 	appNormal := NewState()
@@ -609,8 +634,9 @@ func TestPaletteCyclingColorDensityIterationsAndStartupOptions(t *testing.T) {
 	}
 	wantNext := (auroraIdx + 1) % palette.Count()
 	ov := app.OverlaySnapshot()
-	if ov.PaletteIdx != wantNext || ov.ColorMode != palette.ModeTrueColor || !strings.Contains(ov.Status, palette.At(wantNext).Name) {
-		t.Fatalf("after 'c': %+v", ov)
+	wantStatus := "Palette: " + palette.At(wantNext).Name
+	if ov.PaletteIdx != wantNext || ov.ColorMode != palette.ModeTrueColor || ov.Status != wantStatus {
+		t.Fatalf("after 'c': status=%q want %q (%+v)", ov.Status, wantStatus, ov)
 	}
 
 	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "C", tcell.ModNone), 80, 24)
@@ -685,8 +711,9 @@ func TestPaletteCyclingColorDensityIterationsAndStartupOptions(t *testing.T) {
 	if !almostEqual(snap2.VP.CX.Float64(), -0.7436) || !almostEqual(snap2.VP.CY.Float64(), 0.1318) {
 		t.Fatalf("unexpected startup center: (%v, %v)", snap2.VP.CX.Float64(), snap2.VP.CY.Float64())
 	}
-	if !almostEqual(snap2.VP.Height(), 2.0/1000.0) {
-		t.Fatalf("unexpected startup zoom height: %v, want %v", snap2.VP.Height(), 2.0/1000.0)
+	wantH := (fractal.DefaultY1 - fractal.DefaultY0) / 1000.0
+	if !almostEqual(snap2.VP.Height(), wantH) {
+		t.Fatalf("unexpected startup zoom height: %v, want %v", snap2.VP.Height(), wantH)
 	}
 	if palette.At(snap2.Overlay.PaletteIdx).Name != "Fire" || snap2.MaxIter != 3500 {
 		t.Fatalf("unexpected startup palette/iter: pal=%s iter=%d", palette.At(snap2.Overlay.PaletteIdx).Name, snap2.MaxIter)
@@ -746,12 +773,12 @@ func TestAutoIterations(t *testing.T) {
 		t.Fatalf("boost should be dropped after zooming out >10x: maxIter=%d, base=%d", got, base)
 	}
 
-	// --iter pins the limit; reset restores automatic mode.
+	// --iter pins the limit; bookmark 0 restores automatic mode.
 	app.ApplyStartupOptions(80, 24, config.Options{PaletteIndex: -1, IterOverride: 3000})
 	if app.AutoTuneIterations(app.Generation(), truncated) || app.Snapshot().MaxIter != 3000 {
 		t.Fatalf("--iter should disable auto-tuning, maxIter=%d", app.Snapshot().MaxIter)
 	}
-	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "r", tcell.ModNone), 80, 24)
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "0", tcell.ModNone), 80, 24)
 	if got := app.Snapshot().MaxIter; got != fractal.DefaultMaxIter {
 		t.Fatalf("reset maxIter = %d, want %d", got, fractal.DefaultMaxIter)
 	}
@@ -760,24 +787,242 @@ func TestAutoIterations(t *testing.T) {
 	}
 }
 
-func TestEdgeShadingToggle(t *testing.T) {
+func TestBookmarksOverlayAndAnimation(t *testing.T) {
 	app := NewState()
-	app.ApplyStartupOptions(80, 24, config.Options{PaletteIndex: -1})
-	if !app.OverlaySnapshot().EdgeShading {
-		t.Fatalf("edge shading should be on by default")
+	w, h := 80, 24
+	app.ResetForSize(w, h)
+
+	if app.BookmarksVisible() {
+		t.Fatalf("bookmarks overlay should start closed")
 	}
-	gen := app.Generation()
-	redraw, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "e", tcell.ModNone), 80, 24)
-	ov := app.OverlaySnapshot()
-	if !redraw || ov.EdgeShading || !strings.Contains(ov.Status, "Edge shading: off") {
-		t.Fatalf("after 'e': redraw=%v shading=%v status=%q", redraw, ov.EdgeShading, ov.Status)
+
+	redraw, quit := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "b", tcell.ModNone), w, h)
+	if !redraw || quit || !app.BookmarksVisible() {
+		t.Fatalf("expected 'b' to open bookmarks overlay: redraw=%v quit=%v visible=%v", redraw, quit, app.BookmarksVisible())
 	}
-	// Shading is presentation-only: distances are always computed, so no recalculation.
-	if app.Generation() != gen {
-		t.Fatalf("toggling edge shading should not bump the viewport generation")
+
+	// Render into mockScreen and verify upper-left corner shows Bookmarks title.
+	scr := newMockScreen(w, h, 256)
+	buf := fractal.NewFrameBuffer(w, h*2, app.ViewportSnapshot())
+	PresentBuffer(scr, buf, app.OverlaySnapshot())
+	var topRow strings.Builder
+	for x := range 30 {
+		ch, _, _ := scr.Get(x, 1)
+		topRow.WriteString(ch)
 	}
-	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "e", tcell.ModNone), 80, 24)
-	if !app.OverlaySnapshot().EdgeShading {
-		t.Fatalf("second 'e' should re-enable edge shading")
+	if !strings.Contains(topRow.String(), "Bookmarks") {
+		t.Fatalf("expected upper-left bookmarks title on row 1, got %q", topRow.String())
+	}
+
+	// Navigate list with Down / Up and confirm bookmark 1 (seahorse) with Enter.
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone), w, h)
+	if got := app.OverlaySnapshot().BookmarkIdx; got != 1 {
+		t.Fatalf("after Down: BookmarkIdx=%d, want 1", got)
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyUp, "", tcell.ModNone), w, h)
+	if got := app.OverlaySnapshot().BookmarkIdx; got != 0 {
+		t.Fatalf("after Up: BookmarkIdx=%d, want 0", got)
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone), w, h)
+
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone), w, h)
+	if app.BookmarksVisible() {
+		t.Fatalf("Enter should close bookmarks overlay")
+	}
+	snap := app.Snapshot()
+	if !snap.Animating {
+		t.Fatalf("Enter should start bookmark animation")
+	}
+	bm1 := config.BuiltinBookmarks[1]
+	wantTo := fractal.ViewportFromCenterZoom(bm1.Re, bm1.Im, bm1.Zoom, w, h, app.CharAspectRatio())
+	if !almostEqual(snap.AnimTo.CX.Float64(), wantTo.CX.Float64()) || !almostEqual(snap.AnimTo.SpanY, wantTo.SpanY) {
+		t.Fatalf("AnimTo = %+v, want %+v", snap.AnimTo, wantTo)
+	}
+
+	if !app.FinishAnimation(snap.AnimID) {
+		t.Fatalf("FinishAnimation should succeed for matching AnimID")
+	}
+	if app.Snapshot().Animating {
+		t.Fatalf("Animating should be false after FinishAnimation")
+	}
+	if got := app.ViewportSnapshot(); !almostEqual(got.CX.Float64(), wantTo.CX.Float64()) || !almostEqual(got.SpanY, wantTo.SpanY) {
+		t.Fatalf("final viewport = %+v, want %+v", got, wantTo)
+	}
+
+	// Number key '2' jumps directly to bookmark 2; '0' flies back to overview; Esc closes without animating.
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "b", tcell.ModNone), w, h)
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone), w, h)
+	if app.BookmarksVisible() || app.Snapshot().Animating {
+		t.Fatalf("Esc should close bookmarks without starting animation")
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "b", tcell.ModNone), w, h)
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "2", tcell.ModNone), w, h)
+	snap2 := app.Snapshot()
+	if !snap2.Animating || snap2.Overlay.BookmarkIdx != 2 {
+		t.Fatalf("expected '2' to animate to bookmark 2: animating=%v idx=%d", snap2.Animating, snap2.Overlay.BookmarkIdx)
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "b", tcell.ModNone), w, h)
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "0", tcell.ModNone), w, h)
+	snap0 := app.Snapshot()
+	wantOverview := fractal.DefaultViewportForSize(w, h, app.CharAspectRatio())
+	if !snap0.Animating || snap0.Overlay.BookmarkIdx != 0 || snap0.AnimTo != wantOverview {
+		t.Fatalf("expected '0' in bookmarks to fly to overview: animating=%v idx=%d to=%+v", snap0.Animating, snap0.Overlay.BookmarkIdx, snap0.AnimTo)
+	}
+	app.FinishAnimation(snap0.AnimID)
+
+	// Number keys 1-9 also jump directly to bookmarks from the main view.
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "9", tcell.ModNone), w, h)
+	snap9 := app.Snapshot()
+	if !snap9.Animating || snap9.Overlay.BookmarkIdx != 9 {
+		t.Fatalf("expected direct '9' to animate to bookmark 9: animating=%v idx=%d", snap9.Animating, snap9.Overlay.BookmarkIdx)
+	}
+}
+
+func TestColorDensityGentleRepeatRamp(t *testing.T) {
+	app := NewState()
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	// Single tap is always an exact +0.01 additive step, regardless of current scale.
+	app.mu.Lock()
+	app.adjustColorDensityLocked(1, 0, now)
+	app.mu.Unlock()
+	if got := app.OverlaySnapshot().ColorScale; !almostEqual(got, palette.DefaultColorScale+palette.ColorScaleStep) {
+		t.Fatalf("single tap scale = %v, want %v", got, palette.DefaultColorScale+palette.ColorScaleStep)
+	}
+	app.mu.Lock()
+	app.colorScale = 5.0
+	app.adjustColorDensityLocked(1, 0, now.Add(time.Second))
+	app.mu.Unlock()
+	if got := app.OverlaySnapshot().ColorScale; !almostEqual(got, 5.0+palette.ColorScaleStep) {
+		t.Fatalf("single tap at 5.0 scale = %v, want %v", got, 5.0+palette.ColorScaleStep)
+	}
+
+	// Simulate holding '.' at 30 Hz (33ms per repeat) for 4.5s: should not hit
+	// MaxColorScale (16x) yet, and no single step may exceed MaxColorScaleStep.
+	app = NewState()
+	prev := app.OverlaySnapshot().ColorScale
+	curTime := now
+	for range 135 { // ~4.45s at 33ms
+		app.mu.Lock()
+		app.adjustColorDensityLocked(1, 2, curTime)
+		app.mu.Unlock()
+		got := app.OverlaySnapshot().ColorScale
+		if step := got - prev; step > palette.MaxColorScaleStep+1e-9 {
+			t.Fatalf("step delta %v exceeded MaxColorScaleStep (%v)", step, palette.MaxColorScaleStep)
+		}
+		prev = got
+		curTime = curTime.Add(33 * time.Millisecond)
+	}
+	if prev >= palette.MaxColorScale {
+		t.Fatalf("reached MaxColorScale too early (under 4.5s): scale=%v", prev)
+	}
+	// Continuing to ~6s should reach MaxColorScale.
+	for range 50 {
+		app.mu.Lock()
+		app.adjustColorDensityLocked(1, 2, curTime)
+		app.mu.Unlock()
+		curTime = curTime.Add(33 * time.Millisecond)
+	}
+	if got := app.OverlaySnapshot().ColorScale; !almostEqual(got, palette.MaxColorScale) {
+		t.Fatalf("after ~6.1s hold: scale = %v, want %v", got, palette.MaxColorScale)
+	}
+}
+
+func TestShouldHalfResPreview(t *testing.T) {
+	shallow := fractal.NewFrameBufferWithIter(80, 48, fractal.DefaultViewport(), 500)
+	if shouldHalfResPreview(shallow) {
+		t.Fatalf("expected small shallow buffer not to trigger half-res preview")
+	}
+
+	highIter := fractal.NewFrameBufferWithIter(80, 48, fractal.DefaultViewport(), 1500)
+	if !shouldHalfResPreview(highIter) {
+		t.Fatalf("expected high-iter empty buffer to trigger half-res preview")
+	}
+	// Once mostly exact (e.g. after a small pan), skip half-res preview.
+	for i := range highIter.States {
+		highIter.States[i] = fractal.PixelExact
+	}
+	if shouldHalfResPreview(highIter) {
+		t.Fatalf("expected mostly-exact buffer not to trigger half-res preview")
+	}
+
+	deepVP := fractal.ViewportFromCenterZoom(-0.7436, 0.1318, 1e13, 80, 24, fractal.DefaultCharAspect)
+	deep := fractal.NewFrameBufferWithIter(80, 48, deepVP, 500)
+	if !shouldHalfResPreview(deep) {
+		t.Fatalf("expected deep-zoom buffer to trigger half-res preview")
+	}
+
+	dense := fractal.NewFrameBufferWithIter(200, 110, fractal.DefaultViewport(), 500)
+	if !shouldHalfResPreview(dense) {
+		t.Fatalf("expected high-density buffer to trigger half-res preview")
+	}
+}
+
+func TestAutoColorScaleAdaptsToSpreadAndStaysPanInvariant(t *testing.T) {
+	app := NewState()
+	w, h := 40, 20
+	app.ResetForSize(w, h)
+
+	// Narrow high-iteration spread at deep zoom boosts AutoColorScale.
+	deepVP := fractal.ViewportFromCenterZoom(-1.26911050373, -0.180228435089, 3.5e10, w, h, fractal.DefaultCharAspect)
+	buf := fractal.NewFrameBufferWithIter(w, h*2, deepVP, 3000)
+	for i := range buf.Vals {
+		buf.States[i] = fractal.PixelExact
+		buf.Vals[i] = 1500 + float32(i%1000)
+	}
+	app.mu.Lock()
+	app.vp = deepVP
+	app.mu.Unlock()
+	app.UpdateAutoColorScale(app.Generation(), buf)
+
+	boosted := app.OverlaySnapshot().AutoColorScale
+	if !(boosted > 4.0) {
+		t.Fatalf("expected AutoColorScale boost for narrow deep spread, got %v", boosted)
+	}
+
+	// Panning at the same zoom keeps AutoColorScale locked (pan-invariant).
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRight, "", tcell.ModNone), w, h)
+	panVP := app.ViewportSnapshot()
+	panBuf := fractal.NewFrameBufferWithIter(w, h*2, panVP, 3000)
+	for i := range panBuf.Vals {
+		panBuf.States[i] = fractal.PixelExact
+		panBuf.Vals[i] = 10 + float32(i%500) // wide spread if recomputed
+	}
+	app.UpdateAutoColorScale(app.Generation(), panBuf)
+	if got := app.OverlaySnapshot().AutoColorScale; got != boosted {
+		t.Fatalf("AutoColorScale changed on pan: got %v, want %v", got, boosted)
+	}
+
+	// Small wheel zoom damps changes smoothly rather than jumping straight to 1.0.
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "+", tcell.ModNone), w, h)
+	zoomVP := app.ViewportSnapshot()
+	zoomBuf := fractal.NewFrameBufferWithIter(w, h*2, zoomVP, 3000)
+	for i := range zoomBuf.Vals {
+		zoomBuf.States[i] = fractal.PixelExact
+		zoomBuf.Vals[i] = 10 + float32(i%500) // wide spread -> target 1.0
+	}
+	app.UpdateAutoColorScale(app.Generation(), zoomBuf)
+	damped := app.OverlaySnapshot().AutoColorScale
+	if !(damped > 1.0 && damped < boosted) {
+		t.Fatalf("small zoom AutoColorScale = %v, want damped between 1.0 and %v", damped, boosted)
+	}
+
+	// Probing seahorse-deep ahead of flight returns a boosted scale and animColorScale glides smoothly.
+	probed := probeAutoColorScale(deepVP, w, h*2, nil)
+	if !(probed > 1.0) {
+		t.Fatalf("probeAutoColorScale(seahorse-deep) = %v, want > 1.0", probed)
+	}
+	defVP := fractal.DefaultViewportForSize(w, h, fractal.DefaultCharAspect)
+	mid := animColorScale(1.0, probed, defVP, defVP, 0.5)
+	if !(mid > 1.0 && mid < probed) {
+		t.Fatalf("animColorScale midpoint = %v, want between 1.0 and %v", mid, probed)
+	}
+
+	// Deeper flights get longer duration than shallow hops, capped at bookmarkAnimMaxDuration.
+	shallowVP := fractal.ViewportFromCenterZoom(-1.768, 0.0, 50, w, h, fractal.DefaultCharAspect)
+	dShallow := bookmarkFlightDuration(defVP, defVP, shallowVP)
+	dDeep := bookmarkFlightDuration(defVP, defVP, deepVP)
+	if !(dDeep > dShallow && dDeep <= bookmarkAnimMaxDuration && dShallow >= bookmarkAnimMinDuration) {
+		t.Fatalf("flight durations: shallow=%v deep=%v", dShallow, dDeep)
 	}
 }

@@ -57,4 +57,13 @@ func TestParseFlags(t *testing.T) {
 	if _, err := ParseFlags([]string{"--bookmark", "nope"}, &stderr); err == nil {
 		t.Fatalf("expected error on unknown bookmark")
 	}
+
+	// --bg parses hex colors and rejects bad input.
+	bgOpts, err := ParseFlags([]string{"--bg", "#282828"}, &stderr)
+	if err != nil || bgOpts.Background != (palette.RGB{R: 0x28, G: 0x28, B: 0x28}) || !bgOpts.HasBackground {
+		t.Fatalf("--bg #282828: opts=%+v err=%v", bgOpts, err)
+	}
+	if _, err := ParseFlags([]string{"--bg", "grey"}, &stderr); err == nil {
+		t.Fatalf("expected error on invalid --bg")
+	}
 }

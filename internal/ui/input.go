@@ -8,6 +8,7 @@ import (
 
 	"github.com/gdamore/tcell/v3"
 
+	"github.com/rgm3/fractty/internal/config"
 	"github.com/rgm3/fractty/internal/fractal"
 	"github.com/rgm3/fractty/internal/palette"
 )
@@ -33,6 +34,10 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
 	case tcell.KeyCtrlC:
 		return false, true
 	case tcell.KeyEscape:
+		if s.showBookmarks {
+			s.showBookmarks = false
+			return true, false
+		}
 		if s.showHelp {
 			s.showHelp = false
 			return true, false
@@ -40,8 +45,29 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
 		return false, true
 	case tcell.KeyF1:
 		s.showHelp = !s.showHelp
+		if s.showHelp {
+			s.showBookmarks = false
+		}
 		return true, false
-	case tcell.KeyBackspace, tcell.KeyEnter:
+	case tcell.KeyBackspace:
+		if s.showBookmarks {
+			s.showBookmarks = false
+			return true, false
+		}
+		if s.showHelp {
+			s.showHelp = false
+			return true, false
+		}
+	case tcell.KeyEnter:
+		if s.showBookmarks {
+			if len(config.BuiltinBookmarks) > 0 {
+				idx := min(max(s.bookmarkIdx, 0), len(config.BuiltinBookmarks)-1)
+				s.startBookmarkAnimationLocked(config.BuiltinBookmarks[idx], w, h)
+			} else {
+				s.showBookmarks = false
+			}
+			return true, false
+		}
 		if s.showHelp {
 			s.showHelp = false
 			return true, false
@@ -54,15 +80,30 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
 			}
 			return false, false
 		}
+		if s.showBookmarks {
+			return s.handleBookmarkRuneLocked(str, w, h)
+		}
 		switch str {
-		case "?":
+		case "?", "h", "H":
 			s.showHelp = !s.showHelp
+			if s.showHelp {
+				s.showBookmarks = false
+			}
+			uiChanged = true
+		case "b", "B":
+			s.showBookmarks = !s.showBookmarks
+			if s.showBookmarks {
+				s.showHelp = false
+			}
 			uiChanged = true
 		case " ":
-			if s.showHelp {
-				s.showHelp = false
-				uiChanged = true
+			s.showHUD = !s.showHUD
+			if s.showHUD {
+				s.statusMsg = ""
+			} else {
+				s.setStatusLocked("HUD: off")
 			}
+			uiChanged = true
 		case "q":
 			return false, true
 		case "+", "=":
@@ -81,50 +122,51 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
 			vpChanged = true
 		case "c":
 			s.paletteIdx = (s.paletteIdx + 1) % palette.Count()
-			s.setStatusLocked(fmt.Sprintf("Palette: %s (%s)", palette.At(s.paletteIdx).Name, s.caps.ColorMode))
+			s.setStatusLocked(fmt.Sprintf("Palette: %s", palette.At(s.paletteIdx).Name))
 			uiChanged = true
 		case "C":
 			s.paletteIdx = (s.paletteIdx - 1 + palette.Count()) % palette.Count()
-			s.setStatusLocked(fmt.Sprintf("Palette: %s (%s)", palette.At(s.paletteIdx).Name, s.caps.ColorMode))
+			s.setStatusLocked(fmt.Sprintf("Palette: %s", palette.At(s.paletteIdx).Name))
 			uiChanged = true
 		case ",", "<":
-			s.colorScale = min(max(s.colorScale/palette.ColorScaleFactor, palette.MinColorScale), palette.MaxColorScale)
-			s.setStatusLocked(fmt.Sprintf("Color density: %.2fx", s.colorScale))
+			s.adjustColorDensityLocked(-1, ev.Repeat(), ev.When())
 			uiChanged = true
 		case ".", ">":
-			s.colorScale = min(max(s.colorScale*palette.ColorScaleFactor, palette.MinColorScale), palette.MaxColorScale)
-			s.setStatusLocked(fmt.Sprintf("Color density: %.2fx", s.colorScale))
-			uiChanged = true
-		case "e", "E":
-			s.noEdgeShade = !s.noEdgeShade
-			state := "on"
-			if s.noEdgeShade {
-				state = "off"
-			}
-			s.setStatusLocked("Edge shading: " + state)
-			uiChanged = true
-		case "h", "H":
-			s.showHUD = !s.showHUD
-			if s.showHUD {
-				s.statusMsg = ""
-			} else {
-				s.setStatusLocked("HUD: off")
-			}
+			s.adjustColorDensityLocked(1, ev.Repeat(), ev.When())
 			uiChanged = true
 		case "i":
 			vpChanged, uiChanged = s.adjustMaxIterLocked(1)
 		case "I":
 			vpChanged, uiChanged = s.adjustMaxIterLocked(-1)
-		case "r":
-			s.resetViewLocked(w, h)
-			s.showViewStatusLocked()
-			vpChanged = true
+		default:
+			if len(str) == 1 && str[0] >= '0' && str[0] <= '9' {
+				idx := int(str[0] - '0')
+				if idx < len(config.BuiltinBookmarks) {
+					s.bookmarkIdx = idx
+					s.startBookmarkAnimationLocked(config.BuiltinBookmarks[idx], w, h)
+					return true, false
+				}
+			}
 		}
 	case tcell.KeyUp:
+		if s.showBookmarks {
+			n := len(config.BuiltinBookmarks)
+			if n > 0 {
+				s.bookmarkIdx = (s.bookmarkIdx - 1 + n) % n
+			}
+			return true, false
+		}
 		s.vp = fractal.PanViewport(s.vp, 0, -stepMult, w, h)
 		s.showViewStatusLocked()
 		vpChanged = true
 	case tcell.KeyDown:
+		if s.showBookmarks {
+			n := len(config.BuiltinBookmarks)
+			if n > 0 {
+				s.bookmarkIdx = (s.bookmarkIdx + 1) % n
+			}
+			return true, false
+		}
 		s.vp = fractal.PanViewport(s.vp, 0, stepMult, w, h)
 		s.showViewStatusLocked()
 		vpChanged = true
@@ -137,9 +179,11 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
 		s.showViewStatusLocked()
 		vpChanged = true
 	case tcell.KeyHome:
-		s.resetViewLocked(w, h)
-		s.showViewStatusLocked()
-		vpChanged = true
+		if len(config.BuiltinBookmarks) > 0 {
+			s.bookmarkIdx = 0
+			s.startBookmarkAnimationLocked(config.BuiltinBookmarks[0], w, h)
+			return true, false
+		}
 	case tcell.KeyPgUp:
 		vpChanged, uiChanged = s.applyZoomInLocked(s.vp.ZoomAtCenter(1.0 / keyZoomFactor))
 	case tcell.KeyPgDn:
@@ -147,11 +191,55 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
 	}
 
 	if vpChanged {
-		isReset := ev.Key() == tcell.KeyHome || (ev.Key() == tcell.KeyRune && ev.Str() == "r")
-		s.userMoved = !isReset
+		s.animActive = false
+		s.animToDefault = false
+		s.userMoved = true
 		s.gen.Add(1)
 	}
 	return vpChanged || uiChanged, false
+}
+
+func (s *State) handleBookmarkRuneLocked(str string, w, h int) (bool, bool) {
+	n := len(config.BuiltinBookmarks)
+	switch str {
+	case "b", "B":
+		s.showBookmarks = false
+		return true, false
+	case "?", "h", "H":
+		s.showBookmarks = false
+		s.showHelp = true
+		return true, false
+	case "q":
+		return false, true
+	case "k":
+		if n > 0 {
+			s.bookmarkIdx = (s.bookmarkIdx - 1 + n) % n
+		}
+		return true, false
+	case "j":
+		if n > 0 {
+			s.bookmarkIdx = (s.bookmarkIdx + 1) % n
+		}
+		return true, false
+	case " ":
+		if n > 0 {
+			idx := min(max(s.bookmarkIdx, 0), n-1)
+			s.startBookmarkAnimationLocked(config.BuiltinBookmarks[idx], w, h)
+		} else {
+			s.showBookmarks = false
+		}
+		return true, false
+	default:
+		if len(str) == 1 && str[0] >= '0' && str[0] <= '9' {
+			idx := int(str[0] - '0')
+			if idx < n {
+				s.bookmarkIdx = idx
+				s.startBookmarkAnimationLocked(config.BuiltinBookmarks[idx], w, h)
+				return true, false
+			}
+		}
+	}
+	return false, false
 }
 
 // HandleMouseEvent processes a mouse event and returns whether a redraw is needed.
@@ -164,10 +252,11 @@ func (s *State) HandleMouseEvent(ev *tcell.EventMouse, w, h int) bool {
 	buttons := ev.Buttons()
 	mods := ev.Modifiers()
 
-	// If the help overlay is open, clicking dismisses it instead of zooming behind the dialog.
-	if s.showHelp {
+	// If an overlay is open, clicking dismisses it instead of zooming behind the dialog.
+	if s.showHelp || s.showBookmarks {
 		if buttons&(tcell.ButtonPrimary|tcell.ButtonSecondary) != 0 {
 			s.showHelp = false
+			s.showBookmarks = false
 			s.primaryDown = false
 			s.secondaryDown = false
 			s.dragging = false
@@ -182,13 +271,23 @@ func (s *State) HandleMouseEvent(ev *tcell.EventMouse, w, h int) bool {
 		return s.handleWheelLocked(x, y, w, h, buttons)
 	}
 
-	vpChanged := false
-	uiChanged := false
+	vpChanged, uiChanged := s.handlePrimaryMouseLocked(x, y, w, h, buttons, mods)
+	vc, uc := s.handleSecondaryMouseLocked(x, y, w, h, buttons)
+	vpChanged = vpChanged || vc
+	uiChanged = uiChanged || uc
 
-	// Primary button:
-	// - Plain click: center on tile and zoom in one level.
-	// - Plain click+drag: pan the viewport.
-	// - Alt/Ctrl + click+drag: draw a bounding box and zoom into that region.
+	if vpChanged {
+		s.animActive = false
+		s.animToDefault = false
+		s.userMoved = true
+		s.gen.Add(1)
+	}
+	return vpChanged || uiChanged
+}
+
+// handlePrimaryMouseLocked handles left button interactions:
+// plain click centers & zooms in, plain drag pans, and Alt/Ctrl+drag box-zooms.
+func (s *State) handlePrimaryMouseLocked(x, y, w, h int, buttons tcell.ButtonMask, mods tcell.ModMask) (vpChanged, uiChanged bool) {
 	if buttons&tcell.ButtonPrimary != 0 {
 		if !s.primaryDown {
 			s.primaryDown = true
@@ -201,55 +300,60 @@ func (s *State) HandleMouseEvent(ev *tcell.EventMouse, w, h int) bool {
 				s.box = SelectionBox{Active: true, X0: x, Y0: y, X1: x, Y1: y}
 				uiChanged = true
 			}
-		} else if s.boxSelecting {
+			return
+		}
+		if s.boxSelecting {
 			if s.box.X1 != x || s.box.Y1 != y {
 				s.dragging = true
 				s.box.X1 = x
 				s.box.Y1 = y
 				uiChanged = true
 			}
-		} else if s.dragging || x != s.dragStartX || y != s.dragStartY {
+			return
+		}
+		if s.dragging || x != s.dragStartX || y != s.dragStartY {
 			s.dragging = true
-			newVP := s.dragAnchorVP.PannedByCells(x-s.dragStartX, y-s.dragStartY, w, h)
-			if newVP != s.vp {
+			if newVP := s.dragAnchorVP.PannedByCells(x-s.dragStartX, y-s.dragStartY, w, h); newVP != s.vp {
 				s.vp = newVP
 				s.showViewStatusLocked()
 				vpChanged = true
 			}
 		}
-	} else if s.primaryDown {
-		s.primaryDown = false
-		if s.boxSelecting {
-			s.boxSelecting = false
-			s.box.Active = false
-			uiChanged = true
-			if s.dragging || x != s.dragStartX || y != s.dragStartY {
-				vc, uc := s.applyZoomInLocked(s.vp.ZoomToBox(s.dragStartX, s.dragStartY, x, y, w, h, s.charAspect))
-				vpChanged = vpChanged || vc
-				uiChanged = uiChanged || uc
-			} else {
-				vc, uc := s.applyZoomInLocked(s.vp.CenterAndZoom(x, y, w, h, 1.0/clickZoomFactor))
-				vpChanged = vpChanged || vc
-				uiChanged = uiChanged || uc
-			}
-		} else if s.dragging || x != s.dragStartX || y != s.dragStartY {
-			newVP := s.dragAnchorVP.PannedByCells(x-s.dragStartX, y-s.dragStartY, w, h)
-			if newVP != s.vp {
-				s.vp = newVP
-				s.showViewStatusLocked()
-				vpChanged = true
-			}
-		} else {
-			vc, uc := s.applyZoomInLocked(s.vp.CenterAndZoom(x, y, w, h, 1.0/clickZoomFactor))
-			vpChanged = vpChanged || vc
-			uiChanged = uiChanged || uc
-		}
-		s.dragging = false
+		return
 	}
 
-	// Secondary button:
-	// - Plain click: zoom out one level anchored at the clicked tile.
-	// - Click+drag: draw a bounding box and zoom into that region.
+	if !s.primaryDown {
+		return
+	}
+	s.primaryDown = false
+	moved := s.dragging || x != s.dragStartX || y != s.dragStartY
+	s.dragging = false
+
+	if s.boxSelecting {
+		s.boxSelecting = false
+		s.box.Active = false
+		uiChanged = true
+		if moved {
+			vc, uc := s.applyZoomInLocked(s.vp.ZoomToBox(s.dragStartX, s.dragStartY, x, y, w, h, s.charAspect))
+			return vc, uiChanged || uc
+		}
+		vc, uc := s.applyZoomInLocked(s.vp.CenterAndZoom(x, y, w, h, 1.0/clickZoomFactor))
+		return vc, uiChanged || uc
+	}
+	if moved {
+		if newVP := s.dragAnchorVP.PannedByCells(x-s.dragStartX, y-s.dragStartY, w, h); newVP != s.vp {
+			s.vp = newVP
+			s.showViewStatusLocked()
+			vpChanged = true
+		}
+		return
+	}
+	return s.applyZoomInLocked(s.vp.CenterAndZoom(x, y, w, h, 1.0/clickZoomFactor))
+}
+
+// handleSecondaryMouseLocked handles right button interactions:
+// plain click zooms out at pointer, and drag draws a box zoom marquee.
+func (s *State) handleSecondaryMouseLocked(x, y, w, h int, buttons tcell.ButtonMask) (vpChanged, uiChanged bool) {
 	if buttons&tcell.ButtonSecondary != 0 {
 		if !s.secondaryDown {
 			s.secondaryDown = true
@@ -257,36 +361,30 @@ func (s *State) HandleMouseEvent(ev *tcell.EventMouse, w, h int) bool {
 			s.secStartX = x
 			s.secStartY = y
 			s.box = SelectionBox{Active: true, X0: x, Y0: y, X1: x, Y1: y}
-			uiChanged = true
-		} else if s.secDragging || x != s.secStartX || y != s.secStartY {
-			if s.box.X1 != x || s.box.Y1 != y {
-				s.secDragging = true
-				s.box.X1 = x
-				s.box.Y1 = y
-				uiChanged = true
-			}
+			return false, true
 		}
-	} else if s.secondaryDown {
-		s.secondaryDown = false
-		s.box.Active = false
-		uiChanged = true
-		if s.secDragging || x != s.secStartX || y != s.secStartY {
-			vc, uc := s.applyZoomInLocked(s.vp.ZoomToBox(s.secStartX, s.secStartY, x, y, w, h, s.charAspect))
-			vpChanged = vpChanged || vc
-			uiChanged = uiChanged || uc
-		} else {
-			vc, uc := s.applyZoomOutLocked(s.vp.ZoomAtCell(x, y, w, h, clickZoomFactor))
-			vpChanged = vpChanged || vc
-			uiChanged = uiChanged || uc
+		if (s.secDragging || x != s.secStartX || y != s.secStartY) && (s.box.X1 != x || s.box.Y1 != y) {
+			s.secDragging = true
+			s.box.X1 = x
+			s.box.Y1 = y
+			return false, true
 		}
-		s.secDragging = false
+		return false, false
 	}
 
-	if vpChanged {
-		s.userMoved = true
-		s.gen.Add(1)
+	if !s.secondaryDown {
+		return false, false
 	}
-	return vpChanged || uiChanged
+	s.secondaryDown = false
+	s.box.Active = false
+	moved := s.secDragging || x != s.secStartX || y != s.secStartY
+	s.secDragging = false
+	if moved {
+		vc, _ := s.applyZoomInLocked(s.vp.ZoomToBox(s.secStartX, s.secStartY, x, y, w, h, s.charAspect))
+		return vc, true
+	}
+	vc, _ := s.applyZoomOutLocked(s.vp.ZoomAtCell(x, y, w, h, clickZoomFactor))
+	return vc, true
 }
 
 func (s *State) handleWheelLocked(x, y, w, h int, buttons tcell.ButtonMask) bool {
@@ -294,6 +392,8 @@ func (s *State) handleWheelLocked(x, y, w, h int, buttons tcell.ButtonMask) bool
 	if buttons&tcell.WheelUp != 0 {
 		vpChanged, uiChanged := s.applyZoomInLocked(s.vp.ZoomAtCell(x, y, w, h, 1.0/wheelZoomFactor))
 		if vpChanged {
+			s.animActive = false
+			s.animToDefault = false
 			s.userMoved = true
 			s.gen.Add(1)
 		}
@@ -302,6 +402,8 @@ func (s *State) handleWheelLocked(x, y, w, h int, buttons tcell.ButtonMask) bool
 	if buttons&tcell.WheelDown != 0 {
 		vpChanged, uiChanged := s.applyZoomOutLocked(s.vp.ZoomAtCell(x, y, w, h, wheelZoomFactor))
 		if vpChanged {
+			s.animActive = false
+			s.animToDefault = false
 			s.userMoved = true
 			s.gen.Add(1)
 		}

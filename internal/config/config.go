@@ -20,19 +20,26 @@ var ErrHelp = flag.ErrHelp
 
 // Bookmark is a named classic location in the Mandelbrot set.
 type Bookmark struct {
-	Name   string
-	Re, Im float64
-	Zoom   float64
-	Desc   string
+	Name      string
+	Re, Im    float64
+	Zoom      float64
+	Desc      string
+	IsDefault bool // true for bookmark 0 (aspect-fitted full overview)
 }
 
-// BuiltinBookmarks lists the curated coordinates available via --bookmark.
+// BuiltinBookmarks lists the curated coordinates available via --bookmark and the
+// interactive bookmarks menu (indexed 0..9, with 0 as the full overview).
 var BuiltinBookmarks = []Bookmark{
+	{Name: "overview", Re: -0.6, Im: 0.0, Zoom: 1.0, Desc: "Full Mandelbrot set", IsDefault: true},
 	{Name: "seahorse", Re: -0.7436438870371587, Im: 0.13182590420531197, Zoom: 1e4, Desc: "Seahorse Valley spirals"},
 	{Name: "elephant", Re: 0.275, Im: 0.006, Zoom: 500, Desc: "Elephant Valley trunks"},
 	{Name: "triple-spiral", Re: -0.088, Im: 0.654, Zoom: 250, Desc: "Triple Spiral Valley"},
-	{Name: "scepter", Re: -1.368, Im: 0.005, Zoom: 400, Desc: "Scepter / Needle"},
+	{Name: "seahorse-deep", Re: -1.26911050373, Im: -0.180228435089, Zoom: 3.5e10, Desc: "Deep luminous coils"},
 	{Name: "minibrot", Re: -1.768, Im: 0.0, Zoom: 50, Desc: "Period-3 antenna minibrot"},
+	{Name: "dendrite", Re: -0.1011, Im: 0.9563, Zoom: 200, Desc: "Misiurewicz dendrite filaments"},
+	{Name: "feigenbaum", Re: -1.401155, Im: 0.0, Zoom: 500, Desc: "Period-doubling limit point"},
+	{Name: "spiral", Re: -0.761574, Im: -0.0847596, Zoom: 2000, Desc: "Seahorse-edge spiral vortex"},
+	{Name: "needle-chasm", Re: -1.771, Im: -0.016, Zoom: 1e4, Desc: "Needle Chasm filaments"},
 }
 
 // FindBookmark performs a case-insensitive lookup of a built-in bookmark.
@@ -81,6 +88,8 @@ type Options struct {
 	CenterIm        float64
 	Zoom            float64
 	IterOverride    int
+	Background      palette.RGB // --bg: color edges blend toward (zero = black)
+	HasBackground   bool        // --bg was given; skips terminal background detection
 	ShowVersion     bool
 }
 
@@ -95,6 +104,7 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 	zoomFlag := fs.Float64("zoom", 0, "Initial zoom magnification (e.g. 1, 1000, 1e6)")
 	bookmarkFlag := fs.String("bookmark", "", "Launch at a built-in bookmark")
 	iterFlag := fs.Int("iter", 0, "Fix the iteration limit instead of auto-tuning")
+	bgFlag := fs.String("bg", "", "Terminal background color as hex RRGGBB for edge blending (default: auto-detect)")
 	versionFlag := fs.Bool("version", false, "Print version information and exit")
 
 	fs.Usage = func() {
@@ -107,9 +117,10 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 		fmt.Fprintf(stderr, "  --zoom <factor>      Zoom magnification relative to default view (e.g. --zoom 1e4)\n")
 		fmt.Fprintf(stderr, "  --bookmark <name>    Jump to a built-in location (%s)\n", strings.Join(BookmarkNames(), ", "))
 		fmt.Fprintf(stderr, "  --iter <n>           Fix max iterations (200..50000) instead of auto-tuning\n")
+		fmt.Fprintf(stderr, "  --bg <RRGGBB>        Terminal background for edge blending (default: auto-detect; e.g. --bg 282828)\n")
 		fmt.Fprintf(stderr, "  --version            Print version information and exit\n")
 		fmt.Fprintf(stderr, "  --help, -h           Show this help message and exit\n")
-		fmt.Fprintf(stderr, "\nPress '?' inside fractty for interactive keyboard and mouse controls.\n")
+		fmt.Fprintf(stderr, "\nPress '?' or 'h' inside fractty for interactive keyboard and mouse controls.\n")
 	}
 
 	if err := fs.Parse(args); err != nil {
@@ -136,10 +147,12 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 		if !ok {
 			return Options{}, fmt.Errorf("unknown bookmark %q (available: %s)", *bookmarkFlag, strings.Join(BookmarkNames(), ", "))
 		}
-		opts.CenterRe, opts.CenterIm = bm.Re, bm.Im
-		opts.HasCustomCenter = true
-		if opts.Zoom <= 0 {
-			opts.Zoom = bm.Zoom
+		if !bm.IsDefault {
+			opts.CenterRe, opts.CenterIm = bm.Re, bm.Im
+			opts.HasCustomCenter = true
+			if opts.Zoom <= 0 {
+				opts.Zoom = bm.Zoom
+			}
 		}
 	}
 
@@ -162,6 +175,15 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 			return Options{}, fmt.Errorf("unknown palette %q (available: %s)", *paletteFlag, strings.Join(palette.Names(), ", "))
 		}
 		opts.PaletteIndex = idx
+	}
+
+	if *bgFlag != "" {
+		bg, err := palette.ParseHexColor(*bgFlag)
+		if err != nil {
+			return Options{}, fmt.Errorf("invalid --bg: %w", err)
+		}
+		opts.Background = bg
+		opts.HasBackground = true
 	}
 
 	return opts, nil

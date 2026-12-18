@@ -8,6 +8,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -23,8 +24,23 @@ const (
 	wheelZoomFactor   = 1.2
 	keyZoomFactor     = 1.2
 	fastPanMultiplier = 3
+	subpixelsPerRow   = 2 // lower-half-block cells pack 2 vertical pixels per row
 
-	statusDisplayDuration = 2 * time.Second
+	statusDisplayDuration     = 2 * time.Second
+	statusClearGrace          = 50 * time.Millisecond
+	bookmarkAnimBaseDuration  = 1600 * time.Millisecond
+	bookmarkAnimPerDecade     = 220 * time.Millisecond
+	bookmarkAnimMinDuration   = 1800 * time.Millisecond
+	bookmarkAnimMaxDuration   = 4000 * time.Millisecond
+	bookmarkAnimFrameInterval = 45 * time.Millisecond
+	bookmarkAnimFrameBudget   = 500 * time.Millisecond
+
+	colorDensityRepeatWindow = 200 * time.Millisecond
+	colorDensityRampDelay    = 500 * time.Millisecond
+	colorDensityRampDuration = 3 * time.Second
+	colorDensityMinRate      = 0.30 // initial hold rate (0.01/tap at 30 Hz)
+	colorDensityMaxRate      = 4.50 // top hold rate (~5s to reach 16.0x from 1.0x)
+	colorDensityDefaultDT    = 33 * time.Millisecond
 )
 
 // SelectionBox describes an active box-zoom marquee in terminal cell coordinates.
@@ -36,14 +52,17 @@ type SelectionBox struct {
 // OverlayState holds all presentation-only state that can change without
 // recalculating the underlying Mandelbrot framebuffer.
 type OverlayState struct {
-	ShowHelp    bool
-	Status      string
-	HUD         string // pinned coordinate & zoom readout when showHUD is enabled
-	Selection   SelectionBox
-	PaletteIdx  int
-	ColorMode   palette.ColorMode
-	ColorScale  float64
-	EdgeShading bool // darken pixels near the set boundary using the distance estimate
+	ShowHelp      bool
+	ShowBookmarks bool
+	BookmarkIdx   int
+	Status        string
+	HUD           string // pinned coordinate & zoom readout when showHUD is enabled
+	Selection     SelectionBox
+	PaletteIdx     int
+	ColorMode      palette.ColorMode
+	ColorScale     float64
+	AutoColorScale float64
+	Background     palette.RGB // terminal background (--bg) that edges blend toward in truecolor
 }
 
 // RenderSnapshot captures a consistent view of both fractal parameters and
@@ -53,22 +72,50 @@ type RenderSnapshot struct {
 	Generation uint64
 	MaxIter    int
 	Overlay    OverlayState
+
+	Animating          bool
+	AnimID             uint64
+	AnimStart          time.Time
+	AnimDuration       time.Duration
+	AnimFrom           fractal.Viewport
+	AnimOverview       fractal.Viewport
+	AnimTo             fractal.Viewport
+	AnimToDefault      bool
+	AnimFromColorScale float64
 }
 
 // State holds thread-safe interactive application state shared between the
 // event loop and the progressive rendering loop.
 type State struct {
-	mu          sync.Mutex
-	vp          fractal.Viewport
-	caps        palette.TerminalCaps
-	paletteIdx  int
-	colorScale  float64
-	noEdgeShade bool // edge shading is on by default
-	iterBonus   int
-	charAspect  float64
-	scrW, scrH  int // last known terminal size in cells (iteration limits depend on resolution)
-	showHelp    bool
-	showHUD     bool
+	mu            sync.Mutex
+	vp            fractal.Viewport
+	caps          palette.TerminalCaps
+	paletteIdx     int
+	colorScale     float64
+	autoColorScale float64
+	autoColorSpanY float64
+	background     palette.RGB
+	iterBonus     int
+	charAspect    float64
+	scrW, scrH    int // last known terminal size in cells (iteration limits depend on resolution)
+	showHelp      bool
+	showBookmarks bool
+	bookmarkIdx   int
+	showHUD       bool
+
+	animActive         bool
+	animToDefault      bool
+	animID             uint64
+	animStart          time.Time
+	animDuration       time.Duration
+	animFrom           fractal.Viewport
+	animOverview       fractal.Viewport
+	animTo             fractal.Viewport
+	animFromColorScale float64
+
+	lastDensityDir   int
+	lastDensityAt    time.Time
+	densityHoldStart time.Time
 
 	// Automatic iteration tuning (see maxIterLocked / AutoTuneIterations).
 	// manualIter is set once the user picks a limit with i/I or --iter; it
@@ -97,10 +144,11 @@ type State struct {
 // NewState initializes an interactive application State with sensible defaults.
 func NewState() *State {
 	return &State{
-		vp:         fractal.DefaultViewport(),
-		caps:       palette.TerminalCaps{Colors: 256, ColorMode: palette.Mode256},
-		colorScale: palette.DefaultColorScale,
-		charAspect: fractal.DefaultCharAspect,
+		vp:             fractal.DefaultViewport(),
+		caps:           palette.TerminalCaps{Colors: 256, ColorMode: palette.Mode256},
+		colorScale:     palette.DefaultColorScale,
+		autoColorScale: 1.0,
+		charAspect:     fractal.DefaultCharAspect,
 	}
 }
 
@@ -129,13 +177,25 @@ func (s *State) setSizeLocked(w, h int) {
 	}
 }
 
-// resetViewLocked restores the default view and automatic iteration limits.
-func (s *State) resetViewLocked(w, h int) {
-	s.vp = fractal.DefaultViewportForSize(w, h, s.charAspect)
-	s.userMoved = false
+func (s *State) subpixelSizeLocked() (int, int) {
+	return s.scrW, s.scrH * subpixelsPerRow
+}
+
+func (s *State) resetIterModeLocked() {
 	s.manualIter = false
 	s.iterBonus = 0
 	s.autoLevel = 0
+	s.autoColorScale = 1.0
+	s.autoColorSpanY = 0
+}
+
+// resetViewLocked restores the default view and automatic iteration limits.
+func (s *State) resetViewLocked(w, h int) {
+	s.animActive = false
+	s.animToDefault = false
+	s.vp = fractal.DefaultViewportForSize(w, h, s.charAspect)
+	s.userMoved = false
+	s.resetIterModeLocked()
 }
 
 // ApplyStartupOptions configures the initial viewport, palette, and iteration limit
@@ -143,14 +203,12 @@ func (s *State) resetViewLocked(w, h int) {
 func (s *State) ApplyStartupOptions(w, h int, opts config.Options) {
 	s.mu.Lock()
 	s.setSizeLocked(w, h)
-	s.manualIter = false
-	s.iterBonus = 0
-	s.autoLevel = 0
+	s.resetIterModeLocked()
 	if opts.HasCustomCenter {
 		s.vp = fractal.ViewportFromCenterZoom(opts.CenterRe, opts.CenterIm, opts.Zoom, w, h, s.charAspect)
 		s.userMoved = true
 	} else if opts.Zoom > 0 {
-		s.vp = fractal.ViewportFromCenterZoom(-0.5, 0.0, opts.Zoom, w, h, s.charAspect)
+		s.vp = fractal.ViewportFromCenterZoom(fractal.DefaultCenterRe, fractal.DefaultCenterIm, opts.Zoom, w, h, s.charAspect)
 		s.userMoved = true
 	} else {
 		s.vp = fractal.DefaultViewportForSize(w, h, s.charAspect)
@@ -162,6 +220,7 @@ func (s *State) ApplyStartupOptions(w, h int, opts config.Options) {
 	if opts.IterOverride > 0 {
 		s.setManualMaxIterLocked(fractal.ClampMaxIter(opts.IterOverride))
 	}
+	s.background = opts.Background
 	s.gen.Add(1)
 	s.mu.Unlock()
 }
@@ -174,6 +233,10 @@ func (s *State) AdjustForResize(w, h int) {
 		s.vp = fractal.DefaultViewportForSize(w, h, s.charAspect)
 	} else {
 		s.vp = s.vp.WithAspect(w, h, s.charAspect)
+	}
+	if s.animActive {
+		s.animOverview = s.animOverview.WithAspect(w, h, s.charAspect)
+		s.animTo = s.animTo.WithAspect(w, h, s.charAspect)
 	}
 	s.gen.Add(1)
 	s.mu.Unlock()
@@ -200,6 +263,13 @@ func (s *State) HelpVisible() bool {
 	return s.showHelp
 }
 
+// BookmarksVisible reports whether the bookmarks chooser overlay is currently open.
+func (s *State) BookmarksVisible() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.showBookmarks
+}
+
 // OverlaySnapshot returns a consistent copy of the presentation-only UI state.
 func (s *State) OverlaySnapshot() OverlayState {
 	s.mu.Lock()
@@ -212,10 +282,19 @@ func (s *State) Snapshot() RenderSnapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return RenderSnapshot{
-		VP:         s.vp,
-		Generation: s.gen.Load(),
-		MaxIter:    s.maxIterLocked(),
-		Overlay:    s.overlayLocked(time.Now()),
+		VP:                 s.vp,
+		Generation:         s.gen.Load(),
+		MaxIter:            s.maxIterLocked(),
+		Overlay:            s.overlayLocked(time.Now()),
+		Animating:          s.animActive,
+		AnimID:             s.animID,
+		AnimStart:          s.animStart,
+		AnimDuration:       s.animDuration,
+		AnimFrom:           s.animFrom,
+		AnimOverview:       s.animOverview,
+		AnimTo:             s.animTo,
+		AnimToDefault:      s.animToDefault,
+		AnimFromColorScale: s.animFromColorScale,
 	}
 }
 
@@ -230,14 +309,17 @@ func (s *State) overlayLocked(now time.Time) OverlayState {
 		hud = s.vp.FormatStatus()
 	}
 	return OverlayState{
-		ShowHelp:    s.showHelp,
-		Status:      s.activeStatusLocked(now),
-		HUD:         hud,
-		Selection:   s.box,
-		PaletteIdx:  s.paletteIdx,
-		ColorMode:   s.caps.ColorMode,
-		ColorScale:  s.colorScale,
-		EdgeShading: !s.noEdgeShade,
+		ShowHelp:      s.showHelp,
+		ShowBookmarks: s.showBookmarks,
+		BookmarkIdx:   s.bookmarkIdx,
+		Status:        s.activeStatusLocked(now),
+		HUD:           hud,
+		Selection:     s.box,
+		PaletteIdx:     s.paletteIdx,
+		ColorMode:      s.caps.ColorMode,
+		ColorScale:     s.colorScale,
+		AutoColorScale: s.autoColorScale,
+		Background:     s.background,
 	}
 }
 
@@ -284,7 +366,8 @@ func (s *State) applyZoomOutLocked(newVP fractal.Viewport) (vpChanged, uiChanged
 // baseMaxIterLocked returns the zoom- and resolution-aware automatic limit
 // for the current viewport, before auto-boost or manual adjustments.
 func (s *State) baseMaxIterLocked() int {
-	return fractal.BaseMaxIter(s.vp, s.scrW, s.scrH*2)
+	w, subH := s.subpixelSizeLocked()
+	return fractal.BaseMaxIter(s.vp, w, subH)
 }
 
 // effectiveAutoLevelLocked returns the auto boost that applies to the current
@@ -294,7 +377,8 @@ func (s *State) effectiveAutoLevelLocked() int {
 	if s.manualIter || s.autoLevel <= 0 {
 		return 0
 	}
-	if fractal.PixelDepth(s.vp, s.scrW, s.scrH*2) < s.autoDepth-1 {
+	w, subH := s.subpixelSizeLocked()
+	if fractal.PixelDepth(s.vp, w, subH) < s.autoDepth-1 {
 		return 0
 	}
 	return s.autoLevel
@@ -327,7 +411,7 @@ func (s *State) adjustMaxIterLocked(dir int) (vpChanged, uiChanged bool) {
 	}
 	next = fractal.ClampMaxIter(next)
 	s.setManualMaxIterLocked(next)
-	s.setStatusLocked(fmt.Sprintf("Max iterations: %d (manual, r resets)", next))
+	s.setStatusLocked(fmt.Sprintf("Max iterations: %d (manual)", next))
 	return next != cur, true
 }
 
@@ -347,8 +431,159 @@ func (s *State) AutoTuneIterations(gen uint64, stats fractal.IterStats) bool {
 		return false
 	}
 	s.autoLevel = s.effectiveAutoLevelLocked() + 1
-	s.autoDepth = fractal.PixelDepth(s.vp, s.scrW, s.scrH*2)
+	w, subH := s.subpixelSizeLocked()
+	s.autoDepth = fractal.PixelDepth(s.vp, w, subH)
 	s.setStatusLocked(fmt.Sprintf("Auto iterations: %d", s.maxIterLocked()))
 	s.gen.Add(1)
 	return true
+}
+
+func (s *State) startBookmarkAnimationLocked(bm config.Bookmark, w, h int) {
+	s.showBookmarks = false
+	s.showHelp = false
+	prevColorScale := max(s.autoColorScale, 1.0)
+	s.resetIterModeLocked()
+	dest := fractal.ViewportFromCenterZoom(bm.Re, bm.Im, bm.Zoom, w, h, s.charAspect)
+	if bm.IsDefault {
+		dest = fractal.DefaultViewportForSize(w, h, s.charAspect)
+		if s.vp == dest {
+			s.resetViewLocked(w, h)
+			s.showViewStatusLocked()
+			s.gen.Add(1)
+			return
+		}
+	}
+	s.animActive = true
+	s.animToDefault = bm.IsDefault
+	s.animFromColorScale = prevColorScale
+	s.autoColorScale = prevColorScale
+	s.animID++
+	s.animStart = time.Now()
+	s.animFrom = s.vp
+	s.animTo = dest
+	s.animOverview = fractal.OverviewViewport(s.vp, dest, w, h, s.charAspect)
+	s.animDuration = bookmarkFlightDuration(s.animFrom, s.animOverview, s.animTo)
+	s.userMoved = true
+	s.setStatusLocked(fmt.Sprintf("Bookmark: %s", bm.Name))
+	s.gen.Add(1)
+}
+
+// bookmarkFlightDuration scales flight time gently with total log10 zoom travel
+// so deep landmarks get enough frames to feel fluid without making shallow hops slow.
+func bookmarkFlightDuration(from, overview, to fractal.Viewport) time.Duration {
+	var decades float64
+	if from.SpanY > 0 && to.SpanY > 0 && overview.SpanY > 0 {
+		if from.SpanY >= overview.SpanY*0.95 {
+			decades = math.Abs(math.Log10(to.SpanY / from.SpanY))
+		} else {
+			decades = math.Abs(math.Log10(overview.SpanY/from.SpanY)) + math.Abs(math.Log10(overview.SpanY/to.SpanY))
+		}
+	}
+	d := bookmarkAnimBaseDuration + time.Duration(decades*float64(bookmarkAnimPerDecade))
+	return min(max(d, bookmarkAnimMinDuration), bookmarkAnimMaxDuration)
+}
+
+// FinishAnimation completes an active bookmark flight if animID still matches,
+// snapping the viewport to the exact destination and bumping the generation so
+// the final frame renders at full quality.
+func (s *State) FinishAnimation(animID uint64) bool {
+	return s.FinishAnimationWithColorScale(animID, 0)
+}
+
+// FinishAnimationWithColorScale completes an active bookmark flight and, if
+// finalAutoScale > 0, locks in the probed destination auto color scale so the
+// final full-resolution frame renders with zero palette snap.
+func (s *State) FinishAnimationWithColorScale(animID uint64, finalAutoScale float64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.animActive || s.animID != animID {
+		return false
+	}
+	s.vp = s.animTo
+	s.animActive = false
+	s.userMoved = !s.animToDefault
+	s.animToDefault = false
+	if finalAutoScale > 0 {
+		s.autoColorScale = finalAutoScale
+		s.autoColorSpanY = s.vp.SpanY
+	}
+	s.showViewStatusLocked()
+	s.gen.Add(1)
+	return true
+}
+
+// UpdateAutoColorScale adapts the baseline color density to the current
+// frame's escape-count spread whenever the zoom level changes, keeping panning
+// at a fixed zoom 100% color-invariant. Modest zoom steps (wheel/click/key)
+// damp changes in log space with a small deadband to avoid sudden flashes.
+func (s *State) UpdateAutoColorScale(gen uint64, buf *fractal.FrameBuffer) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if gen != s.gen.Load() || buf == nil || buf.VP.SpanY <= 0 {
+		return
+	}
+	const (
+		panRatioTol     = 0.01
+		smallZoomRatio  = 4.0
+		smallZoomBlend  = 0.35
+		colorDeadband   = 0.05
+	)
+	var zoomRatio float64
+	if s.autoColorSpanY > 0 {
+		zoomRatio = buf.VP.SpanY / s.autoColorSpanY
+		if math.Abs(zoomRatio-1.0) < panRatioTol {
+			return
+		}
+	}
+	spread, count := buf.LogEscapeSpread()
+	if count < 32 || spread <= 0 {
+		return
+	}
+	target := palette.AutoColorScaleForSpread(buf.VP.SpanX, buf.VP.SpanY, spread)
+	next := target
+	if zoomRatio > 1.0/smallZoomRatio && zoomRatio < smallZoomRatio && s.autoColorScale > 0 {
+		next = s.autoColorScale * math.Pow(target/s.autoColorScale, smallZoomBlend)
+	}
+	s.autoColorSpanY = buf.VP.SpanY
+	if s.autoColorScale > 0 && math.Abs(next/s.autoColorScale-1.0) < colorDeadband {
+		return
+	}
+	s.autoColorScale = next
+}
+
+// adjustColorDensityLocked changes color density by 0.01 on single taps and
+// gently ramps up the additive step when held down so reaching the end-stop
+// takes ~5 seconds of typical key-repeat hold time.
+func (s *State) adjustColorDensityLocked(dir int, repeat int, now time.Time) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	dt := now.Sub(s.lastDensityAt)
+	isRepeat := dir == s.lastDensityDir && !s.lastDensityAt.IsZero() &&
+		(repeat > 1 || (dt >= 0 && dt <= colorDensityRepeatWindow))
+
+	step := palette.ColorScaleStep
+	if !isRepeat {
+		s.lastDensityDir = dir
+		s.lastDensityAt = now
+		s.densityHoldStart = now
+	} else {
+		if dt <= 0 {
+			dt = colorDensityDefaultDT
+			s.densityHoldStart = s.densityHoldStart.Add(-dt)
+		}
+		s.lastDensityAt = now
+		if holdDur := now.Sub(s.densityHoldStart); holdDur >= colorDensityRampDelay {
+			p := min((holdDur-colorDensityRampDelay).Seconds()/colorDensityRampDuration.Seconds(), 1.0)
+			rate := colorDensityMinRate + (colorDensityMaxRate-colorDensityMinRate)*p
+			step = min(max(rate*dt.Seconds(), palette.ColorScaleStep), palette.MaxColorScaleStep)
+		}
+	}
+
+	if dir < 0 {
+		s.colorScale = min(max(s.colorScale-step, palette.MinColorScale), palette.MaxColorScale)
+	} else {
+		s.colorScale = min(max(s.colorScale+step, palette.MinColorScale), palette.MaxColorScale)
+	}
+	s.setStatusLocked(fmt.Sprintf("Color density: %.2fx", s.colorScale))
 }
