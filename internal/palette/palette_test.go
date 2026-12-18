@@ -44,7 +44,8 @@ func TestPalettesAcrossColorModes(t *testing.T) {
 
 	// RGB averaging of mixed converged + escaped sub-samples produces a blended intermediate color.
 	mixed := [4]float32{-1.0, -1.0, 10.0, 10.0}
-	cMixed := At(0).ColorForSmoothSS(mixed, DefaultColorScale)
+	ones := [4]float64{1, 1, 1, 1}
+	cMixed := At(0).ColorForSmoothSS(mixed, ones, DefaultColorScale, RGB{})
 	cFull := At(0).ColorForSmooth(10.0, ModeTrueColor, DefaultColorScale)
 	if cMixed == color.Black || cMixed == cFull {
 		t.Fatalf("expected blended intermediate RGB color, got %v (full=%v)", cMixed, cFull)
@@ -63,19 +64,69 @@ func TestEdgeShade(t *testing.T) {
 	}
 
 	pal := At(0)
-	full := pal.ColorForSmoothShaded(10, 1, ModeTrueColor, DefaultColorScale)
-	dim := pal.ColorForSmoothShaded(10, 0.5, ModeTrueColor, DefaultColorScale)
+	full := pal.ColorForSmoothShaded(10, 1, ModeTrueColor, DefaultColorScale, RGB{})
+	dim := pal.ColorForSmoothShaded(10, 0.5, ModeTrueColor, DefaultColorScale, RGB{})
 	fr, fg, fb := full.RGB()
 	dr, dg, db := dim.RGB()
 	if dr > fr || dg > fg || db > fb || dr+dg+db >= fr+fg+fb {
 		t.Fatalf("shaded truecolor %v should be darker than %v", dim, full)
 	}
 	// Indexed modes cannot dim, so heavily shaded pixels go black.
-	if got := pal.ColorForSmoothShaded(10, EdgeShadeFloor, Mode256, DefaultColorScale); got != color.Black {
+	if got := pal.ColorForSmoothShaded(10, EdgeShadeFloor, Mode256, DefaultColorScale, RGB{}); got != color.Black {
 		t.Fatalf("256-color near-boundary pixel = %v, want Black", got)
 	}
-	if got := pal.ColorForSmoothShaded(10, 1, Mode256, DefaultColorScale); got != pal.ColorForSmooth(10, Mode256, DefaultColorScale) {
+	if got := pal.ColorForSmoothShaded(10, 1, Mode256, DefaultColorScale, RGB{}); got != pal.ColorForSmooth(10, Mode256, DefaultColorScale) {
 		t.Fatalf("unshaded 256-color pixel changed: %v", got)
+	}
+}
+
+func TestParseHexColor(t *testing.T) {
+	cases := map[string]RGB{
+		"282828":  {0x28, 0x28, 0x28},
+		"#1e1E2e": {0x1e, 0x1e, 0x2e},
+		"#abc":    {0xaa, 0xbb, 0xcc},
+	}
+	for in, want := range cases {
+		got, err := ParseHexColor(in)
+		if err != nil || got != want {
+			t.Fatalf("ParseHexColor(%q) = %+v, %v; want %+v", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"", "12345", "zzzzzz", "#1234567"} {
+		if _, err := ParseHexColor(bad); err == nil {
+			t.Fatalf("ParseHexColor(%q) expected error", bad)
+		}
+	}
+}
+
+func TestEdgeBlendTowardBackground(t *testing.T) {
+	pal := At(0)
+	bg := RGB{0x28, 0x28, 0x28}
+
+	// Shade 0 lands exactly on the background color; shade 1 is unchanged.
+	if got := pal.ColorForSmoothShaded(10, 0, ModeTrueColor, DefaultColorScale, bg); got != color.NewRGBColor(bg.R, bg.G, bg.B) {
+		t.Fatalf("shade 0 = %v, want bg %+v", got, bg)
+	}
+	if a, b := pal.ColorForSmoothShaded(10, 1, ModeTrueColor, DefaultColorScale, bg), pal.ColorForSmooth(10, ModeTrueColor, DefaultColorScale); a != b {
+		t.Fatalf("shade 1 changed with bg: %v vs %v", a, b)
+	}
+	// Interior stays ANSI black so it follows the terminal theme.
+	if got := pal.ColorForSmoothShaded(-1, 1, ModeTrueColor, DefaultColorScale, bg); got != color.Black {
+		t.Fatalf("in-set with bg = %v, want Black", got)
+	}
+
+	// Supersampled: all in-set -> ANSI black; half in-set blends toward bg, not black.
+	if got := pal.ColorForSmoothSS([4]float32{-1, -1, -1, -1}, [4]float64{1, 1, 1, 1}, DefaultColorScale, bg); got != color.Black {
+		t.Fatalf("all-in-set SS = %v, want Black", got)
+	}
+	mixed := [4]float32{-1, -1, 10, 10}
+	ones := [4]float64{1, 1, 1, 1}
+	withBG := pal.ColorForSmoothSS(mixed, ones, DefaultColorScale, bg)
+	noBG := pal.ColorForSmoothSS(mixed, ones, DefaultColorScale, RGB{})
+	br, bgc, bb := withBG.RGB()
+	nr, ng, nb := noBG.RGB()
+	if br+bgc+bb <= nr+ng+nb {
+		t.Fatalf("mixed SS with grey bg %v should be lighter than black-blended %v", withBG, noBG)
 	}
 }
 
@@ -93,5 +144,13 @@ func TestHSVInterpolationShortestArcAndZoomDamping(t *testing.T) {
 	sDeep := EffectiveColorScale(1e-12, 1e-12, 1.0)
 	if !(sDeep < s0 && sDeep > 0.3) {
 		t.Fatalf("expected gentle zoom-depth damping: default=%v, deep=%v", s0, sDeep)
+	}
+
+	// AutoColorScaleForSpread leaves wide spreads at 1.0x and boosts narrow deep spreads.
+	if got := AutoColorScaleForSpread(3.0, 2.0, 5.0); got != 1.0 {
+		t.Fatalf("wide spread auto scale = %v, want 1.0", got)
+	}
+	if got := AutoColorScaleForSpread(1e-10, 1e-10, 0.85); !(got > 4.0 && got <= maxAutoColorScale) {
+		t.Fatalf("narrow deep spread auto scale = %v, want in (4, %v]", got, maxAutoColorScale)
 	}
 }

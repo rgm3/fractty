@@ -11,6 +11,7 @@ import (
 	"github.com/gdamore/tcell/v3"
 
 	"github.com/rgm3/fractty/internal/config"
+	"github.com/rgm3/fractty/internal/termbg"
 	"github.com/rgm3/fractty/internal/ui"
 )
 
@@ -36,6 +37,14 @@ func main() {
 		return
 	}
 
+	// Ask the terminal for its background color (OSC 11) before tcell takes over
+	// the terminal, so edge shading blends toward it. --bg overrides detection.
+	if !opts.HasBackground {
+		if bg, ok := termbg.Detect(termbg.DefaultTimeout); ok {
+			opts.Background = bg
+		}
+	}
+
 	s, err := tcell.NewScreen()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
@@ -45,7 +54,13 @@ func main() {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
 	}
-	defer s.Fini()
+	defer func() {
+		maybePanic := recover()
+		s.Fini()
+		if maybePanic != nil {
+			panic(maybePanic)
+		}
+	}()
 
 	ui.Run(s, opts)
 }

@@ -6,7 +6,9 @@
 package palette
 
 import (
+	"fmt"
 	"math"
+	"strconv"
 	"strings"
 
 	"github.com/gdamore/tcell/v3/color"
@@ -14,9 +16,21 @@ import (
 
 const (
 	DefaultColorScale = 1.0
-	ColorScaleFactor  = 1.25
+	ColorScaleStep    = 0.01
+	MaxColorScaleStep = 0.20
 	MinColorScale     = 0.05
 	MaxColorScale     = 16.0
+
+	// LogColorFreq controls how rapidly palette cycles advance per doubling of
+	// escape count, and depthColorDamping gently reduces density at deep zooms
+	// so dense spirals stay smooth.
+	LogColorFreq      = 0.28
+	depthColorDamping = 0.06
+
+	// targetPaletteCycles is the minimum number of palette cycles the 5th-95th
+	// percentile of a frame's log2(smooth+1) spread should span at 1x user scale.
+	targetPaletteCycles = 1.25
+	maxAutoColorScale   = 10.0
 )
 
 // ColorMode represents the color depth supported by the active terminal.
@@ -278,13 +292,46 @@ func EffectiveColorScale(spanX, spanY, userScale float64) float64 {
 	if span > 0 && span < 1.0 {
 		depth = -math.Log10(span)
 	}
-	return userScale / (1.0 + 0.06*depth)
+	return userScale / (1.0 + depthColorDamping*depth)
+}
+
+// AutoColorScaleForSpread returns a context-aware multiplier (>= 1.0) so
+// high-iteration basins with a narrow log2(smooth+1) spread still span at least
+// targetPaletteCycles across the frame instead of looking monochromatic.
+func AutoColorScaleForSpread(spanX, spanY, logSpread float64) float64 {
+	if logSpread <= 0 {
+		return 1.0
+	}
+	baseCycles := logSpread * LogColorFreq * EffectiveColorScale(spanX, spanY, 1.0)
+	if baseCycles >= targetPaletteCycles || baseCycles <= 0 {
+		return 1.0
+	}
+	return min(targetPaletteCycles/baseCycles, maxAutoColorScale)
+}
+
+func smoothstep(t float64) float64 {
+	return t * t * (3.0 - 2.0*t)
+}
+
+// smoothToT maps a positive smooth escape count to a cyclic palette position in [0, 1).
+// Near the fractal boundary, escape counts jump exponentially across adjacent pixels;
+// log2 advances by a constant amount per doubling of iteration count, preventing
+// Nyquist hue-wrapping confetti at deep zooms while keeping rich color variation.
+func smoothToT(smooth float32, colorScale float64) float64 {
+	if colorScale <= 0 {
+		colorScale = 1.0
+	}
+	t := math.Mod(math.Log2(float64(smooth)+1.0)*LogColorFreq*colorScale, 1.0)
+	if t < 0 {
+		t += 1.0
+	}
+	return t
 }
 
 // ColorForSmooth maps a continuous smooth escape value to a terminal color
 // appropriate for the active palette, terminal ColorMode, and colorScale.
 func (p Palette) ColorForSmooth(smooth float32, mode ColorMode, colorScale float64) color.Color {
-	return p.ColorForSmoothShaded(smooth, 1.0, mode, colorScale)
+	return p.ColorForSmoothShaded(smooth, 1.0, mode, colorScale, RGB{})
 }
 
 // EdgeShadeWidthPx is the distance (in pixels) from the set boundary over which
@@ -292,8 +339,9 @@ func (p Palette) ColorForSmooth(smooth float32, mode ColorMode, colorScale float
 // Keeping the width tight (0.25 px) and the floor at 0.55 (~30% linear light in
 // sRGB) draws thin filaments clearly without darkening whole deep-zoom spirals.
 const (
-	EdgeShadeWidthPx = 0.25
-	EdgeShadeFloor   = 0.55
+	EdgeShadeWidthPx       = 0.25
+	EdgeShadeFloor         = 0.55
+	indexedEdgeShadeCutoff = EdgeShadeFloor + (1-EdgeShadeFloor)*0.25
 )
 
 // EdgeShade maps a distance estimate to the set boundary, in pixels, to a
@@ -306,36 +354,49 @@ const (
 // coherent dark lines instead.
 func EdgeShade(distPx float32) float64 {
 	t := min(max(float64(distPx)/EdgeShadeWidthPx, 0), 1)
-	return EdgeShadeFloor + (1-EdgeShadeFloor)*t*t*(3-2*t)
+	return EdgeShadeFloor + (1-EdgeShadeFloor)*smoothstep(t)
 }
 
-// ColorForSmoothShaded is ColorForSmooth with a brightness factor shade in
-// [0, 1] (see EdgeShade). Truecolor scales the RGB value; palette-indexed modes
-// cannot dim a color, so they draw pixels darker than half brightness as black.
-func (p Palette) ColorForSmoothShaded(smooth float32, shade float64, mode ColorMode, colorScale float64) color.Color {
+// RGB is a 24-bit color used as the blend target for edge shading (the
+// terminal background, set via --bg or OSC 11 detection). Zero is pure black.
+type RGB struct {
+	R, G, B int32
+}
+
+// ParseHexColor parses "RRGGBB", "#RRGGBB", "RGB" or "#RGB" into an RGB value.
+func ParseHexColor(s string) (RGB, error) {
+	h := strings.TrimPrefix(strings.TrimSpace(s), "#")
+	if len(h) == 3 {
+		h = string([]byte{h[0], h[0], h[1], h[1], h[2], h[2]})
+	}
+	if len(h) != 6 {
+		return RGB{}, fmt.Errorf("color %q must be hex RRGGBB (e.g. 282828)", s)
+	}
+	v, err := strconv.ParseUint(h, 16, 32)
+	if err != nil {
+		return RGB{}, fmt.Errorf("color %q must be hex RRGGBB (e.g. 282828)", s)
+	}
+	return RGB{R: int32(v >> 16 & 0xff), G: int32(v >> 8 & 0xff), B: int32(v & 0xff)}, nil
+}
+
+// ColorForSmoothShaded maps a smooth escape value to a terminal color with a
+// brightness factor shade in [0, 1] (see EdgeShade). Truecolor blends edges
+// toward bg; palette-indexed modes cannot dim a color, so heavily shaded pixels
+// are drawn as ANSI black. In-set pixels (< 0) always stay ANSI black so they
+// follow the terminal theme.
+func (p Palette) ColorForSmoothShaded(smooth float32, shade float64, mode ColorMode, colorScale float64, bg RGB) color.Color {
 	if smooth < 0 {
 		return color.Black
 	}
-	if mode != ModeTrueColor && shade < EdgeShadeFloor+(1-EdgeShadeFloor)*0.25 {
+	if mode != ModeTrueColor && shade < indexedEdgeShadeCutoff {
 		return color.Black
 	}
-	if colorScale <= 0 {
-		colorScale = 1.0
-	}
-	// Pure logarithmic compression: near the fractal boundary, escape counts jump
-	// exponentially across adjacent pixels. Log2 advances by a constant amount per
-	// doubling of iteration count, preventing Nyquist hue-wrapping confetti at deep zooms
-	// while keeping rich color variation at every zoom depth.
-	s := float64(smooth)
-	t := math.Mod(math.Log2(s+1.0)*0.28*colorScale, 1.0)
-	if t < 0 {
-		t += 1.0
-	}
+	t := smoothToT(smooth, colorScale)
 
 	switch mode {
 	case ModeTrueColor:
 		r, g, b := p.sampleTrueColor(t)
-		r, g, b = dimRGB(r, g, b, shade)
+		r, g, b = dimRGBToward(r, g, b, shade, bg)
 		return color.NewRGBColor(r, g, b)
 	case Mode256:
 		idx := int(t*float64(len(p.ramp256))) % len(p.ramp256)
@@ -357,44 +418,45 @@ func (p Palette) rgbForSmooth(smooth float32, colorScale float64) (int32, int32,
 	if smooth < 0 {
 		return 0, 0, 0
 	}
-	if colorScale <= 0 {
-		colorScale = 1.0
-	}
-	s := float64(smooth)
-	t := math.Mod(math.Log2(s+1.0)*0.28*colorScale, 1.0)
-	if t < 0 {
-		t += 1.0
-	}
-	return p.sampleTrueColor(t)
+	return p.sampleTrueColor(smoothToT(smooth, colorScale))
 }
 
-// dimRGB scales an RGB color by shade in [0, 1].
-func dimRGB(r, g, b int32, shade float64) (int32, int32, int32) {
+// dimRGBToward blends an RGB color toward bg: shade 1 keeps the color, shade 0
+// yields bg. With a zero bg this is plain dimming toward black.
+func dimRGBToward(r, g, b int32, shade float64, bg RGB) (int32, int32, int32) {
 	if shade >= 1 {
 		return r, g, b
 	}
 	shade = max(shade, 0)
-	return int32(math.Round(float64(r) * shade)),
-		int32(math.Round(float64(g) * shade)),
-		int32(math.Round(float64(b) * shade))
+	mix := func(c, t int32) int32 {
+		return int32(math.Round(float64(t) + (float64(c)-float64(t))*shade))
+	}
+	return mix(r, bg.R), mix(g, bg.G), mix(b, bg.B)
 }
 
-// ColorForSmoothSS averages 4 sub-pixel samples in RGB space for smooth anti-aliased edges
-// on truecolor terminals.
-func (p Palette) ColorForSmoothSS(samples [4]float32, colorScale float64) color.Color {
-	return p.ColorForSmoothSSShaded(samples, [4]float64{1, 1, 1, 1}, colorScale)
-}
-
-// ColorForSmoothSSShaded is ColorForSmoothSS with a per-sample brightness factor
-// (see EdgeShade) applied before averaging.
-func (p Palette) ColorForSmoothSSShaded(samples [4]float32, shades [4]float64, colorScale float64) color.Color {
+// ColorForSmoothSS averages 4 sub-pixel samples in RGB space for smooth
+// anti-aliased edges on truecolor terminals, applying per-sample edge shading
+// and blending in-set samples toward bg. A pixel whose samples are all in-set
+// is drawn as ANSI black to match the unsupersampled interior.
+func (p Palette) ColorForSmoothSS(samples [4]float32, shades [4]float64, colorScale float64, bg RGB) color.Color {
 	var sr, sg, sb int32
+	inSet := 0
 	for i, v := range samples {
+		if v < 0 {
+			inSet++
+			sr += bg.R
+			sg += bg.G
+			sb += bg.B
+			continue
+		}
 		r, g, b := p.rgbForSmooth(v, colorScale)
-		r, g, b = dimRGB(r, g, b, shades[i])
+		r, g, b = dimRGBToward(r, g, b, shades[i], bg)
 		sr += r
 		sg += g
 		sb += b
+	}
+	if inSet == len(samples) {
+		return color.Black
 	}
 	return color.NewRGBColor((sr+2)/4, (sg+2)/4, (sb+2)/4)
 }
@@ -413,9 +475,7 @@ func sampleRGBValues(stops []rgbStop, t float64) (int32, int32, int32) {
 		s := stops[len(stops)-1]
 		return int32(s.r), int32(s.g), int32(s.b)
 	}
-	frac := pos - float64(i)
-	// Smoothstep easing for silky transitions between stops.
-	frac = frac * frac * (3.0 - 2.0*frac)
+	frac := smoothstep(pos - float64(i))
 	a, b := stops[i], stops[i+1]
 	r := int32(math.Round(float64(a.r) + (float64(b.r)-float64(a.r))*frac))
 	g := int32(math.Round(float64(a.g) + (float64(b.g)-float64(a.g))*frac))
@@ -438,8 +498,7 @@ func sampleHSVValues(stops []hsvStop, t float64) (int32, int32, int32) {
 		last := stops[len(stops)-1]
 		return hsvToRGB(last.h, last.s, last.v)
 	}
-	frac := pos - float64(i)
-	frac = frac * frac * (3.0 - 2.0*frac)
+	frac := smoothstep(pos - float64(i))
 
 	a, b := stops[i], stops[i+1]
 	dh := b.h - a.h
