@@ -78,8 +78,10 @@ type brentCycleDetector struct {
 	checkEvery int
 }
 
+const brentInitialPeriod = 20
+
 func newBrentCycleDetector() brentCycleDetector {
-	return brentCycleDetector{checkEvery: 20}
+	return brentCycleDetector{checkEvery: brentInitialPeriod}
 }
 
 // step checks whether (a, b) has returned within eps of the saved checkpoint
@@ -108,7 +110,7 @@ type brentCycleDetectorDD struct {
 }
 
 func newBrentCycleDetectorDD() brentCycleDetectorDD {
-	return brentCycleDetectorDD{checkEvery: 20}
+	return brentCycleDetectorDD{checkEvery: brentInitialPeriod}
 }
 
 func (d *brentCycleDetectorDD) step(a, b DD) bool {

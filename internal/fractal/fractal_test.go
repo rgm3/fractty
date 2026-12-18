@@ -5,6 +5,7 @@ package fractal
 
 import (
 	"math"
+	"sync/atomic"
 	"testing"
 )
 
@@ -36,24 +37,24 @@ func TestCellToComplexMatchesSubpixelCenters(t *testing.T) {
 }
 
 func TestAspectRatioFitting(t *testing.T) {
-	// Tall terminal (80x40) with 0.50 char aspect has physical aspect 1.0 (< 1.5):
-	// should expand Y so the canonical [-2, 1] x [-1, 1] box fits without vertical stretching.
+	// Tall terminal (80x40) with 0.50 char aspect has physical aspect 1.0 (< 1.28):
+	// should expand Y so the default [DefaultX0, DefaultX1] x [DefaultY0, DefaultY1] box fits without vertical stretching.
 	vpTall := DefaultViewportForSize(80, 40, 0.50)
 	if !almostEqual(vpTall.Width()/vpTall.Height(), (80.0/40.0)*0.50) {
 		t.Fatalf("tall viewport aspect = %v, want 1.0", vpTall.Width()/vpTall.Height())
 	}
-	if vpTall.X0 > -2.0+eps || vpTall.X1 < 1.0-eps || vpTall.Y0 > -1.0+eps || vpTall.Y1 < 1.0-eps {
-		t.Fatalf("tall viewport does not contain canonical Mandelbrot bounds: %+v", vpTall)
+	if vpTall.X0 > DefaultX0+eps || vpTall.X1 < DefaultX1-eps || vpTall.Y0 > DefaultY0+eps || vpTall.Y1 < DefaultY1-eps {
+		t.Fatalf("tall viewport does not contain default Mandelbrot bounds: %+v", vpTall)
 	}
 
-	// Wide terminal (120x24) with 0.50 char aspect has physical aspect 2.5 (> 1.5):
-	// should expand X while keeping Y = [-1, 1].
+	// Wide terminal (120x24) with 0.50 char aspect has physical aspect 2.5 (> 1.28):
+	// should expand X while keeping Y = [DefaultY0, DefaultY1].
 	vpWide := DefaultViewportForSize(120, 24, 0.50)
 	if !almostEqual(vpWide.Width()/vpWide.Height(), (120.0/24.0)*0.50) {
 		t.Fatalf("wide viewport aspect = %v, want 2.5", vpWide.Width()/vpWide.Height())
 	}
-	if !almostEqual(vpWide.Y0, -1.0) || !almostEqual(vpWide.Y1, 1.0) {
-		t.Fatalf("wide viewport should preserve Y=[-1,1], got [%v,%v]", vpWide.Y0, vpWide.Y1)
+	if !almostEqual(vpWide.Y0, DefaultY0) || !almostEqual(vpWide.Y1, DefaultY1) {
+		t.Fatalf("wide viewport should preserve Y=[%v,%v], got [%v,%v]", DefaultY0, DefaultY1, vpWide.Y0, vpWide.Y1)
 	}
 }
 
@@ -320,13 +321,14 @@ func TestParallelRefineMatchesSequential(t *testing.T) {
 }
 
 func TestAdaptiveMaxIter(t *testing.T) {
-	baseIter := BaseMaxIter(DefaultViewport(), 80, 48)
+	baseIter := BaseMaxIter(DefaultViewportForSize(80, 24, DefaultCharAspect), 80, 48)
 	if baseIter != DefaultMaxIter {
 		t.Fatalf("default view on 80x24 terminal: maxIter=%d, want %d", baseIter, DefaultMaxIter)
 	}
 
 	// Each IterDoublingDecades of magnification doubles the limit.
-	deepVP := NewViewportCenter(DDFromFloat(-0.7436), DDFromFloat(0.1318), 2e-8, 2e-8)
+	span1e8 := (DefaultY1 - DefaultY0) * 1e-8
+	deepVP := NewViewportCenter(DDFromFloat(-0.7436), DDFromFloat(0.1318), span1e8, span1e8)
 	if got := BaseMaxIter(deepVP, 48, 48); got != 4*DefaultMaxIter {
 		t.Fatalf("zoom 1e8: maxIter=%d, want %d", got, 4*DefaultMaxIter)
 	}
@@ -486,5 +488,128 @@ func TestFrameBufferDistances(t *testing.T) {
 		if !matched {
 			t.Fatalf("reprojected pixel %d: distance %v is not 2x any source pixel with value %v", i, zoomed.Dists[i], v)
 		}
+	}
+}
+
+func TestInterpolateViewport(t *testing.T) {
+	from := DefaultViewportForSize(80, 24, DefaultCharAspect)
+	to := ViewportFromCenterZoom(-0.7436438870371587, 0.13182590420531197, 1e4, 80, 24, DefaultCharAspect)
+
+	if got := InterpolateViewport(from, to, 0); got != from {
+		t.Fatalf("t=0 should return from")
+	}
+	if got := InterpolateViewport(from, to, 1); got != to {
+		t.Fatalf("t=1 should return to")
+	}
+
+	mid := InterpolateViewport(from, to, 0.5)
+	wantSpanY := math.Sqrt(from.SpanY * to.SpanY)
+	if math.Abs(mid.SpanY-wantSpanY) > 1e-9*wantSpanY {
+		t.Fatalf("mid.SpanY = %v, want geometric mean %v", mid.SpanY, wantSpanY)
+	}
+	// Zoom-coupled panning keeps the destination centered during zoom-in: at t=0.5
+	// the center should already be much closer to `to` than to `from`.
+	distToDest := math.Hypot(mid.CX.Float64()-to.CX.Float64(), mid.CY.Float64()-to.CY.Float64())
+	distFromStart := math.Hypot(mid.CX.Float64()-from.CX.Float64(), mid.CY.Float64()-from.CY.Float64())
+	if distToDest >= distFromStart {
+		t.Fatalf("expected zoom-coupled pan to approach target early: distToDest=%v distFromStart=%v", distToDest, distFromStart)
+	}
+
+	// Pure pan (equal span) should interpolate center to exact midpoint at t=0.5.
+	panned := ViewportFromCenterZoom(0.5, 0.5, from.Zoom(), 80, 24, DefaultCharAspect)
+	panMid := InterpolateViewport(from, panned, 0.5)
+	wantCX := (from.CX.Float64() + panned.CX.Float64()) / 2.0
+	wantCY := (from.CY.Float64() + panned.CY.Float64()) / 2.0
+	if math.Abs(panMid.CX.Float64()-wantCX) > 1e-9 || math.Abs(panMid.CY.Float64()-wantCY) > 1e-9 {
+		t.Fatalf("pure pan midpoint = (%v, %v), want (%v, %v)", panMid.CX.Float64(), panMid.CY.Float64(), wantCX, wantCY)
+	}
+}
+
+func TestFlightViewport(t *testing.T) {
+	from := ViewportFromCenterZoom(-0.7436438870371587, 0.13182590420531197, 1e4, 80, 24, DefaultCharAspect)
+	to := ViewportFromCenterZoom(0.275, 0.006, 500, 80, 24, DefaultCharAspect)
+	overview := OverviewViewport(from, to, 80, 24, DefaultCharAspect)
+	def := DefaultViewportForSize(80, 24, DefaultCharAspect)
+	if overview != def {
+		t.Fatalf("expected overview to equal default viewport for in-bounds bookmarks, got %+v", overview)
+	}
+
+	// For seahorse (1e4) -> elephant (500), zoomOutEnd is ~0.525 and pauseEnd is ~0.645.
+	// Pause phase holds steady at overview.
+	if got := FlightViewport(from, overview, to, 0.58); got != overview {
+		t.Fatalf("t=0.58 should pause at overview, got %+v", got)
+	}
+	// Zoom-out phase expands SpanY; zoom-in phase shrinks toward destination.
+	out := FlightViewport(from, overview, to, 0.25)
+	if out.SpanY <= from.SpanY || out.SpanY >= overview.SpanY {
+		t.Fatalf("t=0.25 SpanY = %v, expected between %v and %v", out.SpanY, from.SpanY, overview.SpanY)
+	}
+	in := FlightViewport(from, overview, to, 0.80)
+	if in.SpanY >= overview.SpanY || in.SpanY <= to.SpanY {
+		t.Fatalf("t=0.80 SpanY = %v, expected between %v and %v", in.SpanY, to.SpanY, overview.SpanY)
+	}
+
+	// Starting from overview skips zoom-out/pause and flies directly toward to.
+	direct := FlightViewport(overview, overview, to, 0.40)
+	if direct.SpanY >= overview.SpanY {
+		t.Fatalf("starting at overview should immediately zoom toward destination, got SpanY=%v", direct.SpanY)
+	}
+
+	// When destination is already within the current view, only zoom out slightly (1.35x).
+	nearFrom := ViewportFromCenterZoom(-0.74, 0.13, 10, 80, 24, DefaultCharAspect)
+	nearOverview := OverviewViewport(nearFrom, from, 80, 24, DefaultCharAspect)
+	if math.Abs(nearOverview.SpanY-nearFrom.SpanY*1.35) > 1e-9 {
+		t.Fatalf("in-view overview SpanY = %v, want %v", nearOverview.SpanY, nearFrom.SpanY*1.35)
+	}
+
+	// Two nearby points outside the cardioid use a local overview rather than full default.
+	a := ViewportFromCenterZoom(-0.74, 0.13, 200, 80, 24, DefaultCharAspect)
+	b := ViewportFromCenterZoom(-0.75, 0.14, 200, 80, 24, DefaultCharAspect)
+	localOv := OverviewViewport(a, b, 80, 24, DefaultCharAspect)
+	if localOv.SpanY >= def.SpanY*0.5 {
+		t.Fatalf("nearby non-cardioid points should use local overview, got SpanY=%v (def=%v)", localOv.SpanY, def.SpanY)
+	}
+}
+
+func TestFillApproxFromPreservesExact(t *testing.T) {
+	vp := DefaultViewport()
+	half := NewFrameBuffer(20, 20, vp)
+	RefineBuffer(half, nil, nil)
+
+	full := NewFrameBuffer(40, 40, vp)
+	full.Vals[0] = 999.0
+	full.States[0] = PixelExact
+
+	populated := full.FillApproxFrom(half)
+	if populated != 40*40-1 {
+		t.Fatalf("populated = %d, want %d", populated, 40*40-1)
+	}
+	if full.States[0] != PixelExact || full.Vals[0] != 999.0 {
+		t.Fatalf("expected existing PixelExact at index 0 to be preserved, got state=%v val=%v", full.States[0], full.Vals[0])
+	}
+	if full.States[1] != PixelApprox {
+		t.Fatalf("expected filled pixel 1 to be PixelApprox, got %v", full.States[1])
+	}
+}
+
+func TestRefineBufferCenterOutward(t *testing.T) {
+	vp := ViewportFromCenterZoom(-0.7436438870371587, 0.13182590420531197, 1e3, 120, 60, DefaultCharAspect)
+	buf := NewFrameBufferWithIter(120, 120, vp, 500)
+
+	var checks atomic.Int64
+	completed, _ := RefineBufferParallel(buf, 2, nil, func() bool {
+		return checks.Add(1) > 50
+	})
+	if completed {
+		t.Fatalf("expected early cancellation")
+	}
+
+	centerIdx := (buf.H/2)*buf.W + (buf.W / 2)
+	cornerIdx := 2*buf.W + 2 // interior pixel in top-leftmost tile (not the 1px border)
+	if buf.States[centerIdx] != PixelExact {
+		t.Fatalf("expected center pixel to be refined first (PixelExact), got %v", buf.States[centerIdx])
+	}
+	if buf.States[cornerIdx] == PixelExact {
+		t.Fatalf("expected far corner interior pixel not to be refined before center under early cancel")
 	}
 }

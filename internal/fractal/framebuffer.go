@@ -3,7 +3,10 @@
 
 package fractal
 
-import "math"
+import (
+	"math"
+	"slices"
+)
 
 // PixelState tracks the computation accuracy of a cached subpixel.
 type PixelState uint8
@@ -35,9 +38,15 @@ type FrameBuffer struct {
 	SSDone  bool         // true when the edge supersampling pass has completed
 }
 
-// MaxDistPx caps stored distance estimates. Anything this far from the
-// boundary is shaded identically, and the cap keeps values finite in float32.
-const MaxDistPx = 1e6
+const (
+	// MaxDistPx caps stored distance estimates. Anything this far from the
+	// boundary is shaded identically, and the cap keeps values finite in float32.
+	MaxDistPx = 1e6
+
+	// Tolerances for deciding whether a reprojected pixel maps 1:1 to a source pixel.
+	reprojectScaleTol = 1e-6
+	reprojectPixelTol = 1e-4
+)
 
 // PixelSize returns the complex-plane height of one subpixel of buf.
 func (buf *FrameBuffer) PixelSize() float64 {
@@ -61,7 +70,7 @@ func (buf *FrameBuffer) IterStats() IterStats {
 	if buf == nil {
 		return st
 	}
-	nearLimit := float32(buf.MaxIter) * 0.75
+	nearLimit := float32(buf.MaxIter) * AutoIterNearLimitRatio
 	for i, v := range buf.Vals {
 		if buf.States[i] != PixelExact {
 			continue
@@ -78,6 +87,29 @@ func (buf *FrameBuffer) IterStats() IterStats {
 		}
 	}
 	return st
+}
+
+// LogEscapeSpread returns the 5th-to-95th percentile span of log2(smooth + 1)
+// across exact escaped pixels in buf, along with the number of escaped pixels.
+// Returns (0, count) if fewer than 32 escaped pixels are present.
+func (buf *FrameBuffer) LogEscapeSpread() (float64, int) {
+	if buf == nil {
+		return 0, 0
+	}
+	logs := make([]float64, 0, len(buf.Vals)/2)
+	for i, v := range buf.Vals {
+		if buf.States[i] == PixelExact && v >= 0 {
+			logs = append(logs, math.Log2(float64(v)+1.0))
+		}
+	}
+	n := len(logs)
+	if n < 32 {
+		return 0, n
+	}
+	slices.Sort(logs)
+	lo := logs[n*5/100]
+	hi := logs[min(n*95/100, n-1)]
+	return max(hi-lo, 0), n
 }
 
 // NewFrameBufferWithIter allocates a FrameBuffer sized (w x h) with an explicit iteration limit.
@@ -128,7 +160,7 @@ func (dst *FrameBuffer) ReprojectFrom(src *FrameBuffer) int {
 	srcDy := srcH / float64(src.H)
 	dstDx := dstW / float64(dst.W)
 	dstDy := dstH / float64(dst.H)
-	sameScale := math.Abs(dstDx/srcDx-1.0) < 1e-6 && math.Abs(dstDy/srcDy-1.0) < 1e-6
+	sameScale := math.Abs(dstDx/srcDx-1.0) < reprojectScaleTol && math.Abs(dstDy/srcDy-1.0) < reprojectScaleTol
 	// Distances are stored in pixels, so rescale them when the pixel size changes.
 	distScale := float32(srcDy / dstDy)
 
@@ -141,7 +173,7 @@ func (dst *FrameBuffer) ReprojectFrom(src *FrameBuffer) int {
 		ix := int(math.Round(fx))
 		if ix >= 0 && ix < src.W {
 			srcXIdx[x] = ix
-			srcXExact[x] = sameScale && math.Abs(fx-float64(ix)) < 1e-4
+			srcXExact[x] = sameScale && math.Abs(fx-float64(ix)) < reprojectPixelTol
 		} else {
 			srcXIdx[x] = -1
 		}
@@ -155,7 +187,7 @@ func (dst *FrameBuffer) ReprojectFrom(src *FrameBuffer) int {
 		if iy < 0 || iy >= src.H {
 			continue
 		}
-		yExact := sameScale && math.Abs(fy-float64(iy)) < 1e-4
+		yExact := sameScale && math.Abs(fy-float64(iy)) < reprojectPixelTol
 		dstRow := y * dst.W
 		srcRow := iy * src.W
 
@@ -185,6 +217,41 @@ func (dst *FrameBuffer) ReprojectFrom(src *FrameBuffer) int {
 			} else {
 				dst.States[dstIdx] = PixelApprox
 			}
+			populated++
+		}
+	}
+	return populated
+}
+
+// FillApproxFrom upscales a coarser same-viewport buffer src into dst, filling
+// only pixels that are not already PixelExact. Existing exact pixels (e.g. from
+// pan reuse or already-escaped pixels after an iteration boost) are preserved.
+func (dst *FrameBuffer) FillApproxFrom(src *FrameBuffer) int {
+	if dst == nil || src == nil || dst.W <= 0 || dst.H <= 0 || src.W <= 0 || src.H <= 0 {
+		return 0
+	}
+	distScale := float32(dst.H) / float32(src.H)
+	srcX := make([]int, dst.W)
+	for x := range dst.W {
+		srcX[x] = min((x*src.W)/dst.W, src.W-1)
+	}
+	populated := 0
+	for y := range dst.H {
+		iy := min((y*src.H)/dst.H, src.H-1)
+		dstRow := y * dst.W
+		srcRow := iy * src.W
+		for x := range dst.W {
+			dstIdx := dstRow + x
+			if dst.States[dstIdx] == PixelExact {
+				continue
+			}
+			srcIdx := srcRow + srcX[x]
+			if src.States[srcIdx] == PixelEmpty {
+				continue
+			}
+			dst.Vals[dstIdx] = src.Vals[srcIdx]
+			dst.Dists[dstIdx] = min(src.Dists[srcIdx]*distScale, MaxDistPx)
+			dst.States[dstIdx] = PixelApprox
 			populated++
 		}
 	}

@@ -16,20 +16,25 @@ const (
 	MinMaxIter     = 200
 	MaxMaxIter     = 50000
 
+	// Reference 80x24 terminal (48 half-block pixel rows) used to normalize
+	// effective resolution in PixelDepth.
+	refCols = 80
+	refRows = 48
+
 	// RefPixelSize is the complex-plane height of one half-block pixel in the
-	// default view (imaginary span 2.0) on an 80x24 terminal (48 pixel rows).
-	RefPixelSize = 2.0 / 48.0
+	// default view on the reference 80x24 terminal.
+	RefPixelSize = (DefaultY1 - DefaultY0) / float64(refRows)
 
 	// IterDoublingDecades is how many decades of magnification (relative to
 	// RefPixelSize) double the base iteration limit: 500 at 1x, 1000 at 10^4,
 	// 2000 at 10^8, 4000 at 10^12, 16000 at 10^20.
 	IterDoublingDecades = 4.0
 
-	// AutoIterNearLimitFrac is the fraction of pixels allowed to escape in the
-	// top quarter of the iteration range before the limit is considered too low.
-	// Pixels escaping that close to the limit imply many neighbors that would
-	// escape just beyond it and are being wrongly painted as interior.
-	AutoIterNearLimitFrac = 0.003
+	// AutoIterNearLimitRatio and AutoIterNearLimitFrac govern auto-boosting:
+	// if more than AutoIterNearLimitFrac of pixels escape above
+	// AutoIterNearLimitRatio of the limit (the top quarter), the limit is too low.
+	AutoIterNearLimitRatio = 0.75
+	AutoIterNearLimitFrac  = 0.003
 
 	// BailoutSq is the squared escape radius (16² = 256). Using a larger bailout
 	// than the minimum required 4 (|z| > 2) makes the continuous normalized
@@ -54,7 +59,7 @@ const (
 // Non-positive dimensions fall back to the 80x48-pixel reference resolution.
 func PixelDepth(vp Viewport, w, h int) float64 {
 	if w <= 0 || h <= 0 {
-		w, h = 80, 48
+		w, h = refCols, refRows
 	}
 	pixel := vp.SpanY / float64(h)
 	if px := vp.SpanX / float64(w); px > 0 && px < pixel {

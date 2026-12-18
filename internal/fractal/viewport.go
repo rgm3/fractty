@@ -9,10 +9,12 @@ import (
 )
 
 const (
-	DefaultX0 = -2.0
-	DefaultX1 = 1.0
-	DefaultY0 = -1.0
-	DefaultY1 = 1.0
+	DefaultX0       = -2.2
+	DefaultX1       = 1.0
+	DefaultY0       = -1.25
+	DefaultY1       = 1.25
+	DefaultCenterRe = (DefaultX0 + DefaultX1) / 2.0
+	DefaultCenterIm = (DefaultY0 + DefaultY1) / 2.0
 
 	MinViewportSpan   = 1e-28
 	DeepZoomThreshold = 1e-12
@@ -61,12 +63,16 @@ func NewViewport(x0, x1, y0, y1 float64) Viewport {
 	return vp
 }
 
-// DefaultViewport returns the canonical Mandelbrot bounds [-2, 1] x [-1, 1].
+// DefaultViewport returns the default Mandelbrot bounds [-2.2, 1.0] x [-1.25, 1.25].
 func DefaultViewport() Viewport {
 	return NewViewport(DefaultX0, DefaultX1, DefaultY0, DefaultY1)
 }
 
-// DefaultViewportForSize fits the canonical Mandelbrot bounds [-2, 1] x [-1, 1]
+func screenAspectRatio(w, h int, charAspect float64) float64 {
+	return (float64(w) / float64(h)) * charAspect
+}
+
+// DefaultViewportForSize fits the default Mandelbrot bounds [-2.2, 1.0] x [-1.25, 1.25]
 // into a (w x h) terminal with character cell aspect ratio charAspect (cellWidth / cellHeight)
 // without stretching either axis.
 func DefaultViewportForSize(w, h int, charAspect float64) Viewport {
@@ -74,7 +80,7 @@ func DefaultViewportForSize(w, h int, charAspect float64) Viewport {
 	if w <= 0 || h <= 0 || charAspect <= 0 {
 		return base
 	}
-	screenAspect := (float64(w) / float64(h)) * charAspect
+	screenAspect := screenAspectRatio(w, h, charAspect)
 	baseAspect := base.Width() / base.Height()
 
 	if screenAspect >= baseAspect {
@@ -84,15 +90,15 @@ func DefaultViewportForSize(w, h int, charAspect float64) Viewport {
 }
 
 // ViewportFromCenterZoom creates a Viewport centered at (re, im) with the given
-// magnification factor relative to the default vertical span of 2.0.
+// magnification factor relative to the default vertical span.
 func ViewportFromCenterZoom(re, im, zoom float64, w, h int, charAspect float64) Viewport {
 	if zoom <= 0 {
 		zoom = 1.0
 	}
-	spanY := min(max(2.0/zoom, MinViewportSpan), MaxViewportSpan)
+	spanY := min(max((DefaultY1-DefaultY0)/zoom, MinViewportSpan), MaxViewportSpan)
 	screenAspect := 1.5
 	if w > 0 && h > 0 && charAspect > 0 {
-		screenAspect = (float64(w) / float64(h)) * charAspect
+		screenAspect = screenAspectRatio(w, h, charAspect)
 	}
 	spanX := max(spanY*screenAspect, MinViewportSpan)
 	return NewViewportCenter(DDFromFloat(re), DDFromFloat(im), spanX, spanY)
@@ -108,12 +114,12 @@ func (v Viewport) Height() float64 {
 	return v.SpanY
 }
 
-// Zoom returns the magnification relative to the default vertical span of 2.0.
+// Zoom returns the magnification relative to the default vertical span.
 func (v Viewport) Zoom() float64 {
 	if v.SpanY <= 0 {
 		return 1.0
 	}
-	return 2.0 / v.SpanY
+	return (DefaultY1 - DefaultY0) / v.SpanY
 }
 
 // FormatStatus formats the viewport's center coordinate and zoom magnification
@@ -150,7 +156,7 @@ func (v Viewport) WithAspect(w, h int, charAspect float64) Viewport {
 	if w <= 0 || h <= 0 || charAspect <= 0 {
 		return v
 	}
-	screenAspect := (float64(w) / float64(h)) * charAspect
+	screenAspect := screenAspectRatio(w, h, charAspect)
 	return NewViewportCenter(v.CX, v.CY, v.Height()*screenAspect, v.Height())
 }
 
@@ -186,7 +192,7 @@ func (v Viewport) ZoomToBox(x0, y0, x1, y1, w, h int, charAspect float64) Viewpo
 
 	screenAspect := v.SpanX / v.SpanY
 	if charAspect > 0 {
-		screenAspect = (float64(w) / float64(h)) * charAspect
+		screenAspect = screenAspectRatio(w, h, charAspect)
 	}
 
 	newW, newH := boxW, boxH
@@ -334,4 +340,142 @@ func PanViewport(vp Viewport, dirX, dirY, w, h int) Viewport {
 		return vp.PannedByCells(-dirX*PanStepCells(w), -dirY*PanStepCells(h), w, h)
 	}
 	return vp.PannedByFraction(float64(dirX)*PanStepFraction, float64(dirY)*PanStepFraction)
+}
+
+// InterpolateViewport smoothly interpolates between from and to at progress t in [0, 1].
+// It uses smoothstep easing with exponential zoom and zoom-coupled center panning
+// so the target stays visually centered as magnification changes.
+func InterpolateViewport(from, to Viewport, t float64) Viewport {
+	if t <= 0 {
+		return from
+	}
+	if t >= 1 {
+		return to
+	}
+	e := t * t * (3.0 - 2.0*t)
+	spanY := from.SpanY * math.Pow(to.SpanY/from.SpanY, e)
+	aspect := 1.0
+	if to.SpanY > 0 {
+		aspect = to.SpanX / to.SpanY
+	}
+	spanX := spanY * aspect
+
+	u := e
+	denom := from.SpanY - to.SpanY
+	if math.Abs(denom) > 1e-15*max(from.SpanY, to.SpanY) {
+		u = min(max((from.SpanY-spanY)/denom, 0.0), 1.0)
+		// Bias panning to happen while zoomed out: when zooming in, pan toward
+		// the destination slightly earlier; when zooming out, stay centered on
+		// the origin slightly longer. This avoids zooming into empty interior
+		// regions (like the main cardioid) while crossing them.
+		if from.SpanY > to.SpanY {
+			u = math.Pow(u, 0.75)
+		} else {
+			u = math.Pow(u, 1.25)
+		}
+	}
+
+	cx := DDAdd(from.CX, DDMul(DDSub(to.CX, from.CX), DDFromFloat(u)))
+	cy := DDAdd(from.CY, DDMul(DDSub(to.CY, from.CY), DDFromFloat(u)))
+	return NewViewportCenter(cx, cy, spanX, spanY)
+}
+
+// OverviewViewport returns an orientation viewport that frames both from and to:
+//   - If to's center is already inside from, it zooms out only slightly (1.35x,
+//     capped at the default view) instead of pulling all the way out.
+//   - If to is outside from, it frames both locations with margin, snapping to
+//     the full default view whenever crossing a wide span or the interior of the
+//     main cardioid / period-2 bulb so the camera never pauses over empty space.
+func OverviewViewport(from, to Viewport, w, h int, charAspect float64) Viewport {
+	def := DefaultViewportForSize(w, h, charAspect)
+	aspect := def.SpanX / def.SpanY
+	if from.SpanY > 0 && from.SpanX > 0 {
+		aspect = from.SpanX / from.SpanY
+	}
+
+	toX, toY := to.CX.Float64(), to.CY.Float64()
+	fromX, fromY := from.CX.Float64(), from.CY.Float64()
+
+	// If destination is already within the current viewport, only zoom out a
+	// little bit (or stay put if already at/wider than default or deeper than from).
+	inCurrentView := toX >= from.X0 && toX <= from.X1 && toY >= from.Y0 && toY <= from.Y1
+	if inCurrentView {
+		if from.SpanY >= def.SpanY*0.95 || from.SpanY <= to.SpanY*1.1 {
+			return from
+		}
+		spanY := min(from.SpanY*1.35, def.SpanY)
+		cx := DDAdd(from.CX, DDMul(DDSub(to.CX, from.CX), DDFromFloat(0.25)))
+		cy := DDAdd(from.CY, DDMul(DDSub(to.CY, from.CY), DDFromFloat(0.25)))
+		return NewViewportCenter(cx, cy, spanY*aspect, spanY)
+	}
+
+	dx := math.Abs(toX - fromX)
+	dy := math.Abs(toY - fromY)
+	midX := (fromX + toX) / 2.0
+	midY := (fromY + toY) / 2.0
+
+	needSpanY := max(dy*2.2, (dx*2.2)/aspect)
+	needSpanY = max(needSpanY, max(from.SpanY*1.5, to.SpanY*1.5))
+
+	// Both inside default view: use a local overview if the two points are close
+	// and not crossing empty interior; otherwise snap to the full default view.
+	bothInDef := fromX >= def.X0 && fromX <= def.X1 && fromY >= def.Y0 && fromY <= def.Y1 &&
+		toX >= def.X0 && toX <= def.X1 && toY >= def.Y0 && toY <= def.Y1 &&
+		from.SpanY <= def.SpanY && to.SpanY <= def.SpanY
+	if bothInDef {
+		if needSpanY >= def.SpanY*0.55 || inMainCardioidOrBulb(midX, midY) {
+			return def
+		}
+		return NewViewportCenter(DDFromFloat(midX), DDFromFloat(midY), needSpanY*aspect, needSpanY)
+	}
+
+	minX := min(def.X0, min(fromX, toX))
+	maxX := max(def.X1, max(fromX, toX))
+	minY := min(def.Y0, min(fromY, toY))
+	maxY := max(def.Y1, max(fromY, toY))
+
+	spanY := max(maxY-minY, max(def.SpanY, needSpanY))
+	spanX := max(maxX-minX, spanY*aspect)
+	spanY = min(max(spanY, spanX/aspect), MaxViewportSpan)
+	spanX = spanY * aspect
+	cx := DDFromFloat((minX + maxX) / 2.0)
+	cy := DDFromFloat((minY + maxY) / 2.0)
+	return NewViewportCenter(cx, cy, spanX, spanY)
+}
+
+// FlightViewport computes the camera viewport at progress t in [0, 1] for a
+// 3-phase bookmark flight: zoom out to overview, pause briefly to orient, then
+// zoom into the destination. Zoom-out and zoom-in durations are allocated
+// proportionally to their log-zoom distances so apparent zoom speed stays
+// consistent. If already zoomed out to overview or wider, it flies directly
+// from from to to.
+func FlightViewport(from, overview, to Viewport, t float64) Viewport {
+	if t <= 0 {
+		return from
+	}
+	if t >= 1 {
+		return to
+	}
+	if from.SpanY >= overview.SpanY*0.95 {
+		return InterpolateViewport(from, to, t)
+	}
+	const (
+		pauseFrac = 0.06
+		moveFrac  = 1.0 - pauseFrac
+	)
+	outLog := max(math.Log(overview.SpanY/from.SpanY), 0)
+	inLog := max(math.Log(overview.SpanY/to.SpanY), 0)
+	zoomOutEnd := moveFrac * 0.5
+	if outLog+inLog > 0 {
+		zoomOutEnd = moveFrac * min(max(outLog/(outLog+inLog), 0.15), 0.75)
+	}
+	pauseEnd := zoomOutEnd + pauseFrac
+	switch {
+	case t < zoomOutEnd:
+		return InterpolateViewport(from, overview, t/zoomOutEnd)
+	case t <= pauseEnd:
+		return overview
+	default:
+		return InterpolateViewport(overview, to, (t-pauseEnd)/(1.0-pauseEnd))
+	}
 }

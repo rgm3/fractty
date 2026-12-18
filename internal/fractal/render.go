@@ -4,8 +4,10 @@
 package fractal
 
 import (
+	"cmp"
 	"math"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -14,11 +16,17 @@ import (
 const (
 	ProgressiveFlushInterval = 33 * time.Millisecond
 	RenderTileSize           = 24
+	minSubRectSize           = 4
+	ssChunkSize              = 64
 
 	// EdgeDistPx flags escaped pixels closer than this many pixels to the set
 	// boundary (by distance estimate) for supersampling: a filament passes
 	// through or right next to them, so a single sample is unreliable.
 	EdgeDistPx = 1.0
+
+	// edgeLogGradThreshold flags neighboring escaped pixels whose log2(smooth+1)
+	// values jump by more than this amount (steep palette gradient) for 2x2 SS.
+	edgeLogGradThreshold = 0.35
 )
 
 // pixelEvaluator evaluates subpixels of a (w x h)-pixel rendering of vp,
@@ -73,6 +81,102 @@ func (p pixelSpan) set(idx int, v, d float32) {
 	p.vals[idx] = v
 	p.dists[idx] = d
 	p.states[idx] = PixelExact
+}
+
+func (p pixelSpan) copyRectFrom(dstStride, dstX, dstY int, src pixelSpan, srcStride, srcX, srcY, w, h int) {
+	for y := range h {
+		dstOff := (dstY+y)*dstStride + dstX
+		srcOff := (srcY+y)*srcStride + srcX
+		copy(p.vals[dstOff:dstOff+w], src.vals[srcOff:srcOff+w])
+		copy(p.dists[dstOff:dstOff+w], src.dists[srcOff:srcOff+w])
+		copy(p.states[dstOff:dstOff+w], src.states[srcOff:srcOff+w])
+	}
+}
+
+// evalBorderAndFillIfUniform evaluates the perimeter of [x0,x1) x [y0,y1) in px.
+// If every perimeter pixel is in the set (convergent), it flood-fills the strict
+// interior with SmoothConverged and returns true.
+func evalBorderAndFillIfUniform(
+	ev pixelEvaluator,
+	baseX, baseY, stride int,
+	px pixelSpan,
+	x0, y0, x1, y1 int,
+	computed *int, dirty *bool, maybeFlush func(bool),
+) bool {
+	allConvergent := true
+	evalBorder := func(x, y int) {
+		idx := y*stride + x
+		if px.states[idx] != PixelExact {
+			v, d := ev.at(baseX+x, baseY+y)
+			px.set(idx, v, d)
+			*computed++
+			*dirty = true
+		}
+		if px.vals[idx] >= 0 {
+			allConvergent = false
+		}
+	}
+	for x := x0; x < x1; x++ {
+		evalBorder(x, y0)
+		evalBorder(x, y1-1)
+	}
+	for y := y0 + 1; y < y1-1; y++ {
+		evalBorder(x0, y)
+		evalBorder(x1-1, y)
+	}
+	if maybeFlush != nil {
+		maybeFlush(false)
+	}
+	if !allConvergent {
+		return false
+	}
+	for y := y0 + 1; y < y1-1; y++ {
+		row := y * stride
+		for x := x0 + 1; x < x1-1; x++ {
+			idx := row + x
+			if px.states[idx] != PixelExact {
+				px.set(idx, SmoothConverged, 0)
+				*dirty = true
+			}
+		}
+	}
+	return true
+}
+
+// partitionInteriorTiles splits the strict interior of buf into RenderTileSize
+// tiles that still have non-exact pixels, ordered from the viewport center outward.
+func partitionInteriorTiles(buf *FrameBuffer) []tileRect {
+	var tiles []tileRect
+	for ty := 1; ty < buf.H-1; ty += RenderTileSize {
+		y1 := min(ty+RenderTileSize, buf.H-1)
+		for tx := 1; tx < buf.W-1; tx += RenderTileSize {
+			x1 := min(tx+RenderTileSize, buf.W-1)
+			needsWork := false
+			for y := ty; y < y1 && !needsWork; y++ {
+				row := y * buf.W
+				for x := tx; x < x1; x++ {
+					if buf.States[row+x] != PixelExact {
+						needsWork = true
+						break
+					}
+				}
+			}
+			if needsWork {
+				tiles = append(tiles, tileRect{x0: tx, y0: ty, x1: x1, y1: y1})
+			}
+		}
+	}
+	cx := float64(buf.W) * 0.5
+	cy := float64(buf.H) * 0.5
+	tileDist2 := func(t tileRect) float64 {
+		dx := float64(t.x0+t.x1)*0.5 - cx
+		dy := float64(t.y0+t.y1)*0.5 - cy
+		return dx*dx + dy*dy
+	}
+	slices.SortFunc(tiles, func(a, b tileRect) int {
+		return cmp.Compare(tileDist2(a), tileDist2(b))
+	})
+	return tiles
 }
 
 type tileRect struct {
@@ -131,7 +235,7 @@ func RefineBufferParallel(buf *FrameBuffer, workers int, flush func(), isCancell
 	full := pixelSpan{vals: buf.Vals, dists: buf.Dists, states: buf.States}
 
 	// Small buffers or single-core: run directly on the calling goroutine.
-	if workers == 1 || buf.W <= 4 || buf.H <= 4 {
+	if workers == 1 || buf.W <= minSubRectSize || buf.H <= minSubRectSize {
 		completed := refineSubRect(ev, 0, 0, buf.W, full, 0, 0, buf.W, buf.H, &computed, &dirty, maybeFlush, isCancelled)
 		maybeFlush(true)
 		return completed, computed
@@ -143,65 +247,12 @@ func RefineBufferParallel(buf *FrameBuffer, workers int, flush func(), isCancell
 
 	// Fast top-level perimeter check: if the entire viewport is inside a black region,
 	// fill the interior immediately without spawning tile workers.
-	allConvergent := true
-	evalBorder := func(x, y int) {
-		idx := y*buf.W + x
-		if buf.States[idx] != PixelExact {
-			v, d := ev.at(x, y)
-			full.set(idx, v, d)
-			computed++
-			dirty = true
-		}
-		if buf.Vals[idx] >= 0 {
-			allConvergent = false
-		}
-	}
-	for x := range buf.W {
-		evalBorder(x, 0)
-		evalBorder(x, buf.H-1)
-	}
-	for y := 1; y < buf.H-1; y++ {
-		evalBorder(0, y)
-		evalBorder(buf.W-1, y)
-	}
-
-	if allConvergent {
-		for y := 1; y < buf.H-1; y++ {
-			row := y * buf.W
-			for x := 1; x < buf.W-1; x++ {
-				idx := row + x
-				if buf.States[idx] != PixelExact {
-					full.set(idx, SmoothConverged, 0)
-					dirty = true
-				}
-			}
-		}
+	if evalBorderAndFillIfUniform(ev, 0, 0, buf.W, full, 0, 0, buf.W, buf.H, &computed, &dirty, nil) {
 		maybeFlush(true)
 		return true, computed
 	}
 
-	// Partition the strict interior into tiles, skipping tiles that are already 100% exact.
-	var tiles []tileRect
-	for ty := 1; ty < buf.H-1; ty += RenderTileSize {
-		y1 := min(ty+RenderTileSize, buf.H-1)
-		for tx := 1; tx < buf.W-1; tx += RenderTileSize {
-			x1 := min(tx+RenderTileSize, buf.W-1)
-			needsWork := false
-			for y := ty; y < y1 && !needsWork; y++ {
-				row := y * buf.W
-				for x := tx; x < x1; x++ {
-					if buf.States[row+x] != PixelExact {
-						needsWork = true
-						break
-					}
-				}
-			}
-			if needsWork {
-				tiles = append(tiles, tileRect{x0: tx, y0: ty, x1: x1, y1: y1})
-			}
-		}
-	}
-
+	tiles := partitionInteriorTiles(buf)
 	if len(tiles) == 0 {
 		maybeFlush(true)
 		return true, computed
@@ -226,13 +277,7 @@ func RefineBufferParallel(buf *FrameBuffer, workers int, flush func(), isCancell
 			dists:  make([]float32, tw*th),
 			states: make([]PixelState, tw*th),
 		}
-		for y := range th {
-			srcOff := (r.y0+y)*buf.W + r.x0
-			dstOff := y * tw
-			copy(local.vals[dstOff:dstOff+tw], buf.Vals[srcOff:srcOff+tw])
-			copy(local.dists[dstOff:dstOff+tw], buf.Dists[srcOff:srcOff+tw])
-			copy(local.states[dstOff:dstOff+tw], buf.States[srcOff:srcOff+tw])
-		}
+		local.copyRectFrom(tw, 0, 0, full, buf.W, r.x0, r.y0, tw, th)
 		tasks[i] = tileTask{rect: r, px: local}
 	}
 
@@ -279,13 +324,7 @@ func RefineBufferParallel(buf *FrameBuffer, workers int, flush func(), isCancell
 		computed += res.computed
 		r := res.rect
 		tw, th := r.x1-r.x0, r.y1-r.y0
-		for y := range th {
-			dstOff := (r.y0+y)*buf.W + r.x0
-			srcOff := y * tw
-			copy(buf.Vals[dstOff:dstOff+tw], res.px.vals[srcOff:srcOff+tw])
-			copy(buf.Dists[dstOff:dstOff+tw], res.px.dists[srcOff:srcOff+tw])
-			copy(buf.States[dstOff:dstOff+tw], res.px.states[srcOff:srcOff+tw])
-		}
+		full.copyRectFrom(buf.W, r.x0, r.y0, res.px, tw, 0, 0, tw, th)
 		if res.computed > 0 {
 			dirty = true
 		}
@@ -315,20 +354,16 @@ func refineSubRect(
 		return true
 	}
 
-	evalInto := func(lx, ly int) {
-		v, d := ev.at(baseX+lx, baseY+ly)
-		px.set(ly*stride+lx, v, d)
-		*computed++
-		*dirty = true
-	}
-
 	// Small rectangles: compute remaining non-exact pixels directly.
-	if w <= 4 || h <= 4 {
+	if w <= minSubRectSize || h <= minSubRectSize {
 		for y := y0; y < y1; y++ {
 			row := y * stride
 			for x := x0; x < x1; x++ {
 				if px.states[row+x] != PixelExact {
-					evalInto(x, y)
+					v, d := ev.at(baseX+x, baseY+y)
+					px.set(row+x, v, d)
+					*computed++
+					*dirty = true
 				}
 			}
 		}
@@ -338,42 +373,9 @@ func refineSubRect(
 		return true
 	}
 
-	// Evaluate the rectangle perimeter and check if every border pixel is in the set (black).
-	// Because the Mandelbrot set is simply connected (no holes), an all-convergent boundary
-	// guarantees the entire interior converges too.
-	allConvergent := true
-	evalBorder := func(x, y int) {
-		idx := y*stride + x
-		if px.states[idx] != PixelExact {
-			evalInto(x, y)
-		}
-		if px.vals[idx] >= 0 {
-			allConvergent = false
-		}
-	}
-	for x := x0; x < x1; x++ {
-		evalBorder(x, y0)
-		evalBorder(x, y1-1)
-	}
-	for y := y0 + 1; y < y1-1; y++ {
-		evalBorder(x0, y)
-		evalBorder(x1-1, y)
-	}
-	if maybeFlush != nil {
-		maybeFlush(false)
-	}
-
-	if allConvergent {
-		for y := y0 + 1; y < y1-1; y++ {
-			row := y * stride
-			for x := x0 + 1; x < x1-1; x++ {
-				idx := row + x
-				if px.states[idx] != PixelExact {
-					px.set(idx, SmoothConverged, 0)
-					*dirty = true
-				}
-			}
-		}
+	// Evaluate the rectangle perimeter; if every border pixel is in the set,
+	// flood-fill the interior without iterating.
+	if evalBorderAndFillIfUniform(ev, baseX, baseY, stride, px, x0, y0, x1, y1, computed, dirty, maybeFlush) {
 		return true
 	}
 
@@ -417,7 +419,7 @@ func isEdgePixel(buf *FrameBuffer, x, y int) bool {
 			return true
 		}
 		if v >= 0 && nv >= 0 {
-			if math.Abs(lv-math.Log2(float64(nv)+1.0)) > 0.35 {
+			if math.Abs(lv-math.Log2(float64(nv)+1.0)) > edgeLogGradThreshold {
 				return true
 			}
 		}
@@ -453,7 +455,18 @@ func SupersampleEdges(buf *FrameBuffer, workers int, flush func(), isCancelled f
 		return true, 0
 	}
 
-	const chunkSize = 64
+	// Supersample edges from the viewport center outward.
+	cx := float64(buf.W) * 0.5
+	cy := float64(buf.H) * 0.5
+	edgeDist2 := func(idx int) float64 {
+		dx := float64(idx%buf.W) + 0.5 - cx
+		dy := float64(idx/buf.W) + 0.5 - cy
+		return dx*dx + dy*dy
+	}
+	slices.SortFunc(edges, func(a, b int) int {
+		return cmp.Compare(edgeDist2(a), edgeDist2(b))
+	})
+
 	type ssChunk struct {
 		indices   []int
 		samples   [][4]float32
@@ -461,7 +474,7 @@ func SupersampleEdges(buf *FrameBuffer, workers int, flush func(), isCancelled f
 		completed bool
 	}
 
-	numChunks := (len(edges) + chunkSize - 1) / chunkSize
+	numChunks := (len(edges) + ssChunkSize - 1) / ssChunkSize
 	workers = min(workers, numChunks)
 
 	ev := newPixelEvaluator(buf)
@@ -479,8 +492,8 @@ func SupersampleEdges(buf *FrameBuffer, workers int, flush func(), isCancelled f
 				if cIdx >= numChunks {
 					return
 				}
-				start := cIdx * chunkSize
-				end := min(start+chunkSize, len(edges))
+				start := cIdx * ssChunkSize
+				end := min(start+ssChunkSize, len(edges))
 				subIdx := edges[start:end]
 				out := make([][4]float32, len(subIdx))
 				outD := make([][4]float32, len(subIdx))
