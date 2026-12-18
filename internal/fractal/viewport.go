@@ -447,8 +447,8 @@ func OverviewViewport(from, to Viewport, w, h int, charAspect float64) Viewport 
 // 3-phase bookmark flight: zoom out to overview, pause briefly to orient, then
 // zoom into the destination. Zoom-out and zoom-in durations are allocated
 // proportionally to their log-zoom distances so apparent zoom speed stays
-// consistent. If already zoomed out to overview or wider, it flies directly
-// from from to to.
+// consistent. If already starting or ending at the overview (or wider), it
+// flies directly from from to to without stalling.
 func FlightViewport(from, overview, to Viewport, t float64) Viewport {
 	if t <= 0 {
 		return from
@@ -456,7 +456,7 @@ func FlightViewport(from, overview, to Viewport, t float64) Viewport {
 	if t >= 1 {
 		return to
 	}
-	if from.SpanY >= overview.SpanY*0.95 {
+	if from.SpanY >= overview.SpanY*0.95 || to.SpanY >= overview.SpanY*0.95 {
 		return InterpolateViewport(from, to, t)
 	}
 	const (

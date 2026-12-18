@@ -235,6 +235,7 @@ func (s *State) AdjustForResize(w, h int) {
 		s.vp = s.vp.WithAspect(w, h, s.charAspect)
 	}
 	if s.animActive {
+		s.animFrom = s.animFrom.WithAspect(w, h, s.charAspect)
 		s.animOverview = s.animOverview.WithAspect(w, h, s.charAspect)
 		s.animTo = s.animTo.WithAspect(w, h, s.charAspect)
 	}
@@ -483,6 +484,23 @@ func bookmarkFlightDuration(from, overview, to fractal.Viewport) time.Duration {
 	return min(max(d, bookmarkAnimMinDuration), bookmarkAnimMaxDuration)
 }
 
+// AdvanceAnimation updates the live viewport and color scale as each flight
+// frame is presented (without bumping generation), so user input mid-flight
+// takes over smoothly from the current camera position instead of snapping back
+// to where the flight started.
+func (s *State) AdvanceAnimation(animID uint64, frameVP fractal.Viewport, frameColorScale float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.animActive || s.animID != animID {
+		return
+	}
+	s.vp = frameVP
+	if frameColorScale > 0 {
+		s.autoColorScale = frameColorScale
+		s.autoColorSpanY = frameVP.SpanY
+	}
+}
+
 // FinishAnimation completes an active bookmark flight if animID still matches,
 // snapping the viewport to the exact destination and bumping the generation so
 // the final frame renders at full quality.
@@ -540,13 +558,16 @@ func (s *State) UpdateAutoColorScale(gen uint64, buf *fractal.FrameBuffer) {
 		return
 	}
 	target := palette.AutoColorScaleForSpread(buf.VP.SpanX, buf.VP.SpanY, spread)
+	s.autoColorSpanY = buf.VP.SpanY
+	if s.autoColorScale > 0 && math.Abs(target/s.autoColorScale-1.0) < colorDeadband {
+		return
+	}
 	next := target
 	if zoomRatio > 1.0/smallZoomRatio && zoomRatio < smallZoomRatio && s.autoColorScale > 0 {
 		next = s.autoColorScale * math.Pow(target/s.autoColorScale, smallZoomBlend)
-	}
-	s.autoColorSpanY = buf.VP.SpanY
-	if s.autoColorScale > 0 && math.Abs(next/s.autoColorScale-1.0) < colorDeadband {
-		return
+		if math.Abs(next/target-1.0) < colorDeadband {
+			next = target
+		}
 	}
 	s.autoColorScale = next
 }

@@ -152,6 +152,9 @@ func DistanceEstimate(magSq, dzRe, dzIm float64) float64 {
 	if dz == 0 {
 		return math.Inf(1)
 	}
+	if math.IsNaN(dz) || math.IsInf(dz, 1) {
+		return 0
+	}
 	return math.Sqrt(magSq) * 0.5 * math.Log(magSq) / dz
 }
 

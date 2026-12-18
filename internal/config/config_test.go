@@ -66,4 +66,15 @@ func TestParseFlags(t *testing.T) {
 	if _, err := ParseFlags([]string{"--bg", "grey"}, &stderr); err == nil {
 		t.Fatalf("expected error on invalid --bg")
 	}
+	for _, badArgs := range [][]string{
+		{"--color", "banana"},
+		{"--center", "NaN,0"},
+		{"--zoom", "-5"},
+		{"--zoom", "Inf"},
+		{"--iter", "-10"},
+	} {
+		if _, err := ParseFlags(badArgs, &stderr); err == nil {
+			t.Fatalf("ParseFlags(%v) expected error", badArgs)
+		}
+	}
 }

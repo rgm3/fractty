@@ -83,6 +83,9 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
 		if s.showBookmarks {
 			return s.handleBookmarkRuneLocked(str, w, h)
 		}
+		if s.showHelp {
+			return s.handleHelpRuneLocked(str)
+		}
 		switch str {
 		case "?", "h", "H":
 			s.showHelp = !s.showHelp
@@ -149,6 +152,9 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
 			}
 		}
 	case tcell.KeyUp:
+		if s.showHelp {
+			return false, false
+		}
 		if s.showBookmarks {
 			n := len(config.BuiltinBookmarks)
 			if n > 0 {
@@ -160,6 +166,9 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
 		s.showViewStatusLocked()
 		vpChanged = true
 	case tcell.KeyDown:
+		if s.showHelp {
+			return false, false
+		}
 		if s.showBookmarks {
 			n := len(config.BuiltinBookmarks)
 			if n > 0 {
@@ -171,22 +180,41 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
 		s.showViewStatusLocked()
 		vpChanged = true
 	case tcell.KeyLeft:
+		if s.showHelp || s.showBookmarks {
+			return false, false
+		}
 		s.vp = fractal.PanViewport(s.vp, -stepMult, 0, w, h)
 		s.showViewStatusLocked()
 		vpChanged = true
 	case tcell.KeyRight:
+		if s.showHelp || s.showBookmarks {
+			return false, false
+		}
 		s.vp = fractal.PanViewport(s.vp, stepMult, 0, w, h)
 		s.showViewStatusLocked()
 		vpChanged = true
 	case tcell.KeyHome:
+		if s.showHelp {
+			return false, false
+		}
+		if s.showBookmarks {
+			s.bookmarkIdx = 0
+			return true, false
+		}
 		if len(config.BuiltinBookmarks) > 0 {
 			s.bookmarkIdx = 0
 			s.startBookmarkAnimationLocked(config.BuiltinBookmarks[0], w, h)
 			return true, false
 		}
 	case tcell.KeyPgUp:
+		if s.showHelp || s.showBookmarks {
+			return false, false
+		}
 		vpChanged, uiChanged = s.applyZoomInLocked(s.vp.ZoomAtCenter(1.0 / keyZoomFactor))
 	case tcell.KeyPgDn:
+		if s.showHelp || s.showBookmarks {
+			return false, false
+		}
 		vpChanged, uiChanged = s.applyZoomOutLocked(s.vp.ZoomAtCenter(keyZoomFactor))
 	}
 
@@ -197,6 +225,21 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
 		s.gen.Add(1)
 	}
 	return vpChanged || uiChanged, false
+}
+
+func (s *State) handleHelpRuneLocked(str string) (bool, bool) {
+	switch str {
+	case "?", "h", "H", " ":
+		s.showHelp = false
+		return true, false
+	case "b", "B":
+		s.showHelp = false
+		s.showBookmarks = true
+		return true, false
+	case "q":
+		return false, true
+	}
+	return false, false
 }
 
 func (s *State) handleBookmarkRuneLocked(str string, w, h int) (bool, bool) {

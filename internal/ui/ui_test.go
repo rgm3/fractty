@@ -354,6 +354,15 @@ func TestHelpOverlayToggleAndDismissal(t *testing.T) {
 		t.Fatalf("expected 'h' to open help: redraw=%v quit=%v visible=%v", redraw, quit, app.HelpVisible())
 	}
 
+	// Stray navigation/number keys while help is open do not mutate the viewport behind the dialog.
+	helpVP := app.ViewportSnapshot()
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "+", tcell.ModNone), w, h)
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "1", tcell.ModNone), w, h)
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRight, "", tcell.ModNone), w, h)
+	if app.ViewportSnapshot() != helpVP || app.Snapshot().Animating {
+		t.Fatalf("expected stray keys while help is open not to mutate viewport")
+	}
+
 	// Esc dismisses help instead of quitting.
 	redraw, quit = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone), w, h)
 	if !redraw || quit || app.HelpVisible() {
@@ -876,6 +885,14 @@ func TestBookmarksOverlayAndAnimation(t *testing.T) {
 	if !snap9.Animating || snap9.Overlay.BookmarkIdx != 9 {
 		t.Fatalf("expected direct '9' to animate to bookmark 9: animating=%v idx=%d", snap9.Animating, snap9.Overlay.BookmarkIdx)
 	}
+
+	// Mid-flight AdvanceAnimation lets user takeover continue from the live frame rather than snapping back.
+	midVP := fractal.FlightViewport(snap9.AnimFrom, snap9.AnimOverview, snap9.AnimTo, 0.5)
+	app.AdvanceAnimation(snap9.AnimID, midVP, 3.0)
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRight, "", tcell.ModNone), w, h)
+	if app.Snapshot().Animating || !almostEqual(app.ViewportSnapshot().SpanY, midVP.SpanY) {
+		t.Fatalf("expected mid-flight pan to continue from live midVP SpanY=%v, got %v", midVP.SpanY, app.ViewportSnapshot().SpanY)
+	}
 }
 
 func TestColorDensityGentleRepeatRamp(t *testing.T) {
@@ -1007,13 +1024,32 @@ func TestAutoColorScaleAdaptsToSpreadAndStaysPanInvariant(t *testing.T) {
 		t.Fatalf("small zoom AutoColorScale = %v, want damped between 1.0 and %v", damped, boosted)
 	}
 
+	// Repeated small zoom steps where target == 1.0 converge cleanly to exact 1.0 without getting stuck above the deadband.
+	app.mu.Lock()
+	app.vp = fractal.DefaultViewportForSize(w, h, fractal.DefaultCharAspect)
+	app.autoColorSpanY = app.vp.SpanY
+	app.mu.Unlock()
+	for range 12 {
+		app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "-", tcell.ModNone), w, h)
+		vp := app.ViewportSnapshot()
+		b := fractal.NewFrameBufferWithIter(w, h*2, vp, 500)
+		for i := range b.Vals {
+			b.States[i] = fractal.PixelExact
+			b.Vals[i] = float32(int(1) << (i % 10)) // ~8-9 octave spread -> target 1.0
+		}
+		app.UpdateAutoColorScale(app.Generation(), b)
+	}
+	if got := app.OverlaySnapshot().AutoColorScale; got != 1.0 {
+		t.Fatalf("AutoColorScale after zooming out = %v, want exact 1.0", got)
+	}
+
 	// Probing seahorse-deep ahead of flight returns a boosted scale and animColorScale glides smoothly.
 	probed := probeAutoColorScale(deepVP, w, h*2, nil)
 	if !(probed > 1.0) {
 		t.Fatalf("probeAutoColorScale(seahorse-deep) = %v, want > 1.0", probed)
 	}
 	defVP := fractal.DefaultViewportForSize(w, h, fractal.DefaultCharAspect)
-	mid := animColorScale(1.0, probed, defVP, defVP, 0.5)
+	mid := animColorScale(1.0, probed, defVP, defVP, deepVP, 0.5)
 	if !(mid > 1.0 && mid < probed) {
 		t.Fatalf("animColorScale midpoint = %v, want between 1.0 and %v", mid, probed)
 	}

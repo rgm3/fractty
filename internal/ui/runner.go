@@ -235,9 +235,14 @@ func (r *renderer) renderAnimFrame(snap RenderSnapshot, w, subH int) bool {
 			nextBuf := fractal.NewFrameBufferWithIter(w, subH, frameVP, coarseBuf.MaxIter)
 			nextBuf.FillApproxFrom(coarseBuf)
 			r.curBuf = nextBuf
-			curOverlay := r.app.OverlaySnapshot()
+			var frameScale float64
 			if r.animToColorScale > 0 {
-				curOverlay.AutoColorScale = animColorScale(snap.AnimFromColorScale, r.animToColorScale, snap.AnimFrom, snap.AnimOverview, t)
+				frameScale = animColorScale(snap.AnimFromColorScale, r.animToColorScale, snap.AnimFrom, snap.AnimOverview, snap.AnimTo, t)
+			}
+			r.app.AdvanceAnimation(snap.AnimID, frameVP, frameScale)
+			curOverlay := r.app.OverlaySnapshot()
+			if frameScale > 0 {
+				curOverlay.AutoColorScale = frameScale
 			}
 			PresentBuffer(r.s, r.curBuf, curOverlay)
 			r.lastOverlay = curOverlay
@@ -296,8 +301,8 @@ func lerpLogScale(a, b, t float64) float64 {
 
 // animColorScale smoothly interpolates AutoColorScale across a bookmark flight,
 // dipping toward 1.0 through the overview when flying between two deep zooms.
-func animColorScale(fromScale, toScale float64, from, overview fractal.Viewport, t float64) float64 {
-	if from.SpanY >= overview.SpanY*0.95 {
+func animColorScale(fromScale, toScale float64, from, overview, to fractal.Viewport, t float64) float64 {
+	if from.SpanY >= overview.SpanY*0.95 || to.SpanY >= overview.SpanY*0.95 {
 		return lerpLogScale(fromScale, toScale, t)
 	}
 	if t < 0.5 {
@@ -344,6 +349,7 @@ func (r *renderer) renderStaticFrame(snap RenderSnapshot, w, subH int) bool {
 		halfW, halfH := max(w/2, 1), max(subH/2, 1)
 		halfBuf := fractal.NewFrameBufferWithIter(halfW, halfH, r.curBuf.VP, r.curBuf.MaxIter)
 		if ok, _ := fractal.RefineBuffer(halfBuf, nil, isCancelled); ok && !isCancelled() {
+			r.app.UpdateAutoColorScale(snap.Generation, halfBuf)
 			if r.curBuf.FillApproxFrom(halfBuf) > 0 {
 				presentNow()
 			}

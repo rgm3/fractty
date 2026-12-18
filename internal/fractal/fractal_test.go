@@ -445,6 +445,14 @@ func TestDistanceEstimate(t *testing.T) {
 			t.Fatalf("c=%v: float64 (%v, %v) vs DD (%v, %v)", c, v1, d1, v2, d2)
 		}
 	}
+
+	// Derivative overflow (Inf or 0*Inf NaN) must yield 0 distance rather than NaN.
+	if got := DistanceEstimate(300, math.Inf(1), math.NaN()); got != 0 {
+		t.Fatalf("DistanceEstimate(Inf, NaN) = %v, want 0", got)
+	}
+	if got := DistanceEstimate(300, math.NaN(), math.NaN()); got != 0 {
+		t.Fatalf("DistanceEstimate(NaN, NaN) = %v, want 0", got)
+	}
 }
 
 func TestFrameBufferDistances(t *testing.T) {
@@ -553,6 +561,12 @@ func TestFlightViewport(t *testing.T) {
 	direct := FlightViewport(overview, overview, to, 0.40)
 	if direct.SpanY >= overview.SpanY {
 		t.Fatalf("starting at overview should immediately zoom toward destination, got SpanY=%v", direct.SpanY)
+	}
+
+	// Returning to overview also flies directly all the way to t=1 without stalling early.
+	ret := FlightViewport(from, overview, overview, 0.85)
+	if ret.SpanY >= overview.SpanY {
+		t.Fatalf("returning to overview at t=0.85 should still be zooming out, got SpanY=%v (overview=%v)", ret.SpanY, overview.SpanY)
 	}
 
 	// When destination is already within the current view, only zoom out slightly (1.35x).

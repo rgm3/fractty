@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 
@@ -62,6 +63,10 @@ func BookmarkNames() []string {
 	return names
 }
 
+func isFinite(x float64) bool {
+	return !math.IsNaN(x) && !math.IsInf(x, 0)
+}
+
 // ParseCenter parses a "re,im" coordinate string.
 func ParseCenter(val string) (float64, float64, error) {
 	parts := strings.Split(strings.TrimSpace(val), ",")
@@ -69,12 +74,12 @@ func ParseCenter(val string) (float64, float64, error) {
 		return 0, 0, fmt.Errorf("center must be in re,im format (e.g. -0.7436,0.1318)")
 	}
 	re, err := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
-	if err != nil {
-		return 0, 0, fmt.Errorf("invalid real coordinate %q: %w", parts[0], err)
+	if err != nil || !isFinite(re) {
+		return 0, 0, fmt.Errorf("invalid real coordinate %q", parts[0])
 	}
 	im, err := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
-	if err != nil {
-		return 0, 0, fmt.Errorf("invalid imaginary coordinate %q: %w", parts[1], err)
+	if err != nil || !isFinite(im) {
+		return 0, 0, fmt.Errorf("invalid imaginary coordinate %q", parts[1])
 	}
 	return re, im, nil
 }
@@ -140,6 +145,19 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 
 	if opts.ShowVersion {
 		return opts, nil
+	}
+
+	switch strings.ToLower(strings.TrimSpace(opts.ColorMode)) {
+	case "", "auto", "16", "256", "truecolor", "24bit":
+	default:
+		return Options{}, fmt.Errorf("unknown --color %q (available: auto, 16, 256, truecolor)", opts.ColorMode)
+	}
+
+	if !isFinite(opts.Zoom) || opts.Zoom < 0 {
+		return Options{}, fmt.Errorf("invalid --zoom %v (must be a positive number)", *zoomFlag)
+	}
+	if opts.IterOverride < 0 {
+		return Options{}, fmt.Errorf("invalid --iter %d (must be positive)", opts.IterOverride)
 	}
 
 	if *bookmarkFlag != "" {

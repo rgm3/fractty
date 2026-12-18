@@ -6,46 +6,60 @@
 package termbg
 
 import (
+	"errors"
 	"os"
 	"time"
 
+	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
 
 func query(timeout time.Duration) ([]byte, error) {
-	// One handle drives termios (Fd() switches it to blocking mode); a second,
-	// poller-backed handle does the I/O so read deadlines work and no goroutine
-	// is left blocked on the tty after a timeout.
-	ctl, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer ctl.Close()
 	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer tty.Close()
-	if err := tty.SetReadDeadline(time.Now().Add(timeout)); err != nil {
-		return nil, err
-	}
 
-	fd := int(ctl.Fd())
+	fd := int(tty.Fd())
 	old, err := term.MakeRaw(fd)
 	if err != nil {
 		return nil, err
 	}
 	defer term.Restore(fd, old)
 
-	if _, err := tty.WriteString(querySeq); err != nil {
+	if _, err := unix.Write(fd, []byte(querySeq)); err != nil {
 		return nil, err
 	}
 
+	deadline := time.Now().Add(timeout)
 	var reply []byte
 	buf := make([]byte, 256)
+	pfd := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+
 	for !hasDA1Reply(reply) {
-		n, err := tty.Read(buf)
-		reply = append(reply, buf[:n]...)
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return reply, os.ErrDeadlineExceeded
+		}
+		ms := max(int(rem.Milliseconds()), 1)
+		n, err := unix.Poll(pfd, ms)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err != nil {
+			return reply, err
+		}
+		if n == 0 {
+			return reply, os.ErrDeadlineExceeded
+		}
+		nr, err := unix.Read(fd, buf)
+		if nr > 0 {
+			reply = append(reply, buf[:nr]...)
+		}
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
 		if err != nil {
 			return reply, err
 		}
