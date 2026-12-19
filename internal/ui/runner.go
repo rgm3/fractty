@@ -43,7 +43,11 @@ func Run(s tcell.Screen, opts config.Options) {
 
 	app := NewState()
 	detected := palette.DetectCaps(s.Colors())
-	app.SetCaps(palette.ParseColorMode(opts.ColorMode, detected))
+	caps := palette.ParseColorMode(opts.ColorMode, detected)
+	app.SetCaps(caps)
+	if opts.PaletteIndex < 0 {
+		opts.PaletteIndex = palette.RandomIndexForMode(caps.ColorMode)
+	}
 	w, h := s.Size()
 	app.ApplyStartupOptions(w, h, opts)
 

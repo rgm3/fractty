@@ -36,6 +36,19 @@ func TestPalettesAcrossColorModes(t *testing.T) {
 		t.Fatalf("expected ModeTrueColor default palette Aurora")
 	}
 
+	// RandomIndexForMode keeps Mode16 on Ocean and excludes Grayscale otherwise.
+	for range 50 {
+		if got := RandomIndexForMode(Mode16); got != IndexByName("Ocean") {
+			t.Fatalf("RandomIndexForMode(Mode16) = %s, want Ocean", At(got).Name)
+		}
+		if got := RandomIndexForMode(ModeTrueColor); At(got).Name == "Grayscale" {
+			t.Fatalf("RandomIndexForMode(ModeTrueColor) unexpectedly picked Grayscale")
+		}
+		if got := RandomIndexForMode(Mode256); At(got).Name == "Grayscale" {
+			t.Fatalf("RandomIndexForMode(Mode256) unexpectedly picked Grayscale")
+		}
+	}
+
 	// ParseColorMode override check.
 	c16 := ParseColorMode("16", TerminalCaps{Colors: 1 << 24, ColorMode: ModeTrueColor})
 	if c16.ColorMode != Mode16 || c16.Colors != 16 {

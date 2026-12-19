@@ -41,7 +41,7 @@ var BuiltinBookmarks = []Bookmark{
 	{Name: "dendrite", Re: -0.1011, Im: 0.9563, Zoom: 200, Desc: "Misiurewicz dendrite filaments"},
 	{Name: "feigenbaum", Re: -1.401155, Im: 0.0, Zoom: 500, Desc: "Period-doubling limit point"},
 	{Name: "spiral", Re: -0.761574, Im: -0.0847596, Zoom: 2000, Desc: "Seahorse-edge spiral vortex"},
-	{Name: "needle-chasm", Re: -1.771, Im: -0.016, Zoom: 1e4, Desc: "Needle Chasm filaments"},
+	{Name: "needle-chasm", Re: -1.768778833, Im: -0.001738996, Zoom: 5e4, Desc: "Needle Chasm filaments"},
 }
 
 // FindBookmark performs a case-insensitive lookup of a built-in bookmark.

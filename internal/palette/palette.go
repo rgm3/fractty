@@ -8,6 +8,7 @@ package palette
 import (
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"strconv"
 	"strings"
 
@@ -278,6 +279,24 @@ func DefaultIndexForMode(mode ColorMode) int {
 		return IndexByName("Aurora")
 	}
 	return IndexByName("Ocean")
+}
+
+// RandomIndexForMode returns a random non-grayscale palette index for
+// 256-color and truecolor terminals, and Ocean for 16-color terminals.
+func RandomIndexForMode(mode ColorMode) int {
+	if mode == Mode16 {
+		return IndexByName("Ocean")
+	}
+	var candidates []int
+	for i, p := range allPalettes {
+		if p.Name != "Grayscale" {
+			candidates = append(candidates, i)
+		}
+	}
+	if len(candidates) == 0 {
+		return DefaultIndexForMode(mode)
+	}
+	return candidates[rand.IntN(len(candidates))]
 }
 
 // EffectiveColorScale gently damps color density as zoom depth increases so deep-zoom
