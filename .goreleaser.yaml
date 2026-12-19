@@ -1,0 +1,147 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+version: 2
+
+project_name: fractty
+
+before:
+  hooks:
+    - go mod tidy
+    - go test ./...
+
+builds:
+  - id: fractty
+    main: .
+    binary: fractty
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{.Version}} -X main.commit={{.ShortCommit}} -X main.date={{.Date}}
+
+archives:
+  - id: default
+    formats:
+      - tar.gz
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    files:
+      - README.md
+      - MATH.md
+      - LICENSE
+
+checksum:
+  name_template: "checksums.txt"
+  algorithm: sha256
+
+# Keyless OIDC signing of checksums.txt via Sigstore Cosign in GitHub Actions.
+signs:
+  - cmd: cosign
+    certificate: "${artifact}.pem"
+    args:
+      - sign-blob
+      - "--yes"
+      - "--output-certificate=${certificate}"
+      - "--output-signature=${signature}"
+      - "${artifact}"
+    artifacts: checksum
+    output: true
+
+nfpms:
+  - id: packages
+    package_name: fractty
+    homepage: https://github.com/rgm3/fractty
+    maintainer: Roland G. McIntosh
+    description: Interactive Mandelbrot set explorer in your terminal
+    license: GPL-3.0-or-later
+    formats:
+      - deb
+      - rpm
+      - apk
+    bindir: /usr/bin
+    contents:
+      - src: README.md
+        dst: /usr/share/doc/fractty/README.md
+      - src: MATH.md
+        dst: /usr/share/doc/fractty/MATH.md
+      - src: LICENSE
+        dst: /usr/share/doc/fractty/LICENSE
+
+homebrew_casks:
+  - name: fractty
+    repository:
+      owner: rgm3
+      name: homebrew-tap
+      branch: main
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    directory: Casks
+    homepage: https://github.com/rgm3/fractty
+    description: Interactive Mandelbrot set explorer in your terminal
+    license: GPL-3.0-or-later
+    commit_author:
+      name: goreleaserbot
+      email: bot@goreleaser.com
+    commit_msg_template: "cask: update {{ .ProjectName }} to {{ .Tag }}"
+    skip_upload: auto
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/fractty"]
+          end
+
+# Enable once the corresponding repos / tokens are created:
+#
+# scoops:
+#   - name: fractty
+#     repository:
+#       owner: rgm3
+#       name: scoop-bucket
+#       token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+#     homepage: https://github.com/rgm3/fractty
+#     description: Interactive Mandelbrot set explorer in your terminal
+#     license: GPL-3.0-or-later
+#
+# winget:
+#   - name: fractty
+#     publisher: rgm3
+#     package_identifier: rgm3.fractty
+#     short_description: Interactive Mandelbrot set explorer in your terminal
+#     license: GPL-3.0-or-later
+#     homepage: https://github.com/rgm3/fractty
+#     repository:
+#       owner: rgm3
+#       name: winget-pkgs
+#       branch: "fractty-{{.Version}}"
+#       pull_request:
+#         enabled: true
+#         base:
+#           owner: microsoft
+#           name: winget-pkgs
+#           branch: master
+#       token: "{{ .Env.WINGET_GITHUB_TOKEN }}"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+
+release:
+  github:
+    owner: rgm3
+    name: fractty
+  draft: false
+  prerelease: auto
