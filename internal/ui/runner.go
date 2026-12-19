@@ -47,12 +47,15 @@ func Run(s tcell.Screen, opts config.Options) {
 	w, h := s.Size()
 	app.ApplyStartupOptions(w, h, opts)
 
+	statusClr := newStatusTimer(triggerRedraw)
+	defer statusClr.Stop()
+
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		eventLoop(s, app, triggerRedraw, quit, signalQuit)
+		eventLoop(s, app, triggerRedraw, statusClr, quit, signalQuit)
 	})
 	wg.Go(func() {
-		renderLoop(s, app, redraw, quit, triggerRedraw)
+		renderLoop(s, app, redraw, quit, statusClr)
 	})
 
 	triggerRedraw()
@@ -71,11 +74,46 @@ const (
 	animColorProbeTimeout = 100 * time.Millisecond
 )
 
-func scheduleStatusClear(triggerRedraw func()) {
-	time.AfterFunc(statusDisplayDuration+statusClearGrace, triggerRedraw)
+// statusTimer coalesces transient status-clear redraws into a single timer so
+// rapid mouse drags and key repeats never accumulate timer goroutines.
+type statusTimer struct {
+	mu    sync.Mutex
+	timer *time.Timer
+	fire  func()
 }
 
-func eventLoop(s tcell.Screen, app *State, triggerRedraw func(), quit <-chan struct{}, signalQuit func()) {
+func newStatusTimer(fire func()) *statusTimer {
+	return &statusTimer{fire: fire}
+}
+
+func (t *statusTimer) Schedule(d time.Duration) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if d <= 0 {
+		d = statusClearGrace
+	}
+	if t.timer == nil {
+		t.timer = time.AfterFunc(d, t.fire)
+		return
+	}
+	t.timer.Reset(d)
+}
+
+func (t *statusTimer) Stop() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.timer != nil {
+		t.timer.Stop()
+	}
+}
+
+func eventLoop(s tcell.Screen, app *State, triggerRedraw func(), statusClr *statusTimer, quit <-chan struct{}, signalQuit func()) {
 	evCh := s.EventQ()
 	for {
 		select {
@@ -97,7 +135,7 @@ func eventLoop(s tcell.Screen, app *State, triggerRedraw func(), quit <-chan str
 				if changed {
 					triggerRedraw()
 					if app.OverlaySnapshot().Status != "" {
-						scheduleStatusClear(triggerRedraw)
+						statusClr.Schedule(statusDisplayDuration + statusClearGrace)
 					}
 				}
 			case *tcell.EventMouse:
@@ -105,7 +143,7 @@ func eventLoop(s tcell.Screen, app *State, triggerRedraw func(), quit <-chan str
 				if app.HandleMouseEvent(ev, w, h) {
 					triggerRedraw()
 					if app.OverlaySnapshot().Status != "" {
-						scheduleStatusClear(triggerRedraw)
+						statusClr.Schedule(statusDisplayDuration + statusClearGrace)
 					}
 				}
 			case *tcell.EventResize:
@@ -119,11 +157,11 @@ func eventLoop(s tcell.Screen, app *State, triggerRedraw func(), quit <-chan str
 }
 
 type renderer struct {
-	s             tcell.Screen
-	app           *State
-	redraw        <-chan struct{}
-	quit          <-chan struct{}
-	triggerRedraw func()
+	s         tcell.Screen
+	app       *State
+	redraw    <-chan struct{}
+	quit      <-chan struct{}
+	statusClr *statusTimer
 
 	curBuf           *fractal.FrameBuffer
 	lastOverlay      OverlayState
@@ -131,14 +169,36 @@ type renderer struct {
 	animToColorScale float64
 }
 
-func renderLoop(s tcell.Screen, app *State, redraw <-chan struct{}, quit <-chan struct{}, triggerRedraw func()) {
+func (r *renderer) cancelledFor(gen uint64) func() bool {
+	return func() bool {
+		select {
+		case <-r.quit:
+			return true
+		default:
+			return r.app.Generation() != gen
+		}
+	}
+}
+
+func (r *renderer) cancelledForUntil(gen uint64, deadline time.Time) func() bool {
+	return func() bool {
+		select {
+		case <-r.quit:
+			return true
+		default:
+			return r.app.Generation() != gen || time.Now().After(deadline)
+		}
+	}
+}
+
+func renderLoop(s tcell.Screen, app *State, redraw <-chan struct{}, quit <-chan struct{}, statusClr *statusTimer) {
 	r := &renderer{
-		s:             s,
-		app:           app,
-		redraw:        redraw,
-		quit:          quit,
-		triggerRedraw: triggerRedraw,
-		lastOverlay:   OverlayState{PaletteIdx: -1},
+		s:           s,
+		app:         app,
+		redraw:      redraw,
+		quit:        quit,
+		statusClr:   statusClr,
+		lastOverlay: OverlayState{PaletteIdx: -1},
 	}
 	r.run()
 }
@@ -186,7 +246,8 @@ func (r *renderer) renderAnimFrame(snap RenderSnapshot, w, subH int) bool {
 		if snap.AnimToDefault {
 			r.animToColorScale = 1.0
 		} else {
-			r.animToColorScale = probeAutoColorScale(snap.AnimTo, w, subH, r.quit)
+			probeDeadline := time.Now().Add(animColorProbeTimeout)
+			r.animToColorScale = probeAutoColorScale(snap.AnimTo, w, subH, r.cancelledForUntil(snap.Generation, probeDeadline))
 		}
 	}
 
@@ -198,7 +259,7 @@ func (r *renderer) renderAnimFrame(snap RenderSnapshot, w, subH int) bool {
 	t := min(max(elapsed.Seconds()/animDur.Seconds(), 0.0), 1.0)
 	if t >= 1.0 {
 		r.app.FinishAnimationWithColorScale(snap.AnimID, r.animToColorScale)
-		scheduleStatusClear(r.triggerRedraw)
+		r.statusClr.Schedule(statusDisplayDuration + statusClearGrace)
 		return true
 	}
 
@@ -213,15 +274,7 @@ func (r *renderer) renderAnimFrame(snap RenderSnapshot, w, subH int) bool {
 		coarseW, coarseH := max(w/scaleDiv, 1), max(subH/scaleDiv, 1)
 		coarseBuf := fractal.NewFrameBufferWithIter(coarseW, coarseH, frameVP, frameIter)
 
-		frameDeadline := frameStart.Add(bookmarkAnimFrameBudget)
-		isFrameCancelled := func() bool {
-			select {
-			case <-r.quit:
-				return true
-			default:
-				return r.app.Generation() != snap.Generation || time.Now().After(frameDeadline)
-			}
-		}
+		isFrameCancelled := r.cancelledForUntil(snap.Generation, frameStart.Add(bookmarkAnimFrameBudget))
 		completed, _ := fractal.RefineBuffer(coarseBuf, nil, isFrameCancelled)
 		if completed && !isFrameCancelled() {
 			if st := coarseBuf.IterStats(); st.Escaped == 0 && st.Unresolved > 0 && frameIter < fractal.MaxMaxIter {
@@ -265,17 +318,8 @@ func (r *renderer) renderAnimFrame(snap RenderSnapshot, w, subH int) bool {
 
 // probeAutoColorScale evaluates a tiny coarse grid of the flight destination
 // so the animation can smoothly glide toward the destination's color density.
-func probeAutoColorScale(vp fractal.Viewport, w, subH int, quit <-chan struct{}) float64 {
+func probeAutoColorScale(vp fractal.Viewport, w, subH int, isCancelled func() bool) float64 {
 	probe := fractal.NewFrameBufferWithIter(animColorProbeW, animColorProbeH, vp, fractal.BaseMaxIter(vp, w, subH))
-	deadline := time.Now().Add(animColorProbeTimeout)
-	isCancelled := func() bool {
-		select {
-		case <-quit:
-			return true
-		default:
-			return time.Now().After(deadline)
-		}
-	}
 	ok, _ := fractal.RefineBuffer(probe, nil, isCancelled)
 	if !ok {
 		return 0
@@ -331,14 +375,7 @@ func (r *renderer) renderStaticFrame(snap RenderSnapshot, w, subH int) bool {
 		r.lastOverlay = snap.Overlay
 	}
 
-	isCancelled := func() bool {
-		select {
-		case <-r.quit:
-			return true
-		default:
-			return r.app.Generation() != snap.Generation
-		}
-	}
+	isCancelled := r.cancelledFor(snap.Generation)
 	presentNow := func() {
 		curOverlay := r.app.OverlaySnapshot()
 		PresentBuffer(r.s, r.curBuf, curOverlay)
@@ -349,7 +386,7 @@ func (r *renderer) renderStaticFrame(snap RenderSnapshot, w, subH int) bool {
 		halfW, halfH := max(w/2, 1), max(subH/2, 1)
 		halfBuf := fractal.NewFrameBufferWithIter(halfW, halfH, r.curBuf.VP, r.curBuf.MaxIter)
 		if ok, _ := fractal.RefineBuffer(halfBuf, nil, isCancelled); ok && !isCancelled() {
-			r.app.UpdateAutoColorScale(snap.Generation, halfBuf)
+			r.app.UpdateAutoColorScalePreview(snap.Generation, halfBuf)
 			if r.curBuf.FillApproxFrom(halfBuf) > 0 {
 				presentNow()
 			}
@@ -360,7 +397,7 @@ func (r *renderer) renderStaticFrame(snap RenderSnapshot, w, subH int) bool {
 	// Auto iterations: if the finished frame looks under-iterated, raise the
 	// limit and loop to refine again before spending time on supersampling.
 	if completed && !isCancelled() && r.app.AutoTuneIterations(snap.Generation, r.curBuf.IterStats()) {
-		scheduleStatusClear(r.triggerRedraw)
+		r.statusClr.Schedule(statusDisplayDuration + statusClearGrace)
 		return false
 	}
 	if completed && !isCancelled() {

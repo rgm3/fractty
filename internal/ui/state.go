@@ -84,17 +84,56 @@ type RenderSnapshot struct {
 	AnimFromColorScale float64
 }
 
+type dragMode uint8
+
+const (
+	dragNone dragMode = iota
+	dragPan
+	dragBoxPrimary
+	dragBoxSecondary
+)
+
+// dragSession tracks a single active mouse gesture so drag state, anchor
+// viewport, and selection marquee can never drift out of sync.
+type dragSession struct {
+	mode     dragMode
+	startX   int
+	startY   int
+	curX     int
+	curY     int
+	moved    bool
+	anchorVP fractal.Viewport
+}
+
+func (d dragSession) selectionBox() SelectionBox {
+	if d.mode == dragBoxPrimary || d.mode == dragBoxSecondary {
+		return SelectionBox{Active: true, X0: d.startX, Y0: d.startY, X1: d.curX, Y1: d.curY}
+	}
+	return SelectionBox{}
+}
+
+// autoColorState tracks the active auto color density, the zoom span where it
+// was measured, whether that measurement came from a full-resolution frame,
+// and the pre-step baseline used for small-zoom damping so a preview followed
+// by a full-resolution refine never double-blends.
+type autoColorState struct {
+	scale     float64
+	spanY     float64
+	fullRes   bool
+	baseScale float64
+	baseSpanY float64
+}
+
 // State holds thread-safe interactive application state shared between the
 // event loop and the progressive rendering loop.
 type State struct {
 	mu            sync.Mutex
 	vp            fractal.Viewport
 	caps          palette.TerminalCaps
-	paletteIdx     int
-	colorScale     float64
-	autoColorScale float64
-	autoColorSpanY float64
-	background     palette.RGB
+	paletteIdx    int
+	colorScale    float64
+	autoColor     autoColorState
+	background    palette.RGB
 	iterBonus     int
 	charAspect    float64
 	scrW, scrH    int // last known terminal size in cells (iteration limits depend on resolution)
@@ -125,20 +164,10 @@ type State struct {
 	autoDepth   float64 // PixelDepth at which autoLevel was last raised
 	statusMsg   string
 	statusUntil time.Time
-	box         SelectionBox
 	userMoved   bool
 	gen         atomic.Uint64
 
-	primaryDown   bool
-	dragging      bool
-	boxSelecting  bool
-	dragStartX    int
-	dragStartY    int
-	dragAnchorVP  fractal.Viewport
-	secondaryDown bool
-	secDragging   bool
-	secStartX     int
-	secStartY     int
+	drag dragSession
 }
 
 // NewState initializes an interactive application State with sensible defaults.
@@ -146,9 +175,9 @@ func NewState() *State {
 	return &State{
 		vp:             fractal.DefaultViewport(),
 		caps:           palette.TerminalCaps{Colors: 256, ColorMode: palette.Mode256},
-		colorScale:     palette.DefaultColorScale,
-		autoColorScale: 1.0,
-		charAspect:     fractal.DefaultCharAspect,
+		colorScale: palette.DefaultColorScale,
+		autoColor:  autoColorState{scale: 1.0},
+		charAspect: fractal.DefaultCharAspect,
 	}
 }
 
@@ -185,14 +214,17 @@ func (s *State) resetIterModeLocked() {
 	s.manualIter = false
 	s.iterBonus = 0
 	s.autoLevel = 0
-	s.autoColorScale = 1.0
-	s.autoColorSpanY = 0
+	s.autoColor = autoColorState{scale: 1.0}
+}
+
+func (s *State) stopAnimationLocked() {
+	s.animActive = false
+	s.animToDefault = false
 }
 
 // resetViewLocked restores the default view and automatic iteration limits.
 func (s *State) resetViewLocked(w, h int) {
-	s.animActive = false
-	s.animToDefault = false
+	s.stopAnimationLocked()
 	s.vp = fractal.DefaultViewportForSize(w, h, s.charAspect)
 	s.userMoved = false
 	s.resetIterModeLocked()
@@ -315,11 +347,11 @@ func (s *State) overlayLocked(now time.Time) OverlayState {
 		BookmarkIdx:   s.bookmarkIdx,
 		Status:        s.activeStatusLocked(now),
 		HUD:           hud,
-		Selection:     s.box,
+		Selection:      s.drag.selectionBox(),
 		PaletteIdx:     s.paletteIdx,
 		ColorMode:      s.caps.ColorMode,
 		ColorScale:     s.colorScale,
-		AutoColorScale: s.autoColorScale,
+		AutoColorScale: s.autoColor.scale,
 		Background:     s.background,
 	}
 }
@@ -442,7 +474,7 @@ func (s *State) AutoTuneIterations(gen uint64, stats fractal.IterStats) bool {
 func (s *State) startBookmarkAnimationLocked(bm config.Bookmark, w, h int) {
 	s.showBookmarks = false
 	s.showHelp = false
-	prevColorScale := max(s.autoColorScale, 1.0)
+	prevColorScale := max(s.autoColor.scale, 1.0)
 	s.resetIterModeLocked()
 	dest := fractal.ViewportFromCenterZoom(bm.Re, bm.Im, bm.Zoom, w, h, s.charAspect)
 	if bm.IsDefault {
@@ -457,7 +489,7 @@ func (s *State) startBookmarkAnimationLocked(bm config.Bookmark, w, h int) {
 	s.animActive = true
 	s.animToDefault = bm.IsDefault
 	s.animFromColorScale = prevColorScale
-	s.autoColorScale = prevColorScale
+	s.autoColor.scale = prevColorScale
 	s.animID++
 	s.animStart = time.Now()
 	s.animFrom = s.vp
@@ -496,8 +528,13 @@ func (s *State) AdvanceAnimation(animID uint64, frameVP fractal.Viewport, frameC
 	}
 	s.vp = frameVP
 	if frameColorScale > 0 {
-		s.autoColorScale = frameColorScale
-		s.autoColorSpanY = frameVP.SpanY
+		s.autoColor = autoColorState{
+			scale:     frameColorScale,
+			spanY:     frameVP.SpanY,
+			fullRes:   false,
+			baseScale: frameColorScale,
+			baseSpanY: frameVP.SpanY,
+		}
 	}
 }
 
@@ -522,54 +559,83 @@ func (s *State) FinishAnimationWithColorScale(animID uint64, finalAutoScale floa
 	s.userMoved = !s.animToDefault
 	s.animToDefault = false
 	if finalAutoScale > 0 {
-		s.autoColorScale = finalAutoScale
-		s.autoColorSpanY = s.vp.SpanY
+		s.autoColor = autoColorState{
+			scale:     finalAutoScale,
+			spanY:     s.vp.SpanY,
+			fullRes:   true,
+			baseScale: finalAutoScale,
+			baseSpanY: s.vp.SpanY,
+		}
 	}
 	s.showViewStatusLocked()
 	s.gen.Add(1)
 	return true
 }
 
-// UpdateAutoColorScale adapts the baseline color density to the current
-// frame's escape-count spread whenever the zoom level changes, keeping panning
-// at a fixed zoom 100% color-invariant. Modest zoom steps (wheel/click/key)
-// damp changes in log space with a small deadband to avoid sudden flashes.
+// UpdateAutoColorScale adapts the baseline color density to a completed
+// full-resolution frame's escape-count spread whenever the zoom level changes
+// (or refines an earlier preview measurement at the same zoom level), keeping
+// panning at a fixed zoom 100% color-invariant. Modest zoom steps
+// (wheel/click/key) damp changes in log space with a small deadband to avoid
+// sudden flashes.
 func (s *State) UpdateAutoColorScale(gen uint64, buf *fractal.FrameBuffer) {
+	s.updateAutoColorScale(gen, buf, true)
+}
+
+// UpdateAutoColorScalePreview seeds auto color density from a coarse preview
+// buffer. The subsequent full-resolution frame may refine it once using the
+// same pre-step baseline so small-zoom damping is never applied twice.
+func (s *State) UpdateAutoColorScalePreview(gen uint64, buf *fractal.FrameBuffer) {
+	s.updateAutoColorScale(gen, buf, false)
+}
+
+func (s *State) updateAutoColorScale(gen uint64, buf *fractal.FrameBuffer, fullRes bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if gen != s.gen.Load() || buf == nil || buf.VP.SpanY <= 0 {
 		return
 	}
 	const (
-		panRatioTol     = 0.01
-		smallZoomRatio  = 4.0
-		smallZoomBlend  = 0.35
-		colorDeadband   = 0.05
+		panRatioTol    = 0.01
+		smallZoomRatio = 4.0
+		smallZoomBlend = 0.35
+		colorDeadband  = 0.05
 	)
-	var zoomRatio float64
-	if s.autoColorSpanY > 0 {
-		zoomRatio = buf.VP.SpanY / s.autoColorSpanY
-		if math.Abs(zoomRatio-1.0) < panRatioTol {
-			return
-		}
+	sameSpan := s.autoColor.spanY > 0 && math.Abs(buf.VP.SpanY/s.autoColor.spanY-1.0) < panRatioTol
+	if sameSpan && (s.autoColor.fullRes || !fullRes) {
+		return
 	}
 	spread, count := buf.LogEscapeSpread()
 	if count < 32 || spread <= 0 {
 		return
 	}
 	target := palette.AutoColorScaleForSpread(buf.VP.SpanX, buf.VP.SpanY, spread)
-	s.autoColorSpanY = buf.VP.SpanY
-	if s.autoColorScale > 0 && math.Abs(target/s.autoColorScale-1.0) < colorDeadband {
+
+	baseScale, baseSpanY := s.autoColor.scale, s.autoColor.spanY
+	if sameSpan {
+		baseScale, baseSpanY = s.autoColor.baseScale, s.autoColor.baseSpanY
+	} else {
+		s.autoColor.baseScale = baseScale
+		s.autoColor.baseSpanY = baseSpanY
+	}
+	s.autoColor.spanY = buf.VP.SpanY
+	s.autoColor.fullRes = fullRes
+
+	if s.autoColor.scale > 0 && math.Abs(target/s.autoColor.scale-1.0) < colorDeadband {
 		return
 	}
 	next := target
-	if zoomRatio > 1.0/smallZoomRatio && zoomRatio < smallZoomRatio && s.autoColorScale > 0 {
-		next = s.autoColorScale * math.Pow(target/s.autoColorScale, smallZoomBlend)
+	var zoomRatio float64
+	if baseSpanY > 0 {
+		zoomRatio = buf.VP.SpanY / baseSpanY
+	}
+	if zoomRatio > 1.0/smallZoomRatio && zoomRatio < smallZoomRatio && baseScale > 0 {
+		next = baseScale * math.Pow(target/baseScale, smallZoomBlend)
 		if math.Abs(next/target-1.0) < colorDeadband {
 			next = target
 		}
 	}
-	s.autoColorScale = next
+	s.autoColor.scale = next
 }
 
 // adjustColorDensityLocked changes color density by 0.01 on single taps and

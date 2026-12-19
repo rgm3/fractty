@@ -610,9 +610,12 @@ func TestRefineBufferCenterOutward(t *testing.T) {
 	vp := ViewportFromCenterZoom(-0.7436438870371587, 0.13182590420531197, 1e3, 120, 60, DefaultCharAspect)
 	buf := NewFrameBufferWithIter(120, 120, vp, 500)
 
+	// Allow enough checks to finish the top-level perimeter and center tiles
+	// before cancelling while outer tiles are still unstarted.
+	perimeter := int64(2*buf.W + 2*(buf.H-2))
 	var checks atomic.Int64
 	completed, _ := RefineBufferParallel(buf, 2, nil, func() bool {
-		return checks.Add(1) > 50
+		return checks.Add(1) > perimeter+1500
 	})
 	if completed {
 		t.Fatalf("expected early cancellation")
@@ -625,5 +628,45 @@ func TestRefineBufferCenterOutward(t *testing.T) {
 	}
 	if buf.States[cornerIdx] == PixelExact {
 		t.Fatalf("expected far corner interior pixel not to be refined before center under early cancel")
+	}
+}
+
+func TestEvalBorderCancellation(t *testing.T) {
+	vp := DefaultViewport()
+	w, h := 100, 100
+	buf := NewFrameBufferWithIter(w, h, vp, 500)
+
+	var checks atomic.Int64
+	completed, computed := RefineBufferParallel(buf, 2, nil, func() bool {
+		return checks.Add(1) > 10
+	})
+	if completed {
+		t.Fatalf("expected top-level border evaluation to cancel early")
+	}
+	perimeter := 2*w + 2*(h-2)
+	if computed >= perimeter {
+		t.Fatalf("expected border to abort before evaluating all %d perimeter pixels, got %d", perimeter, computed)
+	}
+}
+
+func TestReprojectPreservesConvergedOnIterIncrease(t *testing.T) {
+	vp := DefaultViewport()
+	src := NewFrameBufferWithIter(4, 1, vp, 500)
+	src.Vals[0] = 12.5
+	src.Vals[1] = SmoothConverged
+	src.Vals[2] = SmoothUnresolved
+	src.Vals[3] = 20.0
+	for i := range src.States {
+		src.States[i] = PixelExact
+	}
+
+	dst := NewFrameBufferWithIter(4, 1, vp, 1000)
+	dst.ReprojectFrom(src)
+
+	if dst.States[0] != PixelExact || dst.States[1] != PixelExact || dst.States[3] != PixelExact {
+		t.Fatalf("expected escaped and SmoothConverged pixels to stay PixelExact, got states=%v", dst.States)
+	}
+	if dst.States[2] != PixelApprox {
+		t.Fatalf("expected SmoothUnresolved pixel to become PixelApprox when MaxIter increases, got %v", dst.States[2])
 	}
 }

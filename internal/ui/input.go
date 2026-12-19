@@ -219,8 +219,7 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
 	}
 
 	if vpChanged {
-		s.animActive = false
-		s.animToDefault = false
+		s.stopAnimationLocked()
 		s.userMoved = true
 		s.gen.Add(1)
 	}
@@ -300,9 +299,7 @@ func (s *State) HandleMouseEvent(ev *tcell.EventMouse, w, h int) bool {
 		if buttons&(tcell.ButtonPrimary|tcell.ButtonSecondary) != 0 {
 			s.showHelp = false
 			s.showBookmarks = false
-			s.primaryDown = false
-			s.secondaryDown = false
-			s.dragging = false
+			s.drag = dragSession{}
 			return true
 		}
 		return false
@@ -314,120 +311,118 @@ func (s *State) HandleMouseEvent(ev *tcell.EventMouse, w, h int) bool {
 		return s.handleWheelLocked(x, y, w, h, buttons)
 	}
 
-	vpChanged, uiChanged := s.handlePrimaryMouseLocked(x, y, w, h, buttons, mods)
-	vc, uc := s.handleSecondaryMouseLocked(x, y, w, h, buttons)
-	vpChanged = vpChanged || vc
-	uiChanged = uiChanged || uc
-
+	vpChanged, uiChanged := s.handleDragMouseLocked(x, y, w, h, buttons, mods)
 	if vpChanged {
-		s.animActive = false
-		s.animToDefault = false
+		s.stopAnimationLocked()
 		s.userMoved = true
 		s.gen.Add(1)
 	}
 	return vpChanged || uiChanged
 }
 
-// handlePrimaryMouseLocked handles left button interactions:
-// plain click centers & zooms in, plain drag pans, and Alt/Ctrl+drag box-zooms.
-func (s *State) handlePrimaryMouseLocked(x, y, w, h int, buttons tcell.ButtonMask, mods tcell.ModMask) (vpChanged, uiChanged bool) {
-	if buttons&tcell.ButtonPrimary != 0 {
-		if !s.primaryDown {
-			s.primaryDown = true
-			s.dragging = false
-			s.boxSelecting = mods&(tcell.ModAlt|tcell.ModCtrl|tcell.ModMeta) != 0
-			s.dragStartX = x
-			s.dragStartY = y
-			s.dragAnchorVP = s.vp
-			if s.boxSelecting {
-				s.box = SelectionBox{Active: true, X0: x, Y0: y, X1: x, Y1: y}
-				uiChanged = true
+// handleDragMouseLocked drives the single active dragSession state machine:
+//   - Left button: plain click centers & zooms in, plain drag pans,
+//     Alt/Ctrl/Meta+drag draws a box-zoom marquee.
+//   - Right button: plain click zooms out at pointer, drag draws a box-zoom marquee.
+//
+// Starting any gesture freezes an active bookmark flight and snapshots anchorVP
+// so the viewport cannot move underneath the cursor or selection box.
+func (s *State) handleDragMouseLocked(x, y, w, h int, buttons tcell.ButtonMask, mods tcell.ModMask) (vpChanged, uiChanged bool) {
+	primDown := buttons&tcell.ButtonPrimary != 0
+	secDown := buttons&tcell.ButtonSecondary != 0
+
+	if s.drag.mode == dragNone {
+		switch {
+		case primDown:
+			mode := dragPan
+			if mods&(tcell.ModAlt|tcell.ModCtrl|tcell.ModMeta) != 0 {
+				mode = dragBoxPrimary
 			}
-			return
+			s.startDragLocked(mode, x, y)
+			return false, mode == dragBoxPrimary
+		case secDown:
+			s.startDragLocked(dragBoxSecondary, x, y)
+			return false, true
+		default:
+			return false, false
 		}
-		if s.boxSelecting {
-			if s.box.X1 != x || s.box.Y1 != y {
-				s.dragging = true
-				s.box.X1 = x
-				s.box.Y1 = y
-				uiChanged = true
+	}
+
+	stillDown := secDown
+	if s.drag.mode == dragPan || s.drag.mode == dragBoxPrimary {
+		stillDown = primDown
+	}
+
+	if stillDown {
+		if s.drag.mode == dragPan {
+			if s.drag.moved || x != s.drag.startX || y != s.drag.startY {
+				s.drag.moved = true
+				s.drag.curX, s.drag.curY = x, y
+				if newVP := s.drag.anchorVP.PannedByCells(x-s.drag.startX, y-s.drag.startY, w, h); newVP != s.vp {
+					s.vp = newVP
+					s.showViewStatusLocked()
+					return true, false
+				}
 			}
-			return
+			return false, false
 		}
-		if s.dragging || x != s.dragStartX || y != s.dragStartY {
-			s.dragging = true
-			if newVP := s.dragAnchorVP.PannedByCells(x-s.dragStartX, y-s.dragStartY, w, h); newVP != s.vp {
+		if (s.drag.moved || x != s.drag.startX || y != s.drag.startY) && (s.drag.curX != x || s.drag.curY != y) {
+			s.drag.moved = true
+			s.drag.curX, s.drag.curY = x, y
+			return false, true
+		}
+		return false, false
+	}
+
+	d := s.drag
+	s.drag = dragSession{}
+	moved := d.moved || x != d.startX || y != d.startY
+
+	switch d.mode {
+	case dragPan:
+		if moved {
+			if newVP := d.anchorVP.PannedByCells(x-d.startX, y-d.startY, w, h); newVP != s.vp {
 				s.vp = newVP
 				s.showViewStatusLocked()
-				vpChanged = true
+				return true, false
 			}
+			return false, false
 		}
-		return
-	}
+		return s.applyZoomInLocked(d.anchorVP.CenterAndZoom(x, y, w, h, 1.0/clickZoomFactor))
 
-	if !s.primaryDown {
-		return
-	}
-	s.primaryDown = false
-	moved := s.dragging || x != s.dragStartX || y != s.dragStartY
-	s.dragging = false
-
-	if s.boxSelecting {
-		s.boxSelecting = false
-		s.box.Active = false
-		uiChanged = true
+	case dragBoxPrimary:
 		if moved {
-			vc, uc := s.applyZoomInLocked(s.vp.ZoomToBox(s.dragStartX, s.dragStartY, x, y, w, h, s.charAspect))
-			return vc, uiChanged || uc
+			vc, _ := s.applyZoomInLocked(d.anchorVP.ZoomToBox(d.startX, d.startY, x, y, w, h, s.charAspect))
+			return vc, true
 		}
-		vc, uc := s.applyZoomInLocked(s.vp.CenterAndZoom(x, y, w, h, 1.0/clickZoomFactor))
-		return vc, uiChanged || uc
-	}
-	if moved {
-		if newVP := s.dragAnchorVP.PannedByCells(x-s.dragStartX, y-s.dragStartY, w, h); newVP != s.vp {
-			s.vp = newVP
-			s.showViewStatusLocked()
-			vpChanged = true
-		}
-		return
-	}
-	return s.applyZoomInLocked(s.vp.CenterAndZoom(x, y, w, h, 1.0/clickZoomFactor))
-}
+		vc, _ := s.applyZoomInLocked(d.anchorVP.CenterAndZoom(x, y, w, h, 1.0/clickZoomFactor))
+		return vc, true
 
-// handleSecondaryMouseLocked handles right button interactions:
-// plain click zooms out at pointer, and drag draws a box zoom marquee.
-func (s *State) handleSecondaryMouseLocked(x, y, w, h int, buttons tcell.ButtonMask) (vpChanged, uiChanged bool) {
-	if buttons&tcell.ButtonSecondary != 0 {
-		if !s.secondaryDown {
-			s.secondaryDown = true
-			s.secDragging = false
-			s.secStartX = x
-			s.secStartY = y
-			s.box = SelectionBox{Active: true, X0: x, Y0: y, X1: x, Y1: y}
-			return false, true
+	case dragBoxSecondary:
+		if moved {
+			vc, _ := s.applyZoomInLocked(d.anchorVP.ZoomToBox(d.startX, d.startY, x, y, w, h, s.charAspect))
+			return vc, true
 		}
-		if (s.secDragging || x != s.secStartX || y != s.secStartY) && (s.box.X1 != x || s.box.Y1 != y) {
-			s.secDragging = true
-			s.box.X1 = x
-			s.box.Y1 = y
-			return false, true
-		}
-		return false, false
-	}
-
-	if !s.secondaryDown {
-		return false, false
-	}
-	s.secondaryDown = false
-	s.box.Active = false
-	moved := s.secDragging || x != s.secStartX || y != s.secStartY
-	s.secDragging = false
-	if moved {
-		vc, _ := s.applyZoomInLocked(s.vp.ZoomToBox(s.secStartX, s.secStartY, x, y, w, h, s.charAspect))
+		vc, _ := s.applyZoomOutLocked(d.anchorVP.ZoomAtCell(x, y, w, h, clickZoomFactor))
 		return vc, true
 	}
-	vc, _ := s.applyZoomOutLocked(s.vp.ZoomAtCell(x, y, w, h, clickZoomFactor))
-	return vc, true
+	return false, false
+}
+
+func (s *State) startDragLocked(mode dragMode, x, y int) {
+	if s.animActive {
+		s.stopAnimationLocked()
+		s.userMoved = true
+		s.gen.Add(1)
+	}
+	s.drag = dragSession{
+		mode:     mode,
+		startX:   x,
+		startY:   y,
+		curX:     x,
+		curY:     y,
+		anchorVP: s.vp,
+	}
 }
 
 func (s *State) handleWheelLocked(x, y, w, h int, buttons tcell.ButtonMask) bool {
@@ -435,8 +430,7 @@ func (s *State) handleWheelLocked(x, y, w, h int, buttons tcell.ButtonMask) bool
 	if buttons&tcell.WheelUp != 0 {
 		vpChanged, uiChanged := s.applyZoomInLocked(s.vp.ZoomAtCell(x, y, w, h, 1.0/wheelZoomFactor))
 		if vpChanged {
-			s.animActive = false
-			s.animToDefault = false
+			s.stopAnimationLocked()
 			s.userMoved = true
 			s.gen.Add(1)
 		}
@@ -445,8 +439,7 @@ func (s *State) handleWheelLocked(x, y, w, h int, buttons tcell.ButtonMask) bool
 	if buttons&tcell.WheelDown != 0 {
 		vpChanged, uiChanged := s.applyZoomOutLocked(s.vp.ZoomAtCell(x, y, w, h, wheelZoomFactor))
 		if vpChanged {
-			s.animActive = false
-			s.animToDefault = false
+			s.stopAnimationLocked()
 			s.userMoved = true
 			s.gen.Add(1)
 		}

@@ -204,9 +204,10 @@ func (dst *FrameBuffer) ReprojectFrom(src *FrameBuffer) int {
 			val := src.Vals[srcRow+ix]
 			dst.Vals[dstIdx] = val
 			dst.Dists[dstIdx] = min(src.Dists[srcRow+ix]*distScale, MaxDistPx)
-			// Preserve PixelExact on 1:1 pan reuse. If MaxIter increased, already-escaped
-			// pixels (val >= 0) stay exact while converged pixels (< 0) are re-evaluated.
-			iterCompatible := dst.MaxIter == src.MaxIter || (dst.MaxIter > src.MaxIter && val >= 0)
+			// Preserve PixelExact on 1:1 pan reuse. When MaxIter increases, already-escaped
+			// pixels (val >= 0) and proven interior pixels (SmoothConverged) remain exact;
+			// only SmoothUnresolved needs re-evaluation.
+			iterCompatible := dst.MaxIter == src.MaxIter || (dst.MaxIter > src.MaxIter && val != SmoothUnresolved)
 			if srcState == PixelExact && yExact && srcXExact[x] && iterCompatible {
 				dst.States[dstIdx] = PixelExact
 				if dst.MaxIter == src.MaxIter && src.HasSS[srcRow+ix] {

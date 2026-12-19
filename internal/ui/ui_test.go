@@ -1027,7 +1027,8 @@ func TestAutoColorScaleAdaptsToSpreadAndStaysPanInvariant(t *testing.T) {
 	// Repeated small zoom steps where target == 1.0 converge cleanly to exact 1.0 without getting stuck above the deadband.
 	app.mu.Lock()
 	app.vp = fractal.DefaultViewportForSize(w, h, fractal.DefaultCharAspect)
-	app.autoColorSpanY = app.vp.SpanY
+	app.autoColor.spanY = app.vp.SpanY
+	app.autoColor.fullRes = true
 	app.mu.Unlock()
 	for range 12 {
 		app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "-", tcell.ModNone), w, h)
@@ -1060,5 +1061,137 @@ func TestAutoColorScaleAdaptsToSpreadAndStaysPanInvariant(t *testing.T) {
 	dDeep := bookmarkFlightDuration(defVP, defVP, deepVP)
 	if !(dDeep > dShallow && dDeep <= bookmarkAnimMaxDuration && dShallow >= bookmarkAnimMinDuration) {
 		t.Fatalf("flight durations: shallow=%v deep=%v", dShallow, dDeep)
+	}
+}
+
+func TestBoxZoomFreezesAnimationAndClearsOnOverlayDismiss(t *testing.T) {
+	app := NewState()
+	w, h := 80, 24
+	app.ResetForSize(w, h)
+
+	// Start a bookmark animation and advance it mid-flight.
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "1", tcell.ModNone), w, h)
+	snap := app.Snapshot()
+	if !snap.Animating {
+		t.Fatalf("expected bookmark 1 to start animation")
+	}
+	midVP := fractal.FlightViewport(snap.AnimFrom, snap.AnimOverview, snap.AnimTo, 0.5)
+	app.AdvanceAnimation(snap.AnimID, midVP, 1.0)
+
+	// Right-drag start must freeze the animation and anchor the box to midVP.
+	if !app.HandleMouseEvent(tcell.NewEventMouse(20, 6, tcell.ButtonSecondary, tcell.ModNone), w, h) {
+		t.Fatalf("expected secondary press to activate marquee")
+	}
+	if app.Snapshot().Animating {
+		t.Fatalf("expected box-zoom press to freeze active animation")
+	}
+	// Even if a stale AdvanceAnimation arrives from the render loop, viewport stays frozen.
+	otherVP := fractal.FlightViewport(snap.AnimFrom, snap.AnimOverview, snap.AnimTo, 0.9)
+	app.AdvanceAnimation(snap.AnimID, otherVP, 1.0)
+	if app.ViewportSnapshot() != midVP {
+		t.Fatalf("expected viewport to stay frozen at midVP during box zoom")
+	}
+
+	app.HandleMouseEvent(tcell.NewEventMouse(60, 18, tcell.ButtonSecondary, tcell.ModNone), w, h)
+	app.HandleMouseEvent(tcell.NewEventMouse(60, 18, tcell.ButtonNone, tcell.ModNone), w, h)
+	want := midVP.ZoomToBox(20, 6, 60, 18, w, h, app.CharAspectRatio())
+	if app.ViewportSnapshot() != want {
+		t.Fatalf("box zoom during animation = %+v, want %+v", app.ViewportSnapshot(), want)
+	}
+
+	// Opening an overlay mid-drag and clicking to dismiss must clear Selection.Active.
+	app.HandleMouseEvent(tcell.NewEventMouse(10, 5, tcell.ButtonPrimary, tcell.ModAlt), w, h)
+	if !app.OverlaySnapshot().Selection.Active {
+		t.Fatalf("expected Alt+Left press to activate marquee")
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "?", tcell.ModNone), w, h)
+	app.HandleMouseEvent(tcell.NewEventMouse(10, 5, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	if app.HelpVisible() || app.OverlaySnapshot().Selection.Active {
+		t.Fatalf("expected overlay dismissal to clear active selection marquee")
+	}
+}
+
+func TestAutoColorPreviewRefinedByFullResWithoutDoubleBlend(t *testing.T) {
+	app := NewState()
+	w, h := 40, 20
+	app.ResetForSize(w, h)
+
+	// Start at deep zoom with a high committed scale.
+	deepVP := fractal.ViewportFromCenterZoom(-1.26911050373, -0.180228435089, 3.5e10, w, h, fractal.DefaultCharAspect)
+	app.mu.Lock()
+	app.vp = deepVP
+	app.mu.Unlock()
+	deepBuf := fractal.NewFrameBufferWithIter(w, h*2, deepVP, 3000)
+	for i := range deepBuf.Vals {
+		deepBuf.States[i] = fractal.PixelExact
+		deepBuf.Vals[i] = 1500 + float32(i%1000)
+	}
+	app.UpdateAutoColorScale(app.Generation(), deepBuf)
+	startScale := app.OverlaySnapshot().AutoColorScale
+
+	// Small zoom step: preview runs first, then full-res refines at the same SpanY.
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "+", tcell.ModNone), w, h)
+	zoomVP := app.ViewportSnapshot()
+
+	previewBuf := fractal.NewFrameBufferWithIter(w/2, h, zoomVP, 3000)
+	for i := range previewBuf.Vals {
+		previewBuf.States[i] = fractal.PixelExact
+		previewBuf.Vals[i] = 10 + float32(i%200) // identical spread for preview & full
+	}
+	app.UpdateAutoColorScalePreview(app.Generation(), previewBuf)
+	afterPreview := app.OverlaySnapshot().AutoColorScale
+	if !(afterPreview > 1.0 && afterPreview < startScale) {
+		t.Fatalf("expected damped preview scale between 1.0 and %v, got %v", startScale, afterPreview)
+	}
+
+	// Full-res with the exact same spread must compute the exact same blended value
+	// (no double-blending toward target).
+	fullBuf := fractal.NewFrameBufferWithIter(w, h*2, zoomVP, 3000)
+	for i := range fullBuf.Vals {
+		fullBuf.States[i] = fractal.PixelExact
+		fullBuf.Vals[i] = 10 + float32(i%200)
+	}
+	app.UpdateAutoColorScale(app.Generation(), fullBuf)
+	afterFullSame := app.OverlaySnapshot().AutoColorScale
+	if !almostEqual(afterFullSame, afterPreview) {
+		t.Fatalf("full-res double-blended preview: preview=%v full=%v (start=%v)", afterPreview, afterFullSame, startScale)
+	}
+
+	// Panning after full-res refinement must remain 100% invariant.
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRight, "", tcell.ModNone), w, h)
+	panBuf := fractal.NewFrameBufferWithIter(w, h*2, app.ViewportSnapshot(), 3000)
+	for i := range panBuf.Vals {
+		panBuf.States[i] = fractal.PixelExact
+		panBuf.Vals[i] = 2000 + float32(i%50)
+	}
+	app.UpdateAutoColorScale(app.Generation(), panBuf)
+	if got := app.OverlaySnapshot().AutoColorScale; got != afterFullSame {
+		t.Fatalf("expected pan after full-res to stay invariant: got %v, want %v", got, afterFullSame)
+	}
+}
+
+func TestStatusTimerCoalescesAndStops(t *testing.T) {
+	fires := make(chan struct{}, 10)
+	st := newStatusTimer(func() { fires <- struct{}{} })
+	for range 5 {
+		st.Schedule(25 * time.Millisecond)
+	}
+	select {
+	case <-fires:
+	case <-time.After(250 * time.Millisecond):
+		t.Fatalf("expected coalesced status timer to fire")
+	}
+	select {
+	case <-fires:
+		t.Fatalf("expected only one fire for coalesced schedules")
+	case <-time.After(60 * time.Millisecond):
+	}
+
+	st.Schedule(30 * time.Millisecond)
+	st.Stop()
+	select {
+	case <-fires:
+		t.Fatalf("expected stopped timer not to fire")
+	case <-time.After(80 * time.Millisecond):
 	}
 }

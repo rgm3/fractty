@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/rgm3/fractty/internal/fractal"
 	"github.com/rgm3/fractty/internal/palette"
 )
 
@@ -121,7 +122,7 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 		fmt.Fprintf(stderr, "  --center <re,im>     Center coordinate (e.g. --center -0.7436,0.1318)\n")
 		fmt.Fprintf(stderr, "  --zoom <factor>      Zoom magnification relative to default view (e.g. --zoom 1e4)\n")
 		fmt.Fprintf(stderr, "  --bookmark <name>    Jump to a built-in location (%s)\n", strings.Join(BookmarkNames(), ", "))
-		fmt.Fprintf(stderr, "  --iter <n>           Fix max iterations (200..50000) instead of auto-tuning\n")
+		fmt.Fprintf(stderr, "  --iter <n>           Fix max iterations (%d..%d) instead of auto-tuning\n", fractal.MinMaxIter, fractal.MaxMaxIter)
 		fmt.Fprintf(stderr, "  --bg <RRGGBB>        Terminal background for edge blending (default: auto-detect; e.g. --bg 282828)\n")
 		fmt.Fprintf(stderr, "  --version            Print version information and exit\n")
 		fmt.Fprintf(stderr, "  --help, -h           Show this help message and exit\n")
@@ -156,8 +157,8 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 	if !isFinite(opts.Zoom) || opts.Zoom < 0 {
 		return Options{}, fmt.Errorf("invalid --zoom %v (must be a positive number)", *zoomFlag)
 	}
-	if opts.IterOverride < 0 {
-		return Options{}, fmt.Errorf("invalid --iter %d (must be positive)", opts.IterOverride)
+	if opts.IterOverride < 0 || (opts.IterOverride > 0 && (opts.IterOverride < fractal.MinMaxIter || opts.IterOverride > fractal.MaxMaxIter)) {
+		return Options{}, fmt.Errorf("invalid --iter %d (must be %d..%d)", opts.IterOverride, fractal.MinMaxIter, fractal.MaxMaxIter)
 	}
 
 	if *bookmarkFlag != "" {

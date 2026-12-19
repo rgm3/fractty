@@ -93,20 +93,33 @@ func (p pixelSpan) copyRectFrom(dstStride, dstX, dstY int, src pixelSpan, srcStr
 	}
 }
 
+type borderResult uint8
+
+const (
+	borderMixed borderResult = iota
+	borderUniform
+	borderCancelled
+)
+
 // evalBorderAndFillIfUniform evaluates the perimeter of [x0,x1) x [y0,y1) in px.
 // If every perimeter pixel is in the set (convergent), it flood-fills the strict
-// interior with SmoothConverged and returns true.
+// interior with SmoothConverged and returns borderUniform. It checks isCancelled
+// before evaluating each uncached border pixel so large deep-zoom borders abort
+// promptly on pan/zoom/quit.
 func evalBorderAndFillIfUniform(
 	ev pixelEvaluator,
 	baseX, baseY, stride int,
 	px pixelSpan,
 	x0, y0, x1, y1 int,
-	computed *int, dirty *bool, maybeFlush func(bool),
-) bool {
+	computed *int, dirty *bool, maybeFlush func(bool), isCancelled func() bool,
+) borderResult {
 	allConvergent := true
-	evalBorder := func(x, y int) {
+	evalBorder := func(x, y int) bool {
 		idx := y*stride + x
 		if px.states[idx] != PixelExact {
+			if isCancelled != nil && isCancelled() {
+				return false
+			}
 			v, d := ev.at(baseX+x, baseY+y)
 			px.set(idx, v, d)
 			*computed++
@@ -115,20 +128,23 @@ func evalBorderAndFillIfUniform(
 		if px.vals[idx] >= 0 {
 			allConvergent = false
 		}
+		return true
 	}
 	for x := x0; x < x1; x++ {
-		evalBorder(x, y0)
-		evalBorder(x, y1-1)
+		if !evalBorder(x, y0) || !evalBorder(x, y1-1) {
+			return borderCancelled
+		}
 	}
 	for y := y0 + 1; y < y1-1; y++ {
-		evalBorder(x0, y)
-		evalBorder(x1-1, y)
+		if !evalBorder(x0, y) || !evalBorder(x1-1, y) {
+			return borderCancelled
+		}
 	}
 	if maybeFlush != nil {
 		maybeFlush(false)
 	}
 	if !allConvergent {
-		return false
+		return borderMixed
 	}
 	for y := y0 + 1; y < y1-1; y++ {
 		row := y * stride
@@ -140,7 +156,7 @@ func evalBorderAndFillIfUniform(
 			}
 		}
 	}
-	return true
+	return borderUniform
 }
 
 // partitionInteriorTiles splits the strict interior of buf into RenderTileSize
@@ -247,9 +263,13 @@ func RefineBufferParallel(buf *FrameBuffer, workers int, flush func(), isCancell
 
 	// Fast top-level perimeter check: if the entire viewport is inside a black region,
 	// fill the interior immediately without spawning tile workers.
-	if evalBorderAndFillIfUniform(ev, 0, 0, buf.W, full, 0, 0, buf.W, buf.H, &computed, &dirty, nil) {
+	switch evalBorderAndFillIfUniform(ev, 0, 0, buf.W, full, 0, 0, buf.W, buf.H, &computed, &dirty, nil, isCancelled) {
+	case borderUniform:
 		maybeFlush(true)
 		return true, computed
+	case borderCancelled:
+		maybeFlush(true)
+		return false, computed
 	}
 
 	tiles := partitionInteriorTiles(buf)
@@ -375,8 +395,11 @@ func refineSubRect(
 
 	// Evaluate the rectangle perimeter; if every border pixel is in the set,
 	// flood-fill the interior without iterating.
-	if evalBorderAndFillIfUniform(ev, baseX, baseY, stride, px, x0, y0, x1, y1, computed, dirty, maybeFlush) {
+	switch evalBorderAndFillIfUniform(ev, baseX, baseY, stride, px, x0, y0, x1, y1, computed, dirty, maybeFlush, isCancelled) {
+	case borderUniform:
 		return true
+	case borderCancelled:
+		return false
 	}
 
 	// Not uniformly convergent: split the strict interior along the longer axis and recurse.

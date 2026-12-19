@@ -72,6 +72,8 @@ func TestParseFlags(t *testing.T) {
 		{"--zoom", "-5"},
 		{"--zoom", "Inf"},
 		{"--iter", "-10"},
+		{"--iter", "50"},
+		{"--iter", "100000"},
 	} {
 		if _, err := ParseFlags(badArgs, &stderr); err == nil {
 			t.Fatalf("ParseFlags(%v) expected error", badArgs)
