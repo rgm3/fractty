@@ -610,12 +610,30 @@ func TestRefineBufferCenterOutward(t *testing.T) {
 	vp := ViewportFromCenterZoom(-0.7436438870371587, 0.13182590420531197, 1e3, 120, 60, DefaultCharAspect)
 	buf := NewFrameBufferWithIter(120, 120, vp, 500)
 
+	// Verify tile ordering is strictly non-decreasing from the buffer center.
+	tiles := partitionInteriorTiles(buf)
+	if len(tiles) < 4 {
+		t.Fatalf("expected multiple tiles, got %d", len(tiles))
+	}
+	cx, cy := float64(buf.W)*0.5, float64(buf.H)*0.5
+	dist2 := func(r tileRect) float64 {
+		dx := float64(r.x0+r.x1)*0.5 - cx
+		dy := float64(r.y0+r.y1)*0.5 - cy
+		return dx*dx + dy*dy
+	}
+	for i := 1; i < len(tiles); i++ {
+		if dist2(tiles[i]) < dist2(tiles[i-1]) {
+			t.Fatalf("tiles not sorted center-outward at index %d: %v (d2=%v) before %v (d2=%v)",
+				i, tiles[i-1], dist2(tiles[i-1]), tiles[i], dist2(tiles[i]))
+		}
+	}
+
 	// Allow enough checks to finish the top-level perimeter and center tiles
 	// before cancelling while outer tiles are still unstarted.
 	perimeter := int64(2*buf.W + 2*(buf.H-2))
 	var checks atomic.Int64
 	completed, _ := RefineBufferParallel(buf, 2, nil, func() bool {
-		return checks.Add(1) > perimeter+1500
+		return checks.Add(1) > perimeter+3000
 	})
 	if completed {
 		t.Fatalf("expected early cancellation")
