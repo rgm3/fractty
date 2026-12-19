@@ -20,7 +20,7 @@ Press `?` or `h` in the app for the full list of controls.
 | Pan | Arrows (`Shift`: faster) | Left drag |
 | Zoom in / out | `+` / `-` | Wheel at pointer, left / right click |
 | Box zoom | | Right drag, or `Alt`/`Ctrl`+left drag |
-| Palette / density | `c` / `C`, `,` / `.` | |
+| Colors / density | `c` / `C`, `,` / `.` | |
 | Bookmarks / overview | `b` (menu), `0`–`9` (`0` / `Home` resets) | |
 | Iterations | `i` / `I` (2x / half) | |
 | Cell aspect | `[` / `]` | |
@@ -43,6 +43,20 @@ fractty --center -0.088,0.654 --zoom 250 --palette Sunset
 ```
 
 ## Install & Build
+
+### Homebrew (macOS & Linux)
+
+```sh
+brew install rgm3/tap/fractty
+```
+
+### Pre-built Binaries & Packages
+
+Download archives (`.tar.gz` / `.zip`), Linux packages (`.deb` / `.rpm` / `.apk`),
+and SHA-256 checksums (signed with Sigstore Cosign) from the
+[GitHub Releases](https://github.com/rgm3/fractty/releases) page.
+
+### From Source (Go)
 
 Requires [Go](https://go.dev/).
 
