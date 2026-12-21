@@ -144,10 +144,14 @@ func detectPrintColorCaps(isTTY bool) palette.TerminalCaps {
 		return palette.TerminalCaps{Colors: 1, ColorMode: palette.ModeMono}
 	}
 	ct := strings.ToLower(os.Getenv("COLORTERM"))
-	if ct == "truecolor" || ct == "24bit" {
+	termName := strings.ToLower(os.Getenv("TERM"))
+	if runtime.GOOS == "windows" ||
+		os.Getenv("WT_SESSION") != "" ||
+		ct == "truecolor" || ct == "direct" || ct == "24bit" ||
+		strings.HasSuffix(termName, "-direct") || strings.HasSuffix(termName, "-truecolor") {
 		return palette.TerminalCaps{Colors: 1 << 24, ColorMode: palette.ModeTrueColor}
 	}
-	if strings.Contains(strings.ToLower(os.Getenv("TERM")), "256color") {
+	if strings.Contains(termName, "256color") || strings.Contains(ct, "256") {
 		return palette.TerminalCaps{Colors: 256, ColorMode: palette.Mode256}
 	}
 	return palette.TerminalCaps{Colors: 16, ColorMode: palette.Mode16}
