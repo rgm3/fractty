@@ -123,11 +123,63 @@ type Options struct {
 	Background      palette.RGB // --bg: color edges blend toward (zero = black)
 	HasBackground   bool        // --bg was given; skips terminal background detection
 	Print           bool        // --print: render one frame and exit
-	OutputPath      string      // --output: destination file path, or "-" for stdout (implies Print)
-	HasSize         bool        // true when --size was provided
-	Width           int         // cell width for --print / --output
-	Height          int         // cell height for --print / --output
+	HasSize         bool        // true when --print specified WxH dimensions
+	Width           int         // cell width for --print
+	Height          int         // cell height for --print
 	ShowVersion     bool
+}
+
+// optionalPrintFlag implements flag.Value as a boolean-capable flag that also
+// accepts an optional WxH cell size (e.g. --print or --print=80x24).
+type optionalPrintFlag struct {
+	set     bool
+	hasSize bool
+	width   int
+	height  int
+}
+
+func (f *optionalPrintFlag) String() string   { return "" }
+func (f *optionalPrintFlag) IsBoolFlag() bool { return true }
+func (f *optionalPrintFlag) Set(s string) error {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "true", "1", "t":
+		f.set = true
+		return nil
+	case "false", "0", "f":
+		f.set = false
+		return nil
+	}
+	w, h, err := ParseSize(s)
+	if err != nil {
+		return fmt.Errorf("invalid --print size: %w", err)
+	}
+	f.set = true
+	f.hasSize = true
+	f.width = w
+	f.height = h
+	return nil
+}
+
+// normalizePrintFlag rewrites "--print WxH" to "--print=WxH" so standard
+// flag parsing treats the optional dimension as the flag value.
+func normalizePrintFlag(args []string) []string {
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			out = append(out, args[i:]...)
+			break
+		}
+		if (a == "--print" || a == "-print") && i+1 < len(args) {
+			if _, _, err := ParseSize(args[i+1]); err == nil {
+				out = append(out, a+"="+args[i+1])
+				i++
+				continue
+			}
+		}
+		out = append(out, a)
+	}
+	return out
 }
 
 // ParseFlags parses command-line arguments (typically os.Args[1:]) into Options.
@@ -148,9 +200,8 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 	iterFlag := fs.Int("iter", 0, "Fix the iteration limit instead of auto-tuning")
 	aspectFlag := fs.Float64("aspect", 0, "Character cell width:height ratio (e.g. 0.50 for terminals, 0.60 for line printers)")
 	bgFlag := fs.String("bg", "", "Terminal background color as hex RRGGBB for edge blending (default: auto-detect)")
-	printFlag := fs.Bool("print", false, "Render one frame and exit (automatic when stdout is not a TTY or --output is set)")
-	outputFlag := fs.String("output", "", "Write rendered frame to file, or - for stdout (implies --print)")
-	sizeFlag := fs.String("size", "", "Output size as WxH cells for print/output mode (e.g. 80x24)")
+	var printOpt optionalPrintFlag
+	fs.Var(&printOpt, "print", "Render one frame and exit, optionally at WxH cells (e.g. --print 80x24)")
 	versionFlag := fs.Bool("version", false, "Print version information and exit")
 
 	fs.Usage = func() {
@@ -168,15 +219,13 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 		fmt.Fprintf(stderr, "  --iter <n>           Fix max iterations (%d..%d) instead of auto-tuning\n", fractal.MinManualIter, fractal.MaxMaxIter)
 		fmt.Fprintf(stderr, "  --aspect <ratio>     Cell width:height ratio (%.2f..%.2f, default %.2f; 0.60 for line printers)\n", fractal.MinCharAspect, fractal.MaxCharAspect, fractal.DefaultCharAspect)
 		fmt.Fprintf(stderr, "  --bg <RRGGBB>        Terminal background for edge blending (default: auto-detect; e.g. --bg 282828)\n")
-		fmt.Fprintf(stderr, "  --print              Render one frame and exit (auto-enabled when stdout is redirected)\n")
-		fmt.Fprintf(stderr, "  --output <path>      Write rendered frame to file, or - for stdout (implies --print)\n")
-		fmt.Fprintf(stderr, "  --size <WxH>         Output size in cells for print/output mode (e.g. 80x24)\n")
+		fmt.Fprintf(stderr, "  --print [WxH]        Render one frame and exit, optionally at WxH cells (e.g. 80x24)\n")
 		fmt.Fprintf(stderr, "  --version            Print version information and exit\n")
 		fmt.Fprintf(stderr, "  --help, -h           Show this help message and exit\n")
 		fmt.Fprintf(stderr, "\nPress '?' or 'h' inside fractty for interactive keyboard and mouse controls.\n")
 	}
 
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(normalizePrintFlag(args)); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return Options{}, ErrHelp
 		}
@@ -224,22 +273,11 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 	opts.CustomGlyphs = strings.Join(customGlyphs, "")
 	opts.HasGlyphMode = !glyphAuto
 	opts.Invert = *invertFlag
-	if setFlags["output"] {
-		opts.OutputPath = strings.TrimSpace(*outputFlag)
-		if opts.OutputPath == "" {
-			return Options{}, fmt.Errorf("invalid --output %q (path cannot be empty)", *outputFlag)
-		}
-	}
-	opts.Print = *printFlag || opts.OutputPath != ""
-
-	if setFlags["size"] {
-		w, h, err := ParseSize(*sizeFlag)
-		if err != nil {
-			return Options{}, fmt.Errorf("invalid --size: %w", err)
-		}
+	opts.Print = printOpt.set
+	if printOpt.hasSize {
 		opts.HasSize = true
-		opts.Width = w
-		opts.Height = h
+		opts.Width = printOpt.width
+		opts.Height = printOpt.height
 	}
 
 	if setFlags["zoom"] && (!isFinite(opts.Zoom) || opts.Zoom <= 0) {

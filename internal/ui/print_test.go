@@ -61,7 +61,7 @@ func TestPrintTrueColorEmitsANSI(t *testing.T) {
 	if !strings.Contains(out, "\x1b[") || !strings.Contains(out, "\x1b[0m\n") {
 		t.Fatalf("expected ANSI escape sequences and line resets in truecolor output")
 	}
-	if !strings.Contains(out, "\x1b_fractty --print --center -0.6,0 --zoom ") || !strings.HasSuffix(out, "\x1b\\") {
+	if !strings.Contains(out, "\x1b_fractty --center -0.6,0 --zoom ") || !strings.Contains(out, " --print 16x8 ") || !strings.HasSuffix(out, "\x1b\\") {
 		t.Fatalf("expected clean trailing APC/ST metadata in truecolor output, got suffix %q", out[max(0, len(out)-160):])
 	}
 }

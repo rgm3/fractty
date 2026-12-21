@@ -34,7 +34,7 @@ Iterations are tuned automatically (see [MATH.md](MATH.md#iteration-limits));
 
 Run `fractty --help` for all options (`--color`, `--dither`, `--glyphs`,
 `--invert`, `--palette`, `--center`, `--zoom`, `--bookmark`, `--iter`,
-`--aspect`, `--bg`, `--print`, `--output`, `--size`). Built-in bookmarks:
+`--aspect`, `--bg`, `--print [WxH]`). Built-in bookmarks:
 `overview`, `seahorse`, `elephant`, `triple-spiral`, `seahorse-deep`,
 `minibrot`, `dendrite`, `feigenbaum`, `spiral`, `needle-chasm`.
 
@@ -51,10 +51,10 @@ run][ken_shirriff]:
 
 ```sh
 # 1978 Brooks & Matelski (78x31, centered 31-row asterisk set)
-fractty --glyphs "[ *]" --size 78x31 --center -0.875,0 --zoom 1.37 --iter 100 --aspect 0.58 --color mono --print
+fractty --glyphs "[ *]" --center -0.875,0 --zoom 1.37 --iter 100 --aspect 0.58 --color mono --print 78x31
 
 # 2015 IBM 1401 (132x60 fanfold page, 24 iterations)
-fractty --glyphs "[ X]" --size 132x60 --center -0.75,0 --zoom 1.15 --iter 24 --aspect 0.60 --color mono --print
+fractty --glyphs "[ X]" --center -0.75,0 --zoom 1.15 --iter 24 --aspect 0.60 --color mono --print 132x60
 ```
 
 ```text

@@ -79,17 +79,17 @@ func TestParseFlags(t *testing.T) {
 	if err != nil || dgOpts.ColorMode != "mono" || !dgOpts.HasDitherMode || dgOpts.DitherMode != palette.DitherBayer || !dgOpts.HasGlyphMode || dgOpts.GlyphMode != palette.GlyphCustom || dgOpts.CustomGlyphs != " .:*" || !dgOpts.Invert {
 		t.Fatalf("--color/--dither/--glyphs/--invert explicit: opts=%+v err=%v", dgOpts, err)
 	}
-	pOpts, err := ParseFlags([]string{"--print", "--size", "100x30"}, &stderr)
+	pOpts, err := ParseFlags([]string{"--print", "100x30"}, &stderr)
 	if err != nil || !pOpts.Print || !pOpts.HasSize || pOpts.Width != 100 || pOpts.Height != 30 {
-		t.Fatalf("--print/--size: opts=%+v err=%v", pOpts, err)
+		t.Fatalf("--print 100x30: opts=%+v err=%v", pOpts, err)
 	}
-	oOpts, err := ParseFlags([]string{"--output", "out.txt", "--size", "40X12"}, &stderr)
-	if err != nil || !oOpts.Print || oOpts.OutputPath != "out.txt" || !oOpts.HasSize || oOpts.Width != 40 || oOpts.Height != 12 {
-		t.Fatalf("--output/--size: opts=%+v err=%v", oOpts, err)
+	eqOpts, err := ParseFlags([]string{"--print=40X12"}, &stderr)
+	if err != nil || !eqOpts.Print || !eqOpts.HasSize || eqOpts.Width != 40 || eqOpts.Height != 12 {
+		t.Fatalf("--print=40X12: opts=%+v err=%v", eqOpts, err)
 	}
-	dashOpts, err := ParseFlags([]string{"--output", "-"}, &stderr)
-	if err != nil || !dashOpts.Print || dashOpts.OutputPath != "-" {
-		t.Fatalf("--output -: opts=%+v err=%v", dashOpts, err)
+	bareOpts, err := ParseFlags([]string{"--print", "--palette", "Ocean"}, &stderr)
+	if err != nil || !bareOpts.Print || bareOpts.HasSize {
+		t.Fatalf("--print --palette Ocean: opts=%+v err=%v", bareOpts, err)
 	}
 	retroOpts, err := ParseFlags([]string{"--iter", "24", "--aspect", "0.60"}, &stderr)
 	if err != nil || retroOpts.IterOverride != 24 || !retroOpts.HasCharAspect || retroOpts.CharAspect != 0.60 {
@@ -123,16 +123,14 @@ func TestParseFlags(t *testing.T) {
 		{"--aspect", "0.1"},
 		{"--aspect", "1.5"},
 		{"--aspect", "NaN"},
-		{"--size", "80"},
-		{"--size", "0x24"},
-		{"--size", "80x0"},
-		{"--size", "axb"},
-		{"--size", ""},
+		{"--print=80"},
+		{"--print=0x24"},
+		{"--print=80x0"},
+		{"--print=axb"},
+		{"--print="},
 		{"--zoom", "0"},
 		{"--iter", "0"},
 		{"--aspect", "0"},
-		{"--output", ""},
-		{"--output", "   "},
 		{"--palette", ""},
 		{"--bookmark", ""},
 		{"--center", ""},

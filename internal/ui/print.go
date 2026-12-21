@@ -22,8 +22,8 @@ import (
 )
 
 const (
-	// DefaultPrintWidth and DefaultPrintHeight are used in print/output mode
-	// when --size is omitted and stdout is not a TTY.
+	// DefaultPrintWidth and DefaultPrintHeight are used in print mode
+	// when --print is given without WxH and stdout is not a TTY.
 	DefaultPrintWidth  = 80
 	DefaultPrintHeight = 24
 )
@@ -217,11 +217,10 @@ func formatReconstructCommand(snap RenderSnapshot, opts config.Options, cols, ro
 	prec := coordPrecision(zoom)
 	parts := []string{
 		"fractty",
-		"--print",
 		"--center", formatCoord(snap.VP.CX, prec) + "," + formatCoord(snap.VP.CY, prec),
 		"--zoom", fmt.Sprintf("%.6g", zoom),
 		"--color", ov.ColorMode.String(),
-		"--size", fmt.Sprintf("%dx%d", cols, rows),
+		"--print", fmt.Sprintf("%dx%d", cols, rows),
 	}
 	if ov.ColorMode != palette.ModeMono {
 		parts = append(parts, "--palette", posixShellQuote(palette.At(ov.PaletteIdx).Name))

@@ -96,23 +96,16 @@ Terminal background color in hex for edge blending (for example,
 .BR 282828 ).
 Default: auto-detected.
 .TP
-.B \-\-print
-Render a single frame and exit without starting the interactive TUI. Automatically enabled when stdout is not a TTY or when
-.B \-\-output
-is given.
-.TP
-.BI \-\-output " path"
-Write the rendered frame to
-.IR path ,
+.BR \-\-print " [" \fIWxH\fP "]"
+Render a single frame and exit without starting the interactive TUI, optionally
+at
+.I WxH
+cells (for example,
+.B \-\-print 80x24
 or
-.B \-
-for stdout. Implies
-.BR \-\-print .
-.TP
-.BI \-\-size " WxH"
-Output dimensions in terminal cells for print/output mode (for example,
-.BR 80x24 ).
+.BR \-\-print=80x24 ).
 Defaults to the terminal size when stdout is a TTY, or 80x24 otherwise.
+Automatically enabled when stdout is not a TTY.
 .TP
 .B \-\-version
 Print version information and exit.
@@ -231,13 +224,13 @@ Recreate the 1978 Brooks & Matelski line-printer picture (the first published
 picture of the Mandelbrot set; see
 .IR https://en.wikipedia.org/wiki/Mandelbrot_set#History ):
 .EX
-fractty \-\-glyphs "[ *]" \-\-size 78x31 \-\-center \-0.875,0 \-\-zoom 1.37 \-\-iter 100 \-\-aspect 0.58 \-\-color mono \-\-print
+fractty \-\-glyphs "[ *]" \-\-center \-0.875,0 \-\-zoom 1.37 \-\-iter 100 \-\-aspect 0.58 \-\-color mono \-\-print 78x31
 .EE
 .TP
 Recreate Ken Shirriff's 132x60, 24-iteration IBM 1401 line-printer run (see
 .IR https://www.righto.com/2015/03/12-minute-mandelbrot-fractals-on-50.html ):
 .EX
-fractty \-\-glyphs "[ X]" \-\-size 132x60 \-\-center \-0.75,0 \-\-zoom 1.15 \-\-iter 24 \-\-aspect 0.60 \-\-color mono \-\-print
+fractty \-\-glyphs "[ X]" \-\-center \-0.75,0 \-\-zoom 1.15 \-\-iter 24 \-\-aspect 0.60 \-\-color mono \-\-print 132x60
 .EE
 .SH NOTES
 Rendering gets slower at deep zooms, in large terminal windows, or with very
@@ -255,15 +248,14 @@ Normal exit, or after
 .BR \-\-version .
 .TP
 .B 1
-Terminal screen initialization failed, or writing print/output failed.
+Terminal screen initialization failed, or writing print output failed.
 .TP
 .B 2
 Invalid command-line option or argument.
 .SH ENVIRONMENT
 In
 .B \-\-print
-mode when stdout is a TTY (and not redirected or sent to
-.BR \-\-output ),
+mode when stdout is a TTY (not redirected),
 .B fractty
 infers color support from standard terminal environment variables unless
 .B \-\-color
@@ -276,9 +268,7 @@ Forces monochrome plain-text output when set.
 Used to detect truecolor, 256-color, or 16-color support (Windows defaults to
 truecolor).
 .PP
-When stdout is redirected or
-.B \-\-output
-writes to a file, print mode defaults to monochrome unless
+When stdout is redirected, print mode defaults to monochrome unless
 .B \-\-color
 is passed.
 .SH SEE ALSO

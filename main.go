@@ -6,7 +6,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"runtime"
 	"strings"
@@ -46,11 +45,6 @@ func main() {
 	stdoutFD := int(os.Stdout.Fd())
 	stdoutIsTTY := term.IsTerminal(stdoutFD)
 	printMode := opts.Print || !stdoutIsTTY
-
-	if !printMode && opts.HasSize {
-		fmt.Fprintf(os.Stderr, "Error: --size can only be used with --print, --output, or redirected stdout\n")
-		os.Exit(2)
-	}
 
 	if printMode {
 		if err := runPrintMode(opts, stdoutFD, stdoutIsTTY); err != nil {
@@ -92,35 +86,17 @@ func main() {
 }
 
 func runPrintMode(opts config.Options, stdoutFD int, stdoutIsTTY bool) error {
-	toFile := opts.OutputPath != "" && opts.OutputPath != "-"
-	var out io.Writer = os.Stdout
-	var f *os.File
-	if toFile {
-		var err error
-		f, err = os.Create(opts.OutputPath)
-		if err != nil {
-			return err
-		}
-		out = f
-	}
-
 	cols, rows := ui.DefaultPrintWidth, ui.DefaultPrintHeight
 	if opts.HasSize {
 		cols, rows = opts.Width, opts.Height
-	} else if stdoutIsTTY && !toFile {
+	} else if stdoutIsTTY {
 		if tw, th, err := term.GetSize(stdoutFD); err == nil && tw > 0 && th > 0 {
 			cols, rows = tw, th
 		}
 	}
 
-	detected := detectPrintColorCaps(stdoutIsTTY && !toFile)
-	printErr := ui.Print(out, opts, cols, rows, detected)
-	if f != nil {
-		if closeErr := f.Close(); closeErr != nil && printErr == nil {
-			return closeErr
-		}
-	}
-	return printErr
+	detected := detectPrintColorCaps(stdoutIsTTY)
+	return ui.Print(os.Stdout, opts, cols, rows, detected)
 }
 
 func isBrokenPipe(err error) bool {

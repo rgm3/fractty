@@ -144,18 +144,7 @@ func allFlags() []cliFlag {
 		},
 		{
 			Name: "print",
-			Desc: "Render one frame and exit",
-		},
-		{
-			Name:    "output",
-			Desc:    "Write rendered frame to file, or - for stdout",
-			ArgName: "path",
-			FileArg: true,
-		},
-		{
-			Name:    "size",
-			Desc:    "Output size in cells for print/output mode",
-			ArgName: "WxH",
+			Desc: "Render one frame and exit (optional WxH size)",
 		},
 		{
 			Name:      "version",
