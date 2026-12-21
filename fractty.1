@@ -1,0 +1,190 @@
+.TH FRACTTY 1 "2026-12-19" "fractty" "User Commands"
+.SH NAME
+fractty \- interactive Mandelbrot set explorer in your terminal
+.SH SYNOPSIS
+.B fractty
+.RI [ options ]
+.SH DESCRIPTION
+.B fractty
+is an interactive Mandelbrot set explorer for your terminal.
+.PP
+The Mandelbrot set is a famous fractal drawn from a simple repeated rule
+applied to every point on screen: points that stay trapped form the dark
+shape in the middle, and points that drift away are colored by how quickly
+they escape.
+Its edge is infinitely detailed\(emno matter how far you zoom in, new spirals,
+branching patterns, and miniature copies of the whole set keep appearing.
+.PP
+You can pan, zoom, cycle through color palettes, and jump straight to built-in
+landmarks from the command line or inside the app.
+Press
+.B ?
+or
+.B h
+while running for the full list of interactive controls.
+.SH OPTIONS
+.TP
+.BI \-\-color " mode"
+Color mode override:
+.BR auto ", " 16 ", " 256 ", or " truecolor
+(alias:
+.BR 24bit ).
+Default:
+.BR auto .
+.TP
+.BI \-\-palette " name"
+Initial color palette name:
+.BR Ocean ", " Fire ", " Twilight ", " Emerald ", " Spectrum ", " Grayscale ", " Aurora ", or " Sunset .
+Default: random palette at startup.
+.TP
+.BI \-\-center " re,im"
+Initial center coordinate on the complex plane (for example,
+.BR \-0.7436,0.1318 ).
+.TP
+.BI \-\-zoom " factor"
+Initial zoom magnification relative to the default overview (for example,
+.BR 1e4 ).
+Defaults to
+.B 1.0
+when
+.B \-\-center
+is given without
+.BR \-\-zoom .
+.TP
+.BI \-\-bookmark " name"
+Jump to a built-in location:
+.BR overview ", " seahorse ", " elephant ", " triple\-spiral ", " seahorse\-deep ", " minibrot ", " dendrite ", " feigenbaum ", " spiral ", or " needle\-chasm .
+.TP
+.BI \-\-iter " n"
+Fix the maximum iteration limit
+.RB ( 200 .. 50000 )
+instead of auto-tuning.
+.TP
+.BI \-\-bg " RRGGBB"
+Terminal background color in hex for edge blending (for example,
+.BR 282828 ).
+Default: auto-detected.
+.TP
+.B \-\-version
+Print version information and exit.
+.TP
+.BR \-\-help ", " \-h
+Show command-line usage and exit.
+.SH KEYBOARD SHORTCUTS
+.TP
+.BR Arrows " (" Shift +Arrows)
+Pan the viewport (hold
+.B Shift
+to pan faster).
+.TP
+.BR + " / " = " / " PgUp
+Zoom in at the center.
+.TP
+.BR \- " / " _ " / " PgDn
+Zoom out at the center.
+.TP
+.BR c " / " C
+Cycle forward or backward through color palettes.
+.TP
+.BR , " / " .
+Decrease or increase color density (also
+.BR < " / " > ).
+.TP
+.BR i " / " I
+Double or halve the maximum iteration limit.
+Overrides auto-tuning until you reset or jump to a bookmark.
+.TP
+.BR [ " / " ]
+Adjust character cell width-to-height aspect ratio.
+.TP
+.BR b " / " B
+Toggle the bookmarks menu (navigate with
+.BR Up / Down
+or
+.BR j / k ,
+select with
+.BR Enter " or " Space ).
+.TP
+.BR 0 \(en 9
+Jump directly to a built-in bookmark
+.RB ( 0 " resets to overview)."
+.TP
+.B Home
+Reset to the full overview.
+.TP
+.B Space
+Toggle the coordinates and zoom HUD.
+.TP
+.BR ? " / " h " / " H " / " F1
+Toggle the in-app help overlay.
+.TP
+.BR q " / " Ctrl+C " / " Esc
+Quit.
+When the help or bookmarks overlay is open,
+.B Esc
+(or
+.BR Backspace )
+closes the overlay instead.
+.SH MOUSE CONTROLS
+.TP
+.B Left click
+Center on the cursor and zoom in.
+.TP
+.B Right click
+Zoom out at the cursor.
+.TP
+.B Left drag
+Pan smoothly.
+.TP
+.BR "Right drag" " or " Alt / Ctrl "+Left drag"
+Draw a box to zoom into the selected region.
+.TP
+.B Scroll wheel
+Zoom in or out at the cursor.
+.SH EXAMPLES
+.TP
+Launch the default overview:
+.EX
+fractty
+.EE
+.TP
+Open Seahorse Valley in the Aurora palette:
+.EX
+fractty \-\-bookmark seahorse \-\-palette Aurora
+.EE
+.TP
+Jump to custom coordinates with a dark gray background blend:
+.EX
+fractty \-\-center \-0.088,0.654 \-\-zoom 250 \-\-palette Sunset \-\-bg 282828
+.EE
+.SH NOTES
+Rendering gets slower at deep zooms, in large terminal windows, or with very
+small fonts.
+Larger windows and smaller fonts mean more points on screen to compute, and
+deep zooms require more work per point to resolve fine detail (and extra
+numeric precision past a certain depth).
+Frames refine progressively so the display stays responsive while you navigate.
+.SH EXIT STATUS
+.TP
+.B 0
+Normal exit, or after
+.B \-\-help
+/
+.BR \-\-version .
+.TP
+.B 1
+Terminal screen initialization failed.
+.TP
+.B 2
+Invalid command-line option or argument.
+.SH SEE ALSO
+.I MATH.md
+(distributed with
+.BR fractty )
+for details on smooth coloring, distance estimation, automatic iteration limits,
+and double-double precision arithmetic.
+.PP
+Project homepage:
+.I https://github.com/rgm3/fractty
+.SH LICENSE
+GPL-3.0-or-later.

@@ -7,6 +7,7 @@ before:
   hooks:
     - go mod tidy
     - go test ./...
+    - sh -c "mkdir -p dist && gzip -n -9 -c fractty.1 > dist/fractty.1.gz"
 
 builds:
   - id: fractty
@@ -39,6 +40,7 @@ archives:
       - README.md
       - MATH.md
       - LICENSE
+      - fractty.1
 
 checksum:
   name_template: "checksums.txt"
@@ -76,6 +78,15 @@ nfpms:
         dst: /usr/share/doc/fractty/MATH.md
       - src: LICENSE
         dst: /usr/share/doc/fractty/LICENSE
+      - src: packaging/debian/copyright
+        dst: /usr/share/doc/fractty/copyright
+        packager: deb
+        file_info:
+          mode: 0644
+      - src: dist/fractty.1.gz
+        dst: /usr/share/man/man1/fractty.1.gz
+        file_info:
+          mode: 0644
 
 homebrew_casks:
   - name: fractty
@@ -93,6 +104,8 @@ homebrew_casks:
       email: bot@goreleaser.com
     commit_msg_template: "cask: update {{ .ProjectName }} to {{ .Tag }}"
     skip_upload: auto
+    manpages:
+      - fractty.1
     hooks:
       post:
         install_steps: |
