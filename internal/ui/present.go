@@ -162,6 +162,7 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 		return pixelColor(buf, by*buf.W+bx, bx, by, offX, offY, pal, overlay, effScale)
 	}
 
+	wideRamp := 1
 	switch {
 	case overlay.GlyphMode.IsRamp():
 		ramp := palette.DefaultASCIIRamp
@@ -174,6 +175,7 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 				ramp, cellWidth = palette.SplitRamp(overlay.CustomGlyphs)
 			}
 		}
+		wideRamp = cellWidth
 		const fineDimBG = 0.20
 		putRampCell := func(x, row int, ch string, cellSt tcell.Style) {
 			s.Put(x, row, ch, cellSt)
@@ -333,7 +335,7 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 	}
 
 	if overlay.Selection.Active {
-		drawSelectionBox(s, overlay.Selection)
+		drawSelectionBox(s, overlay.Selection, wideRamp)
 	}
 	if overlay.Status != "" {
 		drawStatusPill(s, overlay.Status)
@@ -341,15 +343,34 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 		drawStatusPill(s, overlay.HUD)
 	}
 	if overlay.ShowBookmarks {
-		drawBookmarksOverlay(s, overlay.BookmarkIdx)
+		drawBookmarksOverlay(s, overlay.BookmarkIdx, wideRamp)
 	}
 	if overlay.ShowHelp {
-		drawHelpOverlay(s)
+		drawHelpOverlay(s, wideRamp)
 	}
 	s.Show()
 }
 
-func drawSelectionBox(s tcell.Screen, sel SelectionBox) {
+// clearWideEdges blanks every column of any wide (cellWidth > 1) glyph cell
+// touched by the left edge x0 or right edge x1 across rows y0..y1 so terminals
+// never paint a wide emoji over a border or leave stray half-cells inside it.
+func clearWideEdges(s tcell.Screen, x0, x1, y0, y1, sw, cellWidth int) {
+	if cellWidth <= 1 || sw <= 0 {
+		return
+	}
+	blank := tcell.StyleDefault.Background(color.Black)
+	for _, edge := range []int{x0, x1} {
+		start := max((edge/cellWidth)*cellWidth, 0)
+		end := min(start+cellWidth-1, sw-1)
+		for x := start; x <= end; x++ {
+			for y := y0; y <= y1; y++ {
+				s.Put(x, y, " ", blank)
+			}
+		}
+	}
+}
+
+func drawSelectionBox(s tcell.Screen, sel SelectionBox, cellWidth int) {
 	sw, sh := s.Size()
 	if sw <= 0 || sh <= 0 {
 		return
@@ -370,6 +391,7 @@ func drawSelectionBox(s tcell.Screen, sel SelectionBox) {
 		return
 	}
 
+	clearWideEdges(s, x0, x1, y0, y1, sw, cellWidth)
 	st := tcell.StyleDefault.Background(color.Black).Foreground(color.Yellow).Bold(true)
 	if x0 == x1 && y0 == y1 {
 		s.Put(x0, y0, string(tcell.RunePlus), st)
@@ -464,7 +486,7 @@ var helpEntries = []helpEntry{
 	{key: "Quit", desc: "q / Ctrl+C / Esc"},
 }
 
-func drawHelpOverlay(s tcell.Screen) {
+func drawHelpOverlay(s tcell.Screen, cellWidth int) {
 	sw, sh := s.Size()
 	if sw < 20 || sh < 8 {
 		return
@@ -490,6 +512,7 @@ func drawHelpOverlay(s tcell.Screen) {
 	sepStyle := tcell.StyleDefault.Background(bgColor).Foreground(color.Teal)
 	footerStyle := tcell.StyleDefault.Background(bgColor).Foreground(color.Silver)
 
+	clearWideEdges(s, x0, x0+w-1, y0, y0+h-1, sw, cellWidth)
 	drawBox(s, x0, y0, w, h, borderStyle, descStyle)
 
 	// Centered title on top border.
@@ -525,7 +548,7 @@ func drawHelpOverlay(s tcell.Screen) {
 	}
 }
 
-func drawBookmarksOverlay(s tcell.Screen, selectedIdx int) {
+func drawBookmarksOverlay(s tcell.Screen, selectedIdx int, cellWidth int) {
 	sw, sh := s.Size()
 	if sw < 24 || sh < 7 {
 		return
@@ -565,6 +588,7 @@ func drawBookmarksOverlay(s tcell.Screen, selectedIdx int) {
 	selDescStyle := tcell.StyleDefault.Background(selBg).Foreground(color.Black)
 	footerStyle := tcell.StyleDefault.Background(bgColor).Foreground(color.Silver)
 
+	clearWideEdges(s, x0, x0+w-1, y0, y0+h-1, sw, cellWidth)
 	drawBox(s, x0, y0, w, h, borderStyle, descStyle)
 
 	if len([]rune(title)) < w-2 {

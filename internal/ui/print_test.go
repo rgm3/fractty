@@ -233,6 +233,39 @@ func TestPrintWideCustomRampGetsDimmedTrueColorBG(t *testing.T) {
 	}
 }
 
+func TestClearWideEdgesBlanksBisectedHalfCells(t *testing.T) {
+	cs := newCaptureScreen(10, 4)
+	for y := range 4 {
+		for x := 0; x < 10; x += 2 {
+			cs.Put(x, y, "🌑", cs.cells[0].style)
+		}
+	}
+	// Box spanning odd left edge x0=3 to even right edge x1=6 touches wide cells [2,3] and [6,7].
+	clearWideEdges(cs, 3, 6, 1, 2, 10, 2)
+	for _, y := range []int{1, 2} {
+		for _, x := range []int{2, 3, 6, 7} {
+			if got := cs.cells[y*10+x].str; got != " " {
+				t.Fatalf("row %d col %d = %q, want blanked space", y, x, got)
+			}
+		}
+		// Untouched emoji at col 0 stays intact.
+		if got := cs.cells[y*10+0].str; got != "🌑" {
+			t.Fatalf("row %d col 0 = %q, want intact emoji", y, got)
+		}
+	}
+	// Even left edge x0=2 and odd right edge x1=7 must also clear their full wide cells [2,3] and [6,7].
+	cs2 := newCaptureScreen(10, 4)
+	for x := 0; x < 10; x += 2 {
+		cs2.Put(x, 1, "🌑", cs2.cells[0].style)
+	}
+	clearWideEdges(cs2, 2, 7, 1, 1, 10, 2)
+	for _, x := range []int{2, 3, 6, 7} {
+		if got := cs2.cells[10+x].str; got != " " {
+			t.Fatalf("even/odd edge col %d = %q, want blanked space", x, got)
+		}
+	}
+}
+
 func TestApplyStartupOptionsLowIterAndAspect(t *testing.T) {
 	app := NewState()
 	app.ApplyStartupOptions(132, 60, config.Options{
