@@ -639,10 +639,16 @@ func TestRefineBufferCenterOutward(t *testing.T) {
 		t.Fatalf("expected early cancellation")
 	}
 
-	centerIdx := (buf.H/2)*buf.W + (buf.W / 2)
+	// With 2 workers, the scheduler may run tiles[1] ahead of tiles[0] before
+	// the shared check budget expires, so require at least one of the first two
+	// center-most tiles to finish its center pixel while the far corner stays empty.
+	tileCenterIdx := func(r tileRect) int {
+		return ((r.y0+r.y1)/2)*buf.W + (r.x0+r.x1)/2
+	}
 	cornerIdx := 2*buf.W + 2 // interior pixel in top-leftmost tile (not the 1px border)
-	if buf.States[centerIdx] != PixelExact {
-		t.Fatalf("expected center pixel to be refined first (PixelExact), got %v", buf.States[centerIdx])
+	if buf.States[tileCenterIdx(tiles[0])] != PixelExact && buf.States[tileCenterIdx(tiles[1])] != PixelExact {
+		t.Fatalf("expected one of the two center-most tiles to be refined first (PixelExact), got tiles[0]=%v tiles[1]=%v",
+			buf.States[tileCenterIdx(tiles[0])], buf.States[tileCenterIdx(tiles[1])])
 	}
 	if buf.States[cornerIdx] == PixelExact {
 		t.Fatalf("expected far corner interior pixel not to be refined before center under early cancel")
