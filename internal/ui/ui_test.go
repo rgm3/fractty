@@ -970,14 +970,14 @@ func TestAltWheelColorDensityAndAltMiddleReset(t *testing.T) {
 		t.Fatalf("Alt+WheelUp should not change viewport or generation")
 	}
 	afterUp := app.OverlaySnapshot()
-	if !almostEqual(afterUp.ColorScale, palette.DefaultColorScale+palette.ColorScaleStep) {
-		t.Fatalf("after Alt+WheelUp scale = %v, want %v", afterUp.ColorScale, palette.DefaultColorScale+palette.ColorScaleStep)
+	if !almostEqual(afterUp.ColorScale, palette.DefaultColorScale*wheelDensityBaseFactor) {
+		t.Fatalf("after Alt+WheelUp scale = %v, want %v", afterUp.ColorScale, palette.DefaultColorScale*wheelDensityBaseFactor)
 	}
 	if !strings.Contains(afterUp.Status, "Color density:") {
 		t.Fatalf("after Alt+WheelUp status = %q, want Color density", afterUp.Status)
 	}
 
-	// Alt+WheelDown decreases density without changing viewport or generation.
+	// Alt+WheelDown reverses the direction and uses the base factor.
 	if !app.HandleMouseEvent(tcell.NewEventMouse(40, 12, tcell.WheelDown, tcell.ModAlt), w, h) {
 		t.Fatalf("expected Alt+WheelDown to trigger redraw")
 	}
@@ -986,6 +986,35 @@ func TestAltWheelColorDensityAndAltMiddleReset(t *testing.T) {
 	}
 	if got := app.OverlaySnapshot().ColorScale; !almostEqual(got, palette.DefaultColorScale) {
 		t.Fatalf("after Alt+WheelDown scale = %v, want %v", got, palette.DefaultColorScale)
+	}
+
+	// Multiplicative scaling stays proportional at higher densities and burst ramps stay capped.
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	app.mu.Lock()
+	app.colorScale = 8.0
+	app.lastWheelDensityDir = 0
+	app.lastWheelDensityAt = time.Time{}
+	app.adjustColorDensityWheelLocked(1, now)
+	afterHighSingle := app.colorScale
+	app.mu.Unlock()
+	if !almostEqual(afterHighSingle, 8.0*wheelDensityBaseFactor) {
+		t.Fatalf("single wheel tick at 8.0x = %v, want %v", afterHighSingle, 8.0*wheelDensityBaseFactor)
+	}
+	curTime := now
+	prev := afterHighSingle
+	for range 12 {
+		curTime = curTime.Add(50 * time.Millisecond)
+		app.mu.Lock()
+		app.adjustColorDensityWheelLocked(1, curTime)
+		got := app.colorScale
+		app.mu.Unlock()
+		if got/prev > wheelDensityMaxFactor+1e-9 {
+			t.Fatalf("burst ratio %v exceeded wheelDensityMaxFactor (%v)", got/prev, wheelDensityMaxFactor)
+		}
+		prev = got
+	}
+	if !almostEqual(prev, palette.MaxColorScale) && !(prev > afterHighSingle*1.5) {
+		t.Fatalf("expected burst ticks to accelerate density meaningfully, got %v from %v", prev, afterHighSingle)
 	}
 
 	// Meta+WheelUp also adjusts density (some terminals report Alt as Meta).

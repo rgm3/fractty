@@ -504,11 +504,11 @@ func (s *State) startDragLocked(mode dragMode, x, y int) {
 func (s *State) handleWheelLocked(x, y, w, h int, buttons tcell.ButtonMask, mods tcell.ModMask, now time.Time) bool {
 	if mods&(tcell.ModAlt|tcell.ModMeta) != 0 {
 		if buttons&tcell.WheelUp != 0 {
-			s.adjustColorDensityLocked(1, 0, now)
+			s.adjustColorDensityWheelLocked(1, now)
 			return true
 		}
 		if buttons&tcell.WheelDown != 0 {
-			s.adjustColorDensityLocked(-1, 0, now)
+			s.adjustColorDensityWheelLocked(-1, now)
 			return true
 		}
 		return false

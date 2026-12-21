@@ -42,6 +42,11 @@ const (
 	colorDensityMinRate      = 0.30 // initial hold rate (0.01/tap at 30 Hz)
 	colorDensityMaxRate      = 4.50 // top hold rate (~5s to reach 16.0x from 1.0x)
 	colorDensityDefaultDT    = 33 * time.Millisecond
+
+	wheelDensityBaseFactor = 1.04
+	wheelDensityMaxFactor  = 1.14
+	wheelDensityBurstWin   = 120 * time.Millisecond
+	wheelDensityRampDur    = 450 * time.Millisecond
 )
 
 // SelectionBox describes an active box-zoom marquee in terminal cell coordinates.
@@ -165,6 +170,10 @@ type State struct {
 	lastDensityDir   int
 	lastDensityAt    time.Time
 	densityHoldStart time.Time
+
+	lastWheelDensityDir    int
+	lastWheelDensityAt     time.Time
+	wheelDensityBurstStart time.Time
 
 	// Automatic iteration tuning (see maxIterLocked / AutoTuneIterations).
 	// manualIter is set once the user picks a limit with i/I or --iter; it
@@ -802,5 +811,38 @@ func (s *State) resetColorDensityLocked() {
 	s.lastDensityDir = 0
 	s.lastDensityAt = time.Time{}
 	s.densityHoldStart = time.Time{}
+	s.lastWheelDensityDir = 0
+	s.lastWheelDensityAt = time.Time{}
+	s.wheelDensityBurstStart = time.Time{}
 	s.setStatusLocked(fmt.Sprintf("Color density: %.2fx (auto)", s.colorScale))
+}
+
+// adjustColorDensityWheelLocked scales color density multiplicatively so each
+// wheel notch feels uniform across the 0.05x–16.0x range. Rapid same-direction
+// ticks smoothly ramp the per-tick factor from 1.04x up to a capped 1.14x.
+func (s *State) adjustColorDensityWheelLocked(dir int, now time.Time) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	dt := now.Sub(s.lastWheelDensityAt)
+	isBurst := dir == s.lastWheelDensityDir && !s.lastWheelDensityAt.IsZero() &&
+		dt >= 0 && dt <= wheelDensityBurstWin
+
+	factor := wheelDensityBaseFactor
+	if !isBurst {
+		s.lastWheelDensityDir = dir
+		s.lastWheelDensityAt = now
+		s.wheelDensityBurstStart = now
+	} else {
+		s.lastWheelDensityAt = now
+		p := min(now.Sub(s.wheelDensityBurstStart).Seconds()/wheelDensityRampDur.Seconds(), 1.0)
+		factor = wheelDensityBaseFactor + (wheelDensityMaxFactor-wheelDensityBaseFactor)*p
+	}
+
+	if dir < 0 {
+		s.colorScale = min(max(s.colorScale/factor, palette.MinColorScale), palette.MaxColorScale)
+	} else {
+		s.colorScale = min(max(s.colorScale*factor, palette.MinColorScale), palette.MaxColorScale)
+	}
+	s.setStatusLocked(fmt.Sprintf("Color density: %.2fx", s.colorScale))
 }
