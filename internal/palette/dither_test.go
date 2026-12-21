@@ -4,6 +4,7 @@
 package palette
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/gdamore/tcell/v3/color"
@@ -55,14 +56,21 @@ func TestParseDitherAndGlyphModes(t *testing.T) {
 		{"fine", GlyphASCIIFine, "", false},
 		{"[ .:*]", GlyphCustom, " .:*", false},
 		{`[.oO*\]0+]`, GlyphCustom, ".oO*]0+", false},
+		{"[🌑🌒🌓🌔🌕]", GlyphCustom, "🌑🌒🌓🌔🌕", false},
+		{"[ ❤️👨‍👩‍👧]", GlyphCustom, " ❤️👨‍👩‍👧", false},
 	}
 	for _, tc := range glyphCases {
 		got, custom, isAuto, err := ParseGlyphMode(tc.in)
-		if err != nil || got != tc.want || string(custom) != tc.custom || isAuto != tc.isAuto {
-			t.Fatalf("ParseGlyphMode(%q) = (%v, %q, auto=%v, %v), want (%v, %q, auto=%v, nil)", tc.in, got, string(custom), isAuto, err, tc.want, tc.custom, tc.isAuto)
+		if err != nil || got != tc.want || strings.Join(custom, "") != tc.custom || isAuto != tc.isAuto {
+			t.Fatalf("ParseGlyphMode(%q) = (%v, %q, auto=%v, %v), want (%v, %q, auto=%v, nil)", tc.in, got, strings.Join(custom, ""), isAuto, err, tc.want, tc.custom, tc.isAuto)
 		}
 	}
-	for _, bad := range []string{"bogus", "shade", "[]", "[a]", `[abc\]`, "[ \n]", "[ \t]", "[ \x1b]"} {
+	// Multi-rune emoji (variation selector + ZWJ sequence) must stay intact as single ramp entries.
+	_, emojiRamp, _, err := ParseGlyphMode("[ ❤️👨‍👩‍👧]")
+	if err != nil || len(emojiRamp) != 3 || emojiRamp[1] != "❤️" || emojiRamp[2] != "👨‍👩‍👧" {
+		t.Fatalf("ParseGlyphMode multi-rune emoji = (%q, %v), want 3 intact grapheme clusters", emojiRamp, err)
+	}
+	for _, bad := range []string{"bogus", "shade", "[]", "[a]", "[❤️]", `[abc\]`, "[ \n]", "[ \t]", "[ \x1b]"} {
 		if _, _, _, err := ParseGlyphMode(bad); err == nil {
 			t.Fatalf("ParseGlyphMode(%q) expected error", bad)
 		}
@@ -77,7 +85,13 @@ func TestParseDitherAndGlyphModes(t *testing.T) {
 }
 
 func TestRampGlyphAndInvert(t *testing.T) {
-	ramp := []rune(" .:*")
+	ramp, w := SplitRamp(" .:*")
+	if w != 1 {
+		t.Fatalf("SplitRamp ASCII width = %d, want 1", w)
+	}
+	if _, ew := SplitRamp(" *🌑"); ew != 2 {
+		t.Fatalf("SplitRamp mixed emoji width = %d, want 2", ew)
+	}
 	// On dark terminals, in-set stays dark/empty by default and flips bright when inverted.
 	if got := RampGlyph(-1, 500, ramp, false); got != " " {
 		t.Fatalf("in-set RampGlyph = %q, want ' '", got)
@@ -95,7 +109,7 @@ func TestRampGlyphAndInvert(t *testing.T) {
 }
 
 func TestRampGlyphTwoCharBinaryMask(t *testing.T) {
-	ramp := []rune(" *")
+	ramp, _ := SplitRamp(" *")
 	// 2-character ramps act as a binary mask: ramp[0] = exterior, ramp[1] = interior.
 	for _, tc := range []struct {
 		name   string
@@ -111,7 +125,7 @@ func TestRampGlyphTwoCharBinaryMask(t *testing.T) {
 		{"high-escape inverted", 499, true, "*"},
 	} {
 		if got := RampGlyph(tc.smooth, 500, ramp, tc.invert); got != tc.want {
-			t.Fatalf("%s: RampGlyph(%v, 500, %q, %v) = %q, want %q", tc.name, tc.smooth, string(ramp), tc.invert, got, tc.want)
+			t.Fatalf("%s: RampGlyph(%v, 500, %q, %v) = %q, want %q", tc.name, tc.smooth, strings.Join(ramp, ""), tc.invert, got, tc.want)
 		}
 	}
 }

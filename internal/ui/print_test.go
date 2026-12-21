@@ -27,8 +27,8 @@ func TestPrintMonoBinaryMask(t *testing.T) {
 		t.Fatalf("Print: %v", err)
 	}
 	out := buf.String()
-	if strings.Contains(out, "\x1b[") {
-		t.Fatalf("mono print output must not contain ANSI escapes")
+	if strings.Contains(out, "\x1b[") || strings.Contains(out, "\x1b_") {
+		t.Fatalf("mono print output must not contain ANSI or APC escapes")
 	}
 	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
 	if len(lines) != 12 {
@@ -60,6 +60,30 @@ func TestPrintTrueColorEmitsANSI(t *testing.T) {
 	out := buf.String()
 	if !strings.Contains(out, "\x1b[") || !strings.Contains(out, "\x1b[0m\n") {
 		t.Fatalf("expected ANSI escape sequences and line resets in truecolor output")
+	}
+	if !strings.Contains(out, "\x1b_fractty --print --center -0.6,0 --zoom ") || !strings.HasSuffix(out, "\x1b\\") {
+		t.Fatalf("expected clean trailing APC/ST metadata in truecolor output, got suffix %q", out[max(0, len(out)-160):])
+	}
+}
+
+func TestPosixShellQuoteAndEscapeCustomGlyphs(t *testing.T) {
+	raw := ` .'"$!\` + "]"
+	escaped := "[" + escapeCustomGlyphs(raw) + "]"
+	quoted := posixShellQuote(escaped)
+	want := `'[ .'\''"$!\\\]]'`
+	if quoted != want {
+		t.Fatalf("posixShellQuote(escaped) = %s, want %s", quoted, want)
+	}
+	// Confirm ParseGlyphMode round-trips the escaped ramp verbatim.
+	mode, ramp, _, err := palette.ParseGlyphMode(escaped)
+	if err != nil {
+		t.Fatalf("ParseGlyphMode(%q): %v", escaped, err)
+	}
+	if mode != palette.GlyphCustom {
+		t.Fatalf("got mode %v, want GlyphCustom", mode)
+	}
+	if got := strings.Join(ramp, ""); got != raw {
+		t.Fatalf("round-tripped ramp = %q, want %q", got, raw)
 	}
 }
 
@@ -110,6 +134,102 @@ func TestPrintCompactANSISkipsSpaceFGAndShortCodes(t *testing.T) {
 	}
 	if !strings.Contains(out, "\x1b[40m") || !strings.Contains(out, "\x1b[37m*") {
 		t.Fatalf("expected compact \\x1b[40m and \\x1b[37m* sequences")
+	}
+}
+
+func TestPrintWideAndMultiRuneEmojiAlignment(t *testing.T) {
+	var buf bytes.Buffer
+	opts := config.Options{
+		ColorMode:    "mono",
+		GlyphMode:    palette.GlyphCustom,
+		CustomGlyphs: " ❤️",
+		HasGlyphMode: true,
+		PaletteIndex: -1,
+		Print:        true,
+	}
+	caps := palette.TerminalCaps{Colors: 1, ColorMode: palette.ModeMono}
+	if err := Print(&buf, opts, 31, 12, caps); err != nil {
+		t.Fatalf("Print: %v", err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "❤️") {
+		t.Fatalf("expected intact multi-rune '❤️' in output, got:\n%s", out)
+	}
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	if len(lines) != 12 {
+		t.Fatalf("got %d lines, want 12", len(lines))
+	}
+	for y, line := range lines {
+		glyphs, _ := palette.SplitRamp(line)
+		w := 0
+		for _, g := range glyphs {
+			w += palette.GlyphWidth(g)
+		}
+		if w != 31 {
+			t.Fatalf("line %d display width = %d, want 31 (%q)", y, w, line)
+		}
+	}
+}
+
+func TestPrintAPCMetadataUsesASCIIEscapesForEmojiAndHanzi(t *testing.T) {
+	for _, ramp := range []string{"🤍💛🧡❤️💜🤎🖤", "一十口日月田晶龘", " ❤️"} {
+		var buf bytes.Buffer
+		opts := config.Options{
+			ColorMode:    "truecolor",
+			GlyphMode:    palette.GlyphCustom,
+			CustomGlyphs: ramp,
+			HasGlyphMode: true,
+			PaletteIndex: 0,
+			Print:        true,
+		}
+		caps := palette.TerminalCaps{Colors: 1 << 24, ColorMode: palette.ModeTrueColor}
+		if err := Print(&buf, opts, 20, 6, caps); err != nil {
+			t.Fatalf("Print(%q): %v", ramp, err)
+		}
+		out := buf.String()
+		start := strings.LastIndex(out, "\x1b_")
+		end := strings.LastIndex(out, "\x1b\\")
+		if start < 0 || end <= start {
+			t.Fatalf("missing APC/ST metadata for ramp %q", ramp)
+		}
+		payload := out[start+2 : end]
+		for i := range len(payload) {
+			if payload[i] < 0x20 || payload[i] > 0x7e {
+				t.Fatalf("APC payload for %q contains non-ASCII/control byte 0x%02x at %d: %q", ramp, payload[i], i, payload)
+			}
+		}
+		if !strings.Contains(payload, "--glyphs $'[") {
+			t.Fatalf("expected $'...' ANSI-C quoting in APC payload for %q, got %q", ramp, payload)
+		}
+	}
+	// Verify literal backslash/bracket escaping survives $'...' quoting.
+	got := posixShellQuote(`[a\\b\]` + "❤️")
+	want := `$'[a\\\\b\\]\u2764\ufe0f'`
+	if got != want {
+		t.Fatalf("posixShellQuote = %q, want %q", got, want)
+	}
+}
+
+func TestPrintWideCustomRampGetsDimmedTrueColorBG(t *testing.T) {
+	var buf bytes.Buffer
+	opts := config.Options{
+		ColorMode:    "truecolor",
+		GlyphMode:    palette.GlyphCustom,
+		CustomGlyphs: "🌑🌒🌓🌔🌕",
+		HasGlyphMode: true,
+		PaletteIndex: 0,
+		IterOverride: 24,
+		Print:        true,
+	}
+	caps := palette.TerminalCaps{Colors: 1 << 24, ColorMode: palette.ModeTrueColor}
+	if err := Print(&buf, opts, 24, 8, caps); err != nil {
+		t.Fatalf("Print: %v", err)
+	}
+	out := buf.String()
+	// Exterior wide custom-ramp cells should emit 24-bit background tinting (48;2;...)
+	// rather than staying flat black (40) everywhere.
+	if !strings.Contains(out, ";48;2;") && !strings.Contains(out, "\x1b[48;2;") {
+		t.Fatalf("expected dimmed truecolor background (48;2;...) for wide custom ramp")
 	}
 }
 

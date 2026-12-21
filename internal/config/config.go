@@ -221,7 +221,7 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 		return Options{}, err
 	}
 	opts.GlyphMode = glyphMode
-	opts.CustomGlyphs = string(customGlyphs)
+	opts.CustomGlyphs = strings.Join(customGlyphs, "")
 	opts.HasGlyphMode = !glyphAuto
 	opts.Invert = *invertFlag
 	if setFlags["output"] {

@@ -165,19 +165,34 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 	switch {
 	case overlay.GlyphMode.IsRamp():
 		ramp := palette.DefaultASCIIRamp
+		cellWidth := 1
 		switch overlay.GlyphMode {
 		case palette.GlyphASCIIFine:
 			ramp = palette.DefaultASCIIFineRamp
 		case palette.GlyphCustom:
 			if overlay.CustomGlyphs != "" {
-				ramp = []rune(overlay.CustomGlyphs)
+				ramp, cellWidth = palette.SplitRamp(overlay.CustomGlyphs)
 			}
 		}
 		const fineDimBG = 0.20
+		putRampCell := func(x, row int, ch string, cellSt tcell.Style) {
+			s.Put(x, row, ch, cellSt)
+			if cellWidth > 1 {
+				for dx := palette.GlyphWidth(ch); dx < cellWidth && x+dx < sw; dx++ {
+					s.Put(x+dx, row, " ", cellSt)
+				}
+			}
+		}
 		for row := range sh {
 			sy := (row * buf.H) / sh
 			rowOff := sy * buf.W
-			for x := range sw {
+			for x := 0; x < sw; x += cellWidth {
+				if cellWidth > 1 && x+cellWidth > sw {
+					for tx := x; tx < sw; tx++ {
+						s.Put(tx, row, " ", st)
+					}
+					break
+				}
 				sx := (x * buf.W) / sw
 				i := rowOff + sx
 				v := buf.Vals[i]
@@ -186,12 +201,13 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 				}
 				ch := palette.RampGlyph(v, buf.MaxIter, ramp, overlay.Invert)
 				if overlay.ColorMode == palette.ModeMono {
-					s.Put(x, row, ch, st)
+					putRampCell(x, row, ch, st)
 					continue
 				}
 				isFineTrueColor := overlay.GlyphMode == palette.GlyphASCIIFine && overlay.ColorMode == palette.ModeTrueColor
+				isDimBG := isFineTrueColor || (overlay.GlyphMode == palette.GlyphCustom && cellWidth > 1 && overlay.ColorMode == palette.ModeTrueColor)
 				if ch == " " && !isFineTrueColor {
-					s.Put(x, row, ch, st.Background(color.Black))
+					putRampCell(x, row, ch, st.Background(color.Black))
 					continue
 				}
 				fg := pixelColor(buf, i, sx, sy, offX, offY, pal, overlay, effScale)
@@ -203,7 +219,7 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 					} else {
 						fg = color.Black
 					}
-				} else if isFineTrueColor {
+				} else if isDimBG {
 					r, g, b := fg.RGB()
 					bg = color.NewRGBColor(
 						int32(math.Round(float64(r)*fineDimBG)),
@@ -212,10 +228,10 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 					)
 				}
 				if ch == " " {
-					s.Put(x, row, ch, st.Background(bg))
+					putRampCell(x, row, ch, st.Background(bg))
 					continue
 				}
-				s.Put(x, row, ch, st.Background(bg).Foreground(fg))
+				putRampCell(x, row, ch, st.Background(bg).Foreground(fg))
 			}
 		}
 	case overlay.GlyphMode == palette.GlyphBraille:

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/clipperhouse/displaywidth"
+	"github.com/clipperhouse/uax29/v2/graphemes"
 	"github.com/gdamore/tcell/v3/color"
 )
 
@@ -29,11 +31,41 @@ const (
 )
 
 // DefaultASCIIRamp is the classic sparse-to-dense character ramp used by GlyphASCII.
-var DefaultASCIIRamp = []rune(" .:-=+*#%@")
+var DefaultASCIIRamp = mustSplitRamp(" .:-=+*#%@")
 
 // DefaultASCIIFineRamp is the 70-character Paul Bourke sparse-to-dense ASCII ramp
 // used by GlyphASCIIFine for richer tonal gradations.
-var DefaultASCIIFineRamp = []rune(" .'`^\",:;Il!i><~+_-?][}{1)(|/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$")
+var DefaultASCIIFineRamp = mustSplitRamp(" .'`^\",:;Il!i><~+_-?][}{1)(|/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$")
+
+func mustSplitRamp(s string) []string {
+	glyphs, _ := SplitRamp(s)
+	return glyphs
+}
+
+// GlyphWidth returns the terminal column width of a single grapheme cluster,
+// clamped to at least 1 column.
+func GlyphWidth(g string) int {
+	if w := displaywidth.String(g); w > 0 {
+		return w
+	}
+	return 1
+}
+
+// SplitRamp splits s into UAX #29 grapheme clusters and returns the uniform
+// terminal cell width needed to render them without jagged rows (the maximum
+// display width across all clusters, at least 1).
+func SplitRamp(s string) (glyphs []string, cellWidth int) {
+	cellWidth = 1
+	it := graphemes.FromString(s)
+	for it.Next() {
+		g := it.Value()
+		glyphs = append(glyphs, g)
+		if w := GlyphWidth(g); w > cellWidth {
+			cellWidth = w
+		}
+	}
+	return glyphs, cellWidth
+}
 
 // GlyphCount returns the number of preset GlyphMode values cyclable with g/G
 // (GlyphCustom is only included when a custom ramp is configured).
@@ -116,15 +148,16 @@ func DefaultGlyphForMode(mode ColorMode) GlyphMode {
 }
 
 // ParseGlyphMode parses a --glyphs flag value. A value wrapped in brackets
-// (e.g. "[ .:*]" or "[.oO*\]0+]") defines a custom density ramp ordered from
-// sparse/exterior to dense/interior, supporting \] and \\ escapes inside.
+// (e.g. "[ .:*]", "[.oO*\]0+]", or "[🌑🌒🌓🌔🌕]") defines a custom density ramp
+// ordered from sparse/exterior to dense/interior, segmented into UAX #29
+// grapheme clusters and supporting \] and \\ escapes inside.
 // When the value is empty or "auto", isAuto is true so the caller applies
 // DefaultGlyphForMode.
-func ParseGlyphMode(val string) (mode GlyphMode, custom []rune, isAuto bool, err error) {
+func ParseGlyphMode(val string) (mode GlyphMode, custom []string, isAuto bool, err error) {
 	trimmed := strings.TrimSpace(val)
 	if len(trimmed) >= 2 && trimmed[0] == '[' && trimmed[len(trimmed)-1] == ']' {
 		inner := trimmed[1 : len(trimmed)-1]
-		var ramp []rune
+		var unescaped strings.Builder
 		rs := []rune(inner)
 		for i := 0; i < len(rs); i++ {
 			if rs[i] == '\\' {
@@ -136,8 +169,9 @@ func ParseGlyphMode(val string) (mode GlyphMode, custom []rune, isAuto bool, err
 			if unicode.IsControl(rs[i]) {
 				return GlyphHalf, nil, false, fmt.Errorf("custom --glyphs %q must not contain control characters", val)
 			}
-			ramp = append(ramp, rs[i])
+			unescaped.WriteRune(rs[i])
 		}
+		ramp, _ := SplitRamp(unescaped.String())
 		if len(ramp) < 2 {
 			return GlyphHalf, nil, false, fmt.Errorf("custom --glyphs %q needs at least 2 characters", val)
 		}
@@ -161,14 +195,14 @@ func ParseGlyphMode(val string) (mode GlyphMode, custom []rune, isAuto bool, err
 	}
 }
 
-// RampGlyph maps a smooth escape value to a character in ramp ordered from
-// sparse (dark) to dense (bright). For a 2-character ramp, it acts as a binary
+// RampGlyph maps a smooth escape value to a grapheme cluster in ramp ordered from
+// sparse (dark) to dense (bright). For a 2-glyph ramp, it acts as a binary
 // set mask where ramp[0] is exterior and ramp[1] is interior (flipped when
 // invert is true). For longer ramps, on dark terminals the non-inverted default
 // keeps the Mandelbrot interior dark/empty (t = 0) and brightens toward the
 // boundary; when invert is true, the interior maps to the densest glyph (t = 1)
 // for a classic white-paper typewriter look.
-func RampGlyph(smooth float32, maxIter int, ramp []rune, invert bool) string {
+func RampGlyph(smooth float32, maxIter int, ramp []string, invert bool) string {
 	if len(ramp) == 0 {
 		ramp = DefaultASCIIRamp
 	}
@@ -178,9 +212,9 @@ func RampGlyph(smooth float32, maxIter int, ramp []rune, invert bool) string {
 			inSet = !inSet
 		}
 		if inSet {
-			return string(ramp[1])
+			return ramp[1]
 		}
-		return string(ramp[0])
+		return ramp[0]
 	}
 	var t float64
 	if smooth < 0 {
@@ -198,7 +232,7 @@ func RampGlyph(smooth float32, maxIter int, ramp []rune, invert bool) string {
 		t = 1.0 - t
 	}
 	idx := min(int(math.Round(t*float64(len(ramp)-1))), len(ramp)-1)
-	return string(ramp[idx])
+	return ramp[idx]
 }
 
 // DitherMode selects how indexed-color terminals (16-color and 256-color)
