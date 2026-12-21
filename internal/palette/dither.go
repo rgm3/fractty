@@ -8,6 +8,7 @@ import (
 	"math"
 	"math/bits"
 	"strings"
+	"unicode"
 
 	"github.com/gdamore/tcell/v3/color"
 )
@@ -131,6 +132,9 @@ func ParseGlyphMode(val string) (mode GlyphMode, custom []rune, isAuto bool, err
 					return GlyphHalf, nil, false, fmt.Errorf("dangling escape in custom --glyphs %q", val)
 				}
 				i++
+			}
+			if unicode.IsControl(rs[i]) {
+				return GlyphHalf, nil, false, fmt.Errorf("custom --glyphs %q must not contain control characters", val)
 			}
 			ramp = append(ramp, rs[i])
 		}

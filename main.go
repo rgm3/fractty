@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strings"
 	"syscall"
 
@@ -53,7 +54,7 @@ func main() {
 
 	if printMode {
 		if err := runPrintMode(opts, stdoutFD, stdoutIsTTY); err != nil {
-			if errors.Is(err, syscall.EPIPE) {
+			if isBrokenPipe(err) {
 				os.Exit(0)
 			}
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -120,6 +121,22 @@ func runPrintMode(opts config.Options, stdoutFD int, stdoutIsTTY bool) error {
 		}
 	}
 	return printErr
+}
+
+func isBrokenPipe(err error) bool {
+	if errors.Is(err, syscall.EPIPE) {
+		return true
+	}
+	if runtime.GOOS == "windows" {
+		const (
+			winErrBrokenPipe = syscall.Errno(109) // ERROR_BROKEN_PIPE
+			winErrNoData     = syscall.Errno(232) // ERROR_NO_DATA ("The pipe is being closed.")
+		)
+		if errors.Is(err, winErrBrokenPipe) || errors.Is(err, winErrNoData) {
+			return true
+		}
+	}
+	return false
 }
 
 func detectPrintColorCaps(isTTY bool) palette.TerminalCaps {

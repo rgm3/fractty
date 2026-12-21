@@ -703,12 +703,12 @@ func TestPaletteCyclingColorDensityIterationsAndStartupOptions(t *testing.T) {
 	for range 40 {
 		app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "N", tcell.ModNone), 80, 24)
 	}
-	if got := app.Snapshot().MaxIter; got != fractal.MinMaxIter {
-		t.Fatalf("expected floor at %d, got %d", fractal.MinMaxIter, got)
+	if got := app.Snapshot().MaxIter; got != fractal.MinManualIter {
+		t.Fatalf("expected floor at %d, got %d", fractal.MinManualIter, got)
 	}
 	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "n", tcell.ModNone), 80, 24)
-	if got := app.Snapshot().MaxIter; got != fractal.MinMaxIter*2 {
-		t.Fatalf("first 'n' after floor = %d, want %d", got, fractal.MinMaxIter*2)
+	if got := app.Snapshot().MaxIter; got != fractal.MinManualIter*2 {
+		t.Fatalf("first 'n' after floor = %d, want %d", got, fractal.MinManualIter*2)
 	}
 
 	// Key release events (Pressed == false) are ignored.
@@ -1444,5 +1444,88 @@ func TestBookmark0MatchesStartupViewportAndAutoColorScale(t *testing.T) {
 	}
 	if gotScale := app.OverlaySnapshot().AutoColorScale; !almostEqual(gotScale, wantScale) {
 		t.Fatalf("bookmark 0 autoColorScale = %v, want startup %v", gotScale, wantScale)
+	}
+}
+
+func TestKeyboardOverlayDismissalClearsActiveDrag(t *testing.T) {
+	app := NewState()
+	w, h := 80, 24
+	app.ResetForSize(w, h)
+	origVP := app.ViewportSnapshot()
+
+	// Start Alt+Left box-zoom drag, open Help via keyboard, release mouse while
+	// Help is open, and close Help with Esc: marquee must be cleared and a
+	// subsequent mouse hover event must not trigger a box zoom.
+	app.HandleMouseEvent(tcell.NewEventMouse(10, 5, tcell.ButtonPrimary, tcell.ModAlt), w, h)
+	if !app.OverlaySnapshot().Selection.Active {
+		t.Fatalf("expected marquee active")
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "?", tcell.ModNone), w, h)
+	if app.OverlaySnapshot().Selection.Active {
+		t.Fatalf("opening Help should immediately clear active marquee")
+	}
+	app.HandleMouseEvent(tcell.NewEventMouse(30, 15, tcell.ButtonNone, tcell.ModNone), w, h)
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone), w, h)
+	app.HandleMouseEvent(tcell.NewEventMouse(40, 18, tcell.ButtonNone, tcell.ModNone), w, h)
+	if app.OverlaySnapshot().Selection.Active || app.ViewportSnapshot() != origVP {
+		t.Fatalf("expected drag session cleared without mutating viewport")
+	}
+}
+
+func TestWorldBayerOffsetPanInvariantShallowAndDeep(t *testing.T) {
+	const w, subH = 40, 40
+	for _, span := range []float64{2.5, 1e-20} {
+		vp1 := fractal.NewViewportCenter(
+			fractal.DDFromFloat(-0.7436438870371587),
+			fractal.DDFromFloat(0.13182590420531197),
+			span, span,
+		)
+		// Pan viewport right by 3 subpixels and down by 2 subpixels (1 cell = 2 vertical subpixels).
+		vp2 := vp1.PannedByCells(-3, -1, w, subH/2)
+
+		offX1, offY1 := worldBayerOffset(vp1, w, subH)
+		offX2, offY2 := worldBayerOffset(vp2, w, subH)
+
+		for y := range subH - 2 {
+			for x := range w - 3 {
+				th1 := palette.BayerThreshold(x+3+offX1, y+2+offY1)
+				th2 := palette.BayerThreshold(x+offX2, y+offY2)
+				if th1 != th2 {
+					t.Fatalf("span=%e pixel (%d,%d): Bayer threshold drifted on pan (%v vs %v, off1=(%d,%d) off2=(%d,%d))",
+						span, x, y, th1, th2, offX1, offY1, offX2, offY2)
+				}
+			}
+		}
+	}
+}
+
+func TestPresentBufferCrossResolutionGlyphModes(t *testing.T) {
+	const sw, sh = 12, 6
+	vp := fractal.DefaultViewportForSize(sw, sh, fractal.DefaultCharAspect)
+	// Test every glyph mode against buffers of every other mode's dimensions
+	// (1x1, 1x2, 2x2, 2x4) to verify full-screen coverage without panics or blank rows.
+	bufDims := [][2]int{{sw, sh}, {sw, sh * 2}, {sw * 2, sh * 2}, {sw * 2, sh * 4}}
+	modes := []palette.GlyphMode{palette.GlyphHalf, palette.GlyphQuad, palette.GlyphBraille, palette.GlyphASCII, palette.GlyphASCIIFine}
+
+	for _, dim := range bufDims {
+		buf := fractal.NewFrameBuffer(dim[0], dim[1], vp)
+		fractal.RefineBuffer(buf, nil, nil)
+		for _, gm := range modes {
+			scr := newMockScreen(sw, sh, 256)
+			PresentBuffer(scr, buf, OverlayState{
+				PaletteIdx: 0,
+				ColorMode:  palette.Mode256,
+				GlyphMode:  gm,
+				ColorScale: palette.DefaultColorScale,
+			})
+			for y := range sh {
+				for x := range sw {
+					ch, _, _ := scr.Get(x, y)
+					if ch == "" {
+						t.Fatalf("buf=%dx%d mode=%v left cell (%d,%d) unwritten", dim[0], dim[1], gm, x, y)
+					}
+				}
+			}
+		}
 	}
 }

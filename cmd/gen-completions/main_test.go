@@ -110,8 +110,17 @@ func TestGeneratedCompletionsMatchCLI(t *testing.T) {
 		if sc.name == "bash" && strings.Contains(content, "mapfile") {
 			t.Errorf("%s (%s) uses mapfile, which is unavailable in macOS Bash 3.2", sc.name, sc.file)
 		}
+		if sc.name == "bash" && !strings.Contains(content, "compgen -f") {
+			t.Errorf("%s (%s) is missing file completion for --output", sc.name, sc.file)
+		}
 		if sc.name == "zsh" && !strings.Contains(content, "_arguments -s -S : \\") {
 			t.Errorf("%s (%s) is missing line continuation after _arguments", sc.name, sc.file)
+		}
+		if sc.name == "zsh" && !strings.Contains(content, ":path:_files") {
+			t.Errorf("%s (%s) is missing _files completion for --output", sc.name, sc.file)
+		}
+		if sc.name == "fish" && !strings.Contains(content, "-l output -r -F") {
+			t.Errorf("%s (%s) is missing -F file completion for --output", sc.name, sc.file)
 		}
 	}
 }

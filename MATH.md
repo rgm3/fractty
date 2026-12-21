@@ -87,8 +87,9 @@ fractty picks the limit in two stages:
    boost carries over to deeper zooms and is dropped once you zoom out more
    than 10×.
 
-The limit stays between 200 and 50,000. Use `--iter N` or `i` / `I` to fix it
-by hand, and `0` (or `Home`, or any bookmark) to return to automatic mode.
+Automatic limits stay between 200 and 50,000. Use `--iter N` or `n` / `N`
+(10 to 50,000) to fix it by hand, and `0` (or `Home`, or any bookmark) to
+return to automatic mode.
 
 ## Rendering shortcuts
 

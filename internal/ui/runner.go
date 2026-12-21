@@ -174,13 +174,13 @@ type renderer struct {
 	animToColorScale float64
 }
 
-func (r *renderer) cancelledFor(gen uint64) func() bool {
+func (r *renderer) cancelledForStatic(gen uint64, scaleKey uint32) func() bool {
 	return func() bool {
 		select {
 		case <-r.quit:
 			return true
 		default:
-			return r.app.Generation() != gen
+			return r.app.Generation() != gen || r.app.SubpixelScaleKey() != scaleKey
 		}
 	}
 }
@@ -383,7 +383,8 @@ func (r *renderer) renderStaticFrame(snap RenderSnapshot, w, subH int) bool {
 		r.lastOverlay = snap.Overlay
 	}
 
-	isCancelled := r.cancelledFor(snap.Generation)
+	scaleKey := packSubpixelScale(snap.Overlay.GlyphMode)
+	isCancelled := r.cancelledForStatic(snap.Generation, scaleKey)
 	presentNow := func() {
 		curOverlay := r.app.OverlaySnapshot()
 		PresentBuffer(r.s, r.curBuf, curOverlay)
@@ -411,12 +412,12 @@ func (r *renderer) renderStaticFrame(snap RenderSnapshot, w, subH int) bool {
 	if completed && !isCancelled() {
 		r.app.UpdateAutoColorScale(snap.Generation, r.curBuf)
 	}
-	if completed && snap.Overlay.ColorMode == palette.ModeTrueColor && !r.curBuf.SSDone && !isCancelled() {
+	if completed && !r.curBuf.SSDone && !isCancelled() && r.app.OverlaySnapshot().ColorMode == palette.ModeTrueColor {
 		completed, _ = fractal.SupersampleEdges(r.curBuf, runtime.NumCPU(), presentNow, isCancelled)
 	}
 
 	curOverlay := r.app.OverlaySnapshot()
-	if completed && r.app.Generation() == snap.Generation {
+	if completed && !isCancelled() {
 		if curOverlay != r.lastOverlay {
 			PresentBuffer(r.s, r.curBuf, curOverlay)
 			r.lastOverlay = curOverlay

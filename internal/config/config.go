@@ -180,6 +180,14 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 		}
 		return Options{}, err
 	}
+	if fs.NArg() > 0 {
+		return Options{}, fmt.Errorf("unexpected argument %q (fractty accepts only flags; try --help)", fs.Arg(0))
+	}
+
+	setFlags := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) {
+		setFlags[f.Name] = true
+	})
 
 	opts := Options{
 		ColorMode:    *colorFlag,
@@ -214,10 +222,15 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 	opts.CustomGlyphs = string(customGlyphs)
 	opts.HasGlyphMode = !glyphAuto
 	opts.Invert = *invertFlag
-	opts.OutputPath = strings.TrimSpace(*outputFlag)
+	if setFlags["output"] {
+		opts.OutputPath = strings.TrimSpace(*outputFlag)
+		if opts.OutputPath == "" {
+			return Options{}, fmt.Errorf("invalid --output %q (path cannot be empty)", *outputFlag)
+		}
+	}
 	opts.Print = *printFlag || opts.OutputPath != ""
 
-	if *sizeFlag != "" {
+	if setFlags["size"] {
 		w, h, err := ParseSize(*sizeFlag)
 		if err != nil {
 			return Options{}, fmt.Errorf("invalid --size: %w", err)
@@ -227,13 +240,13 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 		opts.Height = h
 	}
 
-	if !isFinite(opts.Zoom) || opts.Zoom < 0 {
+	if setFlags["zoom"] && (!isFinite(opts.Zoom) || opts.Zoom <= 0) {
 		return Options{}, fmt.Errorf("invalid --zoom %v (must be a positive number)", *zoomFlag)
 	}
-	if opts.IterOverride < 0 || (opts.IterOverride > 0 && (opts.IterOverride < fractal.MinManualIter || opts.IterOverride > fractal.MaxMaxIter)) {
+	if setFlags["iter"] && (opts.IterOverride < fractal.MinManualIter || opts.IterOverride > fractal.MaxMaxIter) {
 		return Options{}, fmt.Errorf("invalid --iter %d (must be %d..%d)", opts.IterOverride, fractal.MinManualIter, fractal.MaxMaxIter)
 	}
-	if *aspectFlag != 0 {
+	if setFlags["aspect"] {
 		if !isFinite(*aspectFlag) || *aspectFlag < fractal.MinCharAspect || *aspectFlag > fractal.MaxCharAspect {
 			return Options{}, fmt.Errorf("invalid --aspect %v (must be %.2f..%.2f)", *aspectFlag, fractal.MinCharAspect, fractal.MaxCharAspect)
 		}
@@ -241,7 +254,7 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 		opts.CharAspect = *aspectFlag
 	}
 
-	if *bookmarkFlag != "" {
+	if setFlags["bookmark"] {
 		bm, ok := FindBookmark(*bookmarkFlag)
 		if !ok {
 			return Options{}, fmt.Errorf("unknown bookmark %q (available: %s)", *bookmarkFlag, strings.Join(BookmarkNames(), ", "))
@@ -255,7 +268,7 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 		}
 	}
 
-	if *centerFlag != "" {
+	if setFlags["center"] {
 		re, im, err := ParseCenter(*centerFlag)
 		if err != nil {
 			return Options{}, err
@@ -268,7 +281,7 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 		opts.Zoom = 1.0
 	}
 
-	if *paletteFlag != "" {
+	if setFlags["palette"] {
 		idx, ok := palette.FindIndex(*paletteFlag)
 		if !ok {
 			return Options{}, fmt.Errorf("unknown palette %q (available: %s)", *paletteFlag, strings.Join(palette.Names(), ", "))
@@ -276,7 +289,7 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 		opts.PaletteIndex = idx
 	}
 
-	if *bgFlag != "" {
+	if setFlags["bg"] {
 		bg, err := palette.ParseHexColor(*bgFlag)
 		if err != nil {
 			return Options{}, fmt.Errorf("invalid --bg: %w", err)

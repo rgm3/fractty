@@ -40,6 +40,7 @@ archives:
     files:
       - README.md
       - MATH.md
+      - DITHERING.md
       - LICENSE
       - fractty.1
       - src: dist/completions/fractty.bash
@@ -83,6 +84,8 @@ nfpms:
         dst: /usr/share/doc/fractty/README.md
       - src: MATH.md
         dst: /usr/share/doc/fractty/MATH.md
+      - src: DITHERING.md
+        dst: /usr/share/doc/fractty/DITHERING.md
       - src: LICENSE
         dst: /usr/share/doc/fractty/LICENSE
       - src: packaging/debian/copyright

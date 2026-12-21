@@ -35,6 +35,26 @@ func bufferPixelColor(buf *fractal.FrameBuffer, i int, pal palette.Palette, over
 	return shadedPixelColor(buf.Vals[i], buf.Dists[i], buf.States[i], pal, overlay.ColorMode, scale, overlay.Background)
 }
 
+// bayerAxisOffset computes floor(coord/step + 0.5) mod 8 in double-double
+// precision by reducing Hi and Lo modulo the exact power-of-two period 8*step
+// before dividing, preserving pan-stable Bayer offsets across the full 1e28
+// deep-zoom range without float64 precision loss or int64 overflow.
+func bayerAxisOffset(coord fractal.DD, step float64) int {
+	period := 8.0 * step
+	if !(period > 0) || math.IsInf(period, 0) {
+		return 0
+	}
+	rem := math.Remainder(coord.Hi, period) + math.Remainder(coord.Lo, period)
+	if rem < 0 {
+		rem += period
+	}
+	q := rem / step
+	if math.IsNaN(q) || math.IsInf(q, 0) {
+		return 0
+	}
+	return int(int64(math.Floor(q+0.5)) & 7)
+}
+
 // worldBayerOffset anchors the 8x8 Bayer matrix to the complex plane so
 // ordered dither dots stay fixed to the fractal while panning instead of
 // swimming across the screen.
@@ -44,8 +64,7 @@ func bufferPixelColor(buf *fractal.FrameBuffer, i int, pal palette.Palette, over
 // https://forums.tigsource.com/index.php?topic=40832.msg1363742#msg1363742
 // Keeping the pattern 1:1 with output subpixels while shifting its index by
 // camera motion avoids resampling aliasing; on a flat 2D fractal plane with no
-// depth parallax, this offset is exact. Coordinates beyond 1e15 subpixels
-// skip rounding to avoid int64 overflow at extreme deep zooms.
+// depth parallax, this offset is exact.
 func worldBayerOffset(vp fractal.Viewport, w, h int) (int, int) {
 	if w <= 0 || h <= 0 {
 		return 0, 0
@@ -55,17 +74,8 @@ func worldBayerOffset(vp fractal.Viewport, w, h int) (int, int) {
 	if dx <= 0 || dy <= 0 {
 		return 0, 0
 	}
-	ox := vp.SubpixelXToRealDD(0, w).Float64() / dx
-	oy := vp.SubpixelYToImagDD(0, h).Float64() / dy
-	const maxExact = 1e15
-	var ix, iy int
-	if !math.IsNaN(ox) && !math.IsInf(ox, 0) && math.Abs(ox) < maxExact {
-		ix = int(int64(math.Round(ox)) & 7)
-	}
-	if !math.IsNaN(oy) && !math.IsInf(oy, 0) && math.Abs(oy) < maxExact {
-		iy = int(int64(math.Round(oy)) & 7)
-	}
-	return ix, iy
+	return bayerAxisOffset(vp.SubpixelFracXToRealDD(0, w), dx),
+		bayerAxisOffset(vp.SubpixelFracYToImagDD(0, h), dy)
 }
 
 // pixelColor returns the display color for subpixel (x, y) at linear index i.
@@ -122,8 +132,9 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 		return
 	}
 	sw, sh := s.Size()
-	cols := min(sw, buf.W)
-	rows := min(sh, buf.H/2)
+	if sw <= 0 || sh <= 0 {
+		return
+	}
 
 	const lowerHalfBlock = "▄" // U+2584 Lower half block
 	st := tcell.StyleDefault
@@ -147,6 +158,10 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 		s.Put(x, row, ch, st.Background(bg).Foreground(fg))
 	}
 
+	sampleAt := func(bx, by int) color.Color {
+		return pixelColor(buf, by*buf.W+bx, bx, by, offX, offY, pal, overlay, effScale)
+	}
+
 	switch {
 	case overlay.GlyphMode.IsRamp():
 		ramp := palette.DefaultASCIIRamp
@@ -159,13 +174,11 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 			}
 		}
 		const fineDimBG = 0.20
-		rCols := min(sw, buf.W)
-		rRows := min(sh, buf.H)
-		for row := range rRows {
-			sy := (row * buf.H) / rRows
+		for row := range sh {
+			sy := (row * buf.H) / sh
 			rowOff := sy * buf.W
-			for x := range rCols {
-				sx := (x * buf.W) / rCols
+			for x := range sw {
+				sx := (x * buf.W) / sw
 				i := rowOff + sx
 				v := buf.Vals[i]
 				if buf.States[i] == fractal.PixelEmpty {
@@ -196,33 +209,25 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 				s.Put(x, row, ch, st.Background(bg).Foreground(fg))
 			}
 		}
-	case overlay.GlyphMode == palette.GlyphBraille && buf.W >= cols*2 && buf.H >= rows*4:
-		bCols := min(sw, buf.W/2)
-		bRows := min(sh, buf.H/4)
-		grid := make([]color.Color, buf.W*buf.H)
-		for y := range buf.H {
-			rowOff := y * buf.W
-			for x := range buf.W {
-				i := rowOff + x
-				grid[i] = pixelColor(buf, i, x, y, offX, offY, pal, overlay, effScale)
-			}
-		}
-		for row := range bRows {
-			r0 := (row * 4) * buf.W
-			r1 := r0 + buf.W
-			r2 := r1 + buf.W
-			r3 := r2 + buf.W
-			for x := range bCols {
-				bx := x * 2
+	case overlay.GlyphMode == palette.GlyphBraille:
+		subW, subH := sw*2, sh*4
+		dotBits := [8]rune{0x01, 0x08, 0x02, 0x10, 0x04, 0x20, 0x40, 0x80}
+		for row := range sh {
+			y0 := ((row*4 + 0) * buf.H) / subH
+			y1 := ((row*4 + 1) * buf.H) / subH
+			y2 := ((row*4 + 2) * buf.H) / subH
+			y3 := ((row*4 + 3) * buf.H) / subH
+			for x := range sw {
+				x0 := ((x*2 + 0) * buf.W) / subW
+				x1 := ((x*2 + 1) * buf.W) / subW
 				cs := [8]color.Color{
-					grid[r0+bx], grid[r0+bx+1],
-					grid[r1+bx], grid[r1+bx+1],
-					grid[r2+bx], grid[r2+bx+1],
-					grid[r3+bx], grid[r3+bx+1],
+					sampleAt(x0, y0), sampleAt(x1, y0),
+					sampleAt(x0, y1), sampleAt(x1, y1),
+					sampleAt(x0, y2), sampleAt(x1, y2),
+					sampleAt(x0, y3), sampleAt(x1, y3),
 				}
 				if overlay.ColorMode == palette.ModeMono {
 					var mask rune
-					dotBits := [8]rune{0x01, 0x08, 0x02, 0x10, 0x04, 0x20, 0x40, 0x80}
 					for k, c := range cs {
 						if c == color.White {
 							mask |= dotBits[k]
@@ -239,53 +244,49 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 				putStyled(x, row, ch, bg, fg)
 			}
 		}
-	case overlay.GlyphMode.IsQuadrant() && buf.W >= cols*2 && buf.H < rows*4:
-		qCols := min(sw, buf.W/2)
-		grid := make([]color.Color, buf.W*buf.H)
-		for y := range buf.H {
-			rowOff := y * buf.W
-			for x := range buf.W {
-				i := rowOff + x
-				grid[i] = pixelColor(buf, i, x, y, offX, offY, pal, overlay, effScale)
-			}
-		}
-		for row := range rows {
-			topRow := (row * 2) * buf.W
-			botRow := (row*2 + 1) * buf.W
-			for x := range qCols {
-				qx := x * 2
+	case overlay.GlyphMode.IsQuadrant():
+		subW, subH := sw*2, sh*2
+		for row := range sh {
+			topY := ((row*2 + 0) * buf.H) / subH
+			botY := ((row*2 + 1) * buf.H) / subH
+			for x := range sw {
+				leftX := ((x*2 + 0) * buf.W) / subW
+				rightX := ((x*2 + 1) * buf.W) / subW
+				ul := sampleAt(leftX, topY)
+				ur := sampleAt(rightX, topY)
+				ll := sampleAt(leftX, botY)
+				lr := sampleAt(rightX, botY)
 				if overlay.ColorMode == palette.ModeMono {
 					mask := 0
-					if grid[topRow+qx] == color.White {
+					if ul == color.White {
 						mask |= 1 << 0
 					}
-					if grid[topRow+qx+1] == color.White {
+					if ur == color.White {
 						mask |= 1 << 1
 					}
-					if grid[botRow+qx] == color.White {
+					if ll == color.White {
 						mask |= 1 << 2
 					}
-					if grid[botRow+qx+1] == color.White {
+					if lr == color.White {
 						mask |= 1 << 3
 					}
 					s.Put(x, row, palette.QuadrantGlyph(mask), st)
 					continue
 				}
-				ch, bg, fg := palette.QuadrantBlockCell(grid[topRow+qx], grid[topRow+qx+1], grid[botRow+qx], grid[botRow+qx+1])
+				ch, bg, fg := palette.QuadrantBlockCell(ul, ur, ll, lr)
 				putStyled(x, row, ch, bg, fg)
 			}
 		}
 	default:
-		// Standard 1x2 lower half-blocks (also used as a transient fallback when
-		// switching into quad/braille mode before the higher-res buffer arrives).
-		for row := range rows {
-			topY := row * 2
-			botY := topY + 1
-			topRow := topY * buf.W
-			botRow := botY * buf.W
-			for x := range cols {
-				bg := pixelColor(buf, topRow+x, x, topY, offX, offY, pal, overlay, effScale)
-				fg := pixelColor(buf, botRow+x, x, botY, offX, offY, pal, overlay, effScale)
+		// Standard 1x2 lower half-blocks.
+		subH := sh * 2
+		for row := range sh {
+			topY := ((row*2 + 0) * buf.H) / subH
+			botY := ((row*2 + 1) * buf.H) / subH
+			for x := range sw {
+				bx := (x * buf.W) / sw
+				bg := sampleAt(bx, topY)
+				fg := sampleAt(bx, botY)
 				if overlay.ColorMode == palette.ModeMono {
 					topOn := bg == color.White
 					botOn := fg == color.White

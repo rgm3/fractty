@@ -113,6 +113,18 @@ func TestParseFlags(t *testing.T) {
 		{"--size", "0x24"},
 		{"--size", "80x0"},
 		{"--size", "axb"},
+		{"--size", ""},
+		{"--zoom", "0"},
+		{"--iter", "0"},
+		{"--aspect", "0"},
+		{"--output", ""},
+		{"--output", "   "},
+		{"--palette", ""},
+		{"--bookmark", ""},
+		{"--center", ""},
+		{"--bg", ""},
+		{"seahorse"},
+		{"--print", "extra"},
 	} {
 		if _, err := ParseFlags(badArgs, &stderr); err == nil {
 			t.Fatalf("ParseFlags(%v) expected error", badArgs)

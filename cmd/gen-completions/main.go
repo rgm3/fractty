@@ -31,6 +31,7 @@ type cliFlag struct {
 	Desc      string
 	ArgName   string // non-empty when the flag requires a value
 	Choices   []valueChoice
+	FileArg   bool // true when the flag takes a filesystem path
 	Exclusive bool // true for --help / --version
 }
 
@@ -149,6 +150,7 @@ func allFlags() []cliFlag {
 			Name:    "output",
 			Desc:    "Write rendered frame to file, or - for stdout",
 			ArgName: "path",
+			FileArg: true,
 		},
 		{
 			Name:    "size",
@@ -229,6 +231,12 @@ func generateBash(flags []cliFlag) string {
 			fmt.Fprintf(&b, "            for m in $(compgen -W %q -- \"${cur}\"); do\n", words)
 			fmt.Fprintf(&b, "                COMPREPLY+=(\"${prefix}${m}\")\n")
 			fmt.Fprintf(&b, "            done\n")
+		} else if f.FileArg {
+			b.WriteString("            compopt -o filenames 2>/dev/null || true\n")
+			b.WriteString("            local m\n")
+			b.WriteString("            while IFS= read -r m; do\n")
+			b.WriteString("                COMPREPLY+=(\"${prefix}${m}\")\n")
+			b.WriteString("            done < <(compgen -f -- \"${cur}\")\n")
 		}
 		b.WriteString("            return 0\n")
 		b.WriteString("            ;;\n")
@@ -268,6 +276,8 @@ func generateZsh(flags []cliFlag) string {
 		case f.ArgName != "" && len(f.Choices) > 0:
 			spec = fmt.Sprintf("'--%s=[%s]:%s:(%s)'",
 				f.Name, desc, f.ArgName, strings.Join(choiceNames(f.Choices), " "))
+		case f.ArgName != "" && f.FileArg:
+			spec = fmt.Sprintf("'--%s=[%s]:%s:_files'", f.Name, desc, f.ArgName)
 		case f.ArgName != "":
 			spec = fmt.Sprintf("'--%s=[%s]:%s:'", f.Name, desc, f.ArgName)
 		case f.Short != "":
@@ -322,11 +332,15 @@ func generateFish(flags []cliFlag) string {
 		}
 		parts = append(parts, "-l "+f.Name)
 		if f.ArgName != "" {
-			parts = append(parts, "-r -f")
-			if len(f.Choices) > 0 && hasDescriptions(f.Choices) {
-				parts = append(parts, fmt.Sprintf("-a '(__fractty_%s_values)'", f.Name))
-			} else if len(f.Choices) > 0 {
-				parts = append(parts, "-a "+singleQuote(strings.Join(choiceNames(f.Choices), " ")))
+			if f.FileArg {
+				parts = append(parts, "-r -F")
+			} else {
+				parts = append(parts, "-r -f")
+				if len(f.Choices) > 0 && hasDescriptions(f.Choices) {
+					parts = append(parts, fmt.Sprintf("-a '(__fractty_%s_values)'", f.Name))
+				} else if len(f.Choices) > 0 {
+					parts = append(parts, "-a "+singleQuote(strings.Join(choiceNames(f.Choices), " ")))
+				}
 			}
 		}
 		parts = append(parts, "-d "+singleQuote(f.Desc))

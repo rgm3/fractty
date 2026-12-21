@@ -21,9 +21,12 @@ func TestParseReply(t *testing.T) {
 		{"\x1b]11;rgb:f/0/8\a", palette.RGB{R: 0xff, G: 0x00, B: 0x88}, true},
 		{"\x1b]11;rgba:0000/0000/0000/ffff\x1b\\", palette.RGB{}, true},
 		{"junk\x1b]11;rgb:3030/3030/3030\x1b\\", palette.RGB{R: 0x30, G: 0x30, B: 0x30}, true},
-		{"\x1b[?1;2c", palette.RGB{}, false},             // DA1 only: OSC 11 unsupported
-		{"\x1b]11;rgb:zz/00/00\a", palette.RGB{}, false}, // bad hex
-		{"\x1b]11;#282828\a", palette.RGB{}, false},      // unsupported format
+		{"\x1b]11;rgb:3030/3030/3030\x9c", palette.RGB{R: 0x30, G: 0x30, B: 0x30}, true}, // 8-bit C1 ST
+		{"\x1b[?1;2c", palette.RGB{}, false},                                             // DA1 only: OSC 11 unsupported
+		{"\x1b]11;rgb:2828/2828/2", palette.RGB{}, false},                                // truncated before terminator
+		{"\x1b]11;rgb:2828/2828/2828\x1b", palette.RGB{}, false},                         // truncated ESC without backslash
+		{"\x1b]11;rgb:zz/00/00\a", palette.RGB{}, false},                                 // bad hex
+		{"\x1b]11;#282828\a", palette.RGB{}, false},                                      // unsupported format
 		{"", palette.RGB{}, false},
 	}
 	for _, c := range cases {

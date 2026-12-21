@@ -113,7 +113,8 @@ func evalBorderAndFillIfUniform(
 	x0, y0, x1, y1 int,
 	computed *int, dirty *bool, maybeFlush func(bool), isCancelled func() bool,
 ) borderResult {
-	allConvergent := true
+	allInSet := true
+	fillVal := SmoothConverged
 	evalBorder := func(x, y int) bool {
 		idx := y*stride + x
 		if px.states[idx] != PixelExact {
@@ -125,8 +126,11 @@ func evalBorderAndFillIfUniform(
 			*computed++
 			*dirty = true
 		}
-		if px.vals[idx] >= 0 {
-			allConvergent = false
+		v := px.vals[idx]
+		if v >= 0 {
+			allInSet = false
+		} else if v == SmoothUnresolved {
+			fillVal = SmoothUnresolved
 		}
 		return true
 	}
@@ -143,7 +147,7 @@ func evalBorderAndFillIfUniform(
 	if maybeFlush != nil {
 		maybeFlush(false)
 	}
-	if !allConvergent {
+	if !allInSet {
 		return borderMixed
 	}
 	for y := y0 + 1; y < y1-1; y++ {
@@ -151,7 +155,7 @@ func evalBorderAndFillIfUniform(
 		for x := x0 + 1; x < x1-1; x++ {
 			idx := row + x
 			if px.states[idx] != PixelExact {
-				px.set(idx, SmoothConverged, 0)
+				px.set(idx, fillVal, 0)
 				*dirty = true
 			}
 		}
@@ -203,6 +207,7 @@ type tileResult struct {
 	rect      tileRect
 	px        pixelSpan
 	computed  int
+	dirty     bool
 	completed bool
 }
 
@@ -325,6 +330,7 @@ func RefineBufferParallel(buf *FrameBuffer, workers int, flush func(), isCancell
 					rect:      task.rect,
 					px:        task.px,
 					computed:  localComputed,
+					dirty:     localDirty,
 					completed: ok,
 				}
 			}
@@ -345,7 +351,7 @@ func RefineBufferParallel(buf *FrameBuffer, workers int, flush func(), isCancell
 		r := res.rect
 		tw, th := r.x1-r.x0, r.y1-r.y0
 		full.copyRectFrom(buf.W, r.x0, r.y0, res.px, tw, 0, 0, tw, th)
-		if res.computed > 0 {
+		if res.dirty || res.computed > 0 {
 			dirty = true
 		}
 		maybeFlush(false)

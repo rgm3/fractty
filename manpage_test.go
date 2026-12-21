@@ -7,7 +7,9 @@ import (
 	"bytes"
 	"os"
 	"regexp"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/rgm3/fractty/internal/config"
@@ -49,5 +51,19 @@ func TestManPageMatchesCLI(t *testing.T) {
 		if !strings.Contains(man, name) {
 			t.Errorf("fractty.1 is missing palette %q", name)
 		}
+	}
+}
+
+func TestIsBrokenPipe(t *testing.T) {
+	if !isBrokenPipe(syscall.EPIPE) {
+		t.Fatalf("expected syscall.EPIPE to be recognized as broken pipe")
+	}
+	if runtime.GOOS == "windows" {
+		if !isBrokenPipe(syscall.Errno(109)) || !isBrokenPipe(syscall.Errno(232)) {
+			t.Fatalf("expected Windows ERROR_BROKEN_PIPE (109) and ERROR_NO_DATA (232) to be recognized")
+		}
+	}
+	if isBrokenPipe(os.ErrPermission) {
+		t.Fatalf("unexpected broken pipe match for ErrPermission")
 	}
 }

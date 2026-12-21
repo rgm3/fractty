@@ -89,7 +89,9 @@ func Print(w io.Writer, opts config.Options, cols, rows int, detected palette.Te
 	fractal.RefineBuffer(buf, nil, nil)
 	for app.AutoTuneIterations(snap.Generation, buf.IterStats()) {
 		snap = app.Snapshot()
-		buf = fractal.NewFrameBufferWithIter(bufW, subH, snap.VP, snap.MaxIter)
+		next := fractal.NewFrameBufferWithIter(bufW, subH, snap.VP, snap.MaxIter)
+		next.ReprojectFrom(buf)
+		buf = next
 		fractal.RefineBuffer(buf, nil, nil)
 	}
 	app.UpdateAutoColorScale(snap.Generation, buf)

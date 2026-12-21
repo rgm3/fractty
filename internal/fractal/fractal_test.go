@@ -688,3 +688,86 @@ func TestReprojectPreservesConvergedOnIterIncrease(t *testing.T) {
 		t.Fatalf("expected SmoothUnresolved pixel to become PixelApprox when MaxIter increases, got %v", dst.States[2])
 	}
 }
+
+func TestMarianiSilverUnresolvedInteriorRefinesOnIterBoost(t *testing.T) {
+	// Deep in Seahorse Valley every orbit needs >1000 iterations to escape.
+	// At MaxIter=200 all border pixels are SmoothUnresolved; Mariani-Silver must
+	// fill the interior as SmoothUnresolved (NOT SmoothConverged) so boosting
+	// MaxIter and calling ReprojectFrom recomputes the entire interior instead
+	// of leaving a permanent black hole.
+	vp := NewViewportCenter(DDFromFloat(-0.7436438870371587), DDFromFloat(0.13182590420531197), 2e-8, 2e-8)
+	low := NewFrameBufferWithIter(24, 24, vp, MinMaxIter)
+	RefineBuffer(low, nil, nil)
+	for i, v := range low.Vals {
+		if v != SmoothUnresolved {
+			t.Fatalf("low-iter pixel %d = %v, want SmoothUnresolved (%v)", i, v, SmoothUnresolved)
+		}
+	}
+
+	boosted := NewFrameBufferWithIter(24, 24, vp, 8000)
+	boosted.ReprojectFrom(low)
+	RefineBuffer(boosted, nil, nil)
+
+	fresh := NewFrameBufferWithIter(24, 24, vp, 8000)
+	RefineBuffer(fresh, nil, nil)
+
+	for i := range fresh.Vals {
+		if boosted.States[i] != PixelExact || boosted.Vals[i] != fresh.Vals[i] {
+			t.Fatalf("pixel %d after iter boost + reproject = (%v, %v), want (%v, PixelExact)",
+				i, boosted.Vals[i], boosted.States[i], fresh.Vals[i])
+		}
+	}
+}
+
+func TestParallelFloodFillWithoutNewEvalsFlushesDirty(t *testing.T) {
+	// Viewport fully inside the main cardioid, with top-level border and tile
+	// borders already PixelExact SmoothConverged while tile interiors are still
+	// PixelApprox: workers do zero orbit evaluations (computed == 0) when
+	// flood-filling tile interiors, yet must still trigger a dirty flush.
+	vp := NewViewport(-0.5, 0.0, -0.2, 0.2)
+	w, h := 60, 60
+	buf := NewFrameBuffer(w, h, vp)
+	for i := range buf.Vals {
+		buf.Vals[i] = 42.0
+		buf.States[i] = PixelApprox
+	}
+	// Mark outer perimeter exact convergent plus one escaping outer pixel so
+	// top-level border check delegates to parallel interior tiles, and mark
+	// tile perimeters exact convergent so workers flood-fill with computed == 0.
+	for x := range w {
+		buf.Vals[x] = SmoothConverged
+		buf.States[x] = PixelExact
+		buf.Vals[(h-1)*w+x] = SmoothConverged
+		buf.States[(h-1)*w+x] = PixelExact
+	}
+	for y := range h {
+		buf.Vals[y*w] = SmoothConverged
+		buf.States[y*w] = PixelExact
+		buf.Vals[y*w+(w-1)] = SmoothConverged
+		buf.States[y*w+(w-1)] = PixelExact
+	}
+	buf.Vals[0] = 10.0 // force top-level borderMixed -> tile workers
+	for _, tile := range partitionInteriorTiles(buf) {
+		for x := tile.x0; x < tile.x1; x++ {
+			buf.Vals[tile.y0*w+x] = SmoothConverged
+			buf.States[tile.y0*w+x] = PixelExact
+			buf.Vals[(tile.y1-1)*w+x] = SmoothConverged
+			buf.States[(tile.y1-1)*w+x] = PixelExact
+		}
+		for y := tile.y0; y < tile.y1; y++ {
+			buf.Vals[y*w+tile.x0] = SmoothConverged
+			buf.States[y*w+tile.x0] = PixelExact
+			buf.Vals[y*w+(tile.x1-1)] = SmoothConverged
+			buf.States[y*w+(tile.x1-1)] = PixelExact
+		}
+	}
+
+	flushes := 0
+	ok, computed := RefineBufferParallel(buf, 4, func() { flushes++ }, nil)
+	if !ok || computed != 0 {
+		t.Fatalf("expected ok=true computed=0, got ok=%v computed=%d", ok, computed)
+	}
+	if flushes < 1 {
+		t.Fatalf("expected dirty flush when tile interiors flood-fill with computed=0, got %d flushes", flushes)
+	}
+}

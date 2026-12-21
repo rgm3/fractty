@@ -47,6 +47,7 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
 		s.showHelp = !s.showHelp
 		if s.showHelp {
 			s.showBookmarks = false
+			s.drag = dragSession{}
 		}
 		return true, false
 	case tcell.KeyBackspace:
@@ -91,12 +92,14 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
 			s.showHelp = !s.showHelp
 			if s.showHelp {
 				s.showBookmarks = false
+				s.drag = dragSession{}
 			}
 			uiChanged = true
 		case "b", "B":
 			s.showBookmarks = !s.showBookmarks
 			if s.showBookmarks {
 				s.showHelp = false
+				s.drag = dragSession{}
 			}
 			uiChanged = true
 		case " ":
@@ -156,9 +159,9 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
 				n-- // skip GlyphCustom when no custom ramp is configured
 			}
 			if str == "g" {
-				s.glyphMode = (s.glyphMode + 1) % n
+				s.setGlyphModeLocked((s.glyphMode + 1) % n)
 			} else {
-				s.glyphMode = (s.glyphMode - 1 + n) % n
+				s.setGlyphModeLocked((s.glyphMode - 1 + n) % n)
 			}
 			s.setStatusLocked(fmt.Sprintf("Glyphs: %s", s.glyphMode.Description()))
 			uiChanged = true
@@ -365,6 +368,10 @@ func (s *State) HandleMouseEvent(ev *tcell.EventMouse, w, h int) bool {
 		if buttons&(tcell.ButtonPrimary|tcell.ButtonSecondary) != 0 {
 			s.showHelp = false
 			s.showBookmarks = false
+			s.drag = dragSession{}
+			return true
+		}
+		if buttons == tcell.ButtonNone && s.drag.mode != dragNone {
 			s.drag = dragSession{}
 			return true
 		}

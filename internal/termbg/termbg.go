@@ -49,12 +49,24 @@ func ParseReply(b []byte) (palette.RGB, bool) {
 		return palette.RGB{}, false
 	}
 	body := b[start+5:]
-	end := len(body)
-	if i := bytes.IndexByte(body, '\a'); i >= 0 {
-		end = i
+	end := -1
+	for i := 0; i < len(body); i++ {
+		switch body[i] {
+		case '\a', 0x9c:
+			end = i
+		case '\x1b':
+			if i+1 < len(body) && body[i+1] == '\\' {
+				end = i
+			} else {
+				return palette.RGB{}, false
+			}
+		}
+		if end >= 0 {
+			break
+		}
 	}
-	if i := bytes.IndexByte(body, '\x1b'); i >= 0 && i < end {
-		end = i
+	if end < 0 {
+		return palette.RGB{}, false
 	}
 	body = body[:end]
 

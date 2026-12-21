@@ -62,7 +62,7 @@ func TestParseDitherAndGlyphModes(t *testing.T) {
 			t.Fatalf("ParseGlyphMode(%q) = (%v, %q, auto=%v, %v), want (%v, %q, auto=%v, nil)", tc.in, got, string(custom), isAuto, err, tc.want, tc.custom, tc.isAuto)
 		}
 	}
-	for _, bad := range []string{"bogus", "shade", "[]", "[a]", `[abc\]`} {
+	for _, bad := range []string{"bogus", "shade", "[]", "[a]", `[abc\]`, "[ \n]", "[ \t]", "[ \x1b]"} {
 		if _, _, _, err := ParseGlyphMode(bad); err == nil {
 			t.Fatalf("ParseGlyphMode(%q) expected error", bad)
 		}

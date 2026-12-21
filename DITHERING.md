@@ -78,14 +78,15 @@ different rates. On `fractty`'s flat 2D complex plane there is no depth
 parallax, so the offset is exact for translation:
 
 ```go
-ox := vp.SubpixelXToRealDD(0, w).Float64() / dx
-oy := vp.SubpixelYToImagDD(0, h).Float64() / dy
+rem := math.Remainder(coord.Hi, 8*dx) + math.Remainder(coord.Lo, 8*dx)
 ```
 
-`worldBayerOffset` wraps those offsets with `& 7` (guarding against `int64`
-overflow at `|ox|, |oy| >= 1e15` during extreme deep zooms). Zooming still
-changes scale, so the pattern re-anchors cleanly at each zoom level; panning at
-a fixed zoom is completely static.
+`worldBayerOffset` reduces both `Hi` and `Lo` limbs of `SubpixelFracXToRealDD(0, w)`
+and `SubpixelFracYToImagDD(0, h)` modulo the exact power-of-two period `8 * step`
+before dividing by `step` and wrapping with `& 7`, preserving pan-stable offsets
+all the way down to `1e-28` double-double zooms without `int64` overflow. Zooming
+still changes scale, so the pattern re-anchors cleanly at each zoom level;
+panning at a fixed zoom is completely static.
 
 ### 3. 2×2 Quadrant Block Fitting (`QuadrantBlockCell`)
 

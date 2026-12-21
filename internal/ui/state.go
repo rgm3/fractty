@@ -176,23 +176,43 @@ type State struct {
 	statusUntil time.Time
 	userMoved   bool
 	gen         atomic.Uint64
+	subpixelKey atomic.Uint32
 
 	drag dragSession
+}
+
+func packSubpixelScale(g palette.GlyphMode) uint32 {
+	sx, sy := g.SubpixelScale()
+	return uint32(sx)<<16 | uint32(sy)
 }
 
 // NewState initializes an interactive application State with sensible defaults.
 func NewState() *State {
 	caps := palette.TerminalCaps{Colors: 256, ColorMode: palette.Mode256}
-	return &State{
+	gm := palette.DefaultGlyphForMode(caps.ColorMode)
+	st := &State{
 		vp:         fractal.DefaultViewport(),
 		caps:       caps,
 		maxCaps:    caps,
 		ditherMode: palette.DefaultDitherForMode(caps.ColorMode),
-		glyphMode:  palette.DefaultGlyphForMode(caps.ColorMode),
+		glyphMode:  gm,
 		colorScale: palette.DefaultColorScale,
 		autoColor:  autoColorState{scale: 1.0},
 		charAspect: fractal.DefaultCharAspect,
 	}
+	st.subpixelKey.Store(packSubpixelScale(gm))
+	return st
+}
+
+func (s *State) setGlyphModeLocked(g palette.GlyphMode) {
+	s.glyphMode = g
+	s.subpixelKey.Store(packSubpixelScale(g))
+}
+
+// SubpixelScaleKey returns a packed atomic identifier of the active glyph mode's
+// subpixel multiplier so render workers can abort obsolete-resolution work lock-free.
+func (s *State) SubpixelScaleKey() uint32 {
+	return s.subpixelKey.Load()
 }
 
 // SetCaps sets the active terminal color capabilities (and ceiling) and selects
@@ -203,7 +223,7 @@ func (s *State) SetCaps(caps palette.TerminalCaps) {
 	s.maxCaps = caps
 	s.paletteIdx = palette.DefaultIndexForMode(caps.ColorMode)
 	s.ditherMode = palette.DefaultDitherForMode(caps.ColorMode)
-	s.glyphMode = palette.DefaultGlyphForMode(caps.ColorMode)
+	s.setGlyphModeLocked(palette.DefaultGlyphForMode(caps.ColorMode))
 	s.mu.Unlock()
 }
 
@@ -268,6 +288,7 @@ func (s *State) stopAnimationLocked() {
 // resetViewLocked restores the default view and automatic iteration limits.
 func (s *State) resetViewLocked(w, h int) {
 	s.stopAnimationLocked()
+	s.drag = dragSession{}
 	s.vp = fractal.DefaultViewportForSize(w, h, s.charAspect)
 	s.userMoved = false
 	s.resetIterModeLocked()
@@ -303,7 +324,7 @@ func (s *State) ApplyStartupOptions(w, h int, opts config.Options) {
 		s.ditherMode = opts.DitherMode
 	}
 	if opts.HasGlyphMode {
-		s.glyphMode = opts.GlyphMode
+		s.setGlyphModeLocked(opts.GlyphMode)
 		s.customGlyphs = opts.CustomGlyphs
 	}
 	s.invert = opts.Invert
@@ -526,7 +547,7 @@ func (s *State) adjustMaxIterLocked(dir int) (vpChanged, uiChanged bool) {
 	if dir < 0 {
 		next = cur / 2
 	}
-	next = fractal.ClampMaxIter(next)
+	next = fractal.ClampManualMaxIter(next)
 	s.setManualMaxIterLocked(next)
 	s.setStatusLocked(fmt.Sprintf("Max iterations: %d (manual)", next))
 	return next != cur, true
@@ -558,6 +579,7 @@ func (s *State) AutoTuneIterations(gen uint64, stats fractal.IterStats) bool {
 func (s *State) startBookmarkAnimationLocked(bm config.Bookmark, w, h int) {
 	s.showBookmarks = false
 	s.showHelp = false
+	s.drag = dragSession{}
 	prevColorScale := max(s.autoColor.scale, 1.0)
 	s.resetIterModeLocked()
 	dest := fractal.ViewportFromCenterZoom(bm.Re, bm.Im, bm.Zoom, w, h, s.charAspect)
