@@ -210,6 +210,49 @@ func TestPrintAPCMetadataUsesASCIIEscapesForEmojiAndHanzi(t *testing.T) {
 	}
 }
 
+func TestPrintAPCMetadataColorFlagsRoundTrip(t *testing.T) {
+	for _, tc := range []struct {
+		mode     string
+		wantFlag string
+		caps     palette.TerminalCaps
+	}{
+		{"16", "16", palette.TerminalCaps{Colors: 16, ColorMode: palette.Mode16}},
+		{"256", "256", palette.TerminalCaps{Colors: 256, ColorMode: palette.Mode256}},
+		{"truecolor", "truecolor", palette.TerminalCaps{Colors: 1 << 24, ColorMode: palette.ModeTrueColor}},
+	} {
+		var buf bytes.Buffer
+		opts := config.Options{
+			ColorMode:    tc.mode,
+			GlyphMode:    palette.GlyphHalf,
+			HasGlyphMode: true,
+			PaletteIndex: 0,
+			Print:        true,
+		}
+		if err := Print(&buf, opts, 16, 6, tc.caps); err != nil {
+			t.Fatalf("Print(%s): %v", tc.mode, err)
+		}
+		out := buf.String()
+		start := strings.LastIndex(out, "\x1b_")
+		end := strings.LastIndex(out, "\x1b\\")
+		if start < 0 || end <= start {
+			t.Fatalf("missing APC metadata for mode %s", tc.mode)
+		}
+		payload := out[start+2 : end]
+		fields := strings.Fields(payload)
+		if len(fields) < 2 || fields[0] != "fractty" {
+			t.Fatalf("unexpected APC payload for mode %s: %q", tc.mode, payload)
+		}
+		var stderr bytes.Buffer
+		parsed, err := config.ParseFlags(fields[1:], &stderr)
+		if err != nil {
+			t.Fatalf("APC payload for mode %s failed config.ParseFlags (%q): %v", tc.mode, payload, err)
+		}
+		if parsed.ColorMode != tc.wantFlag {
+			t.Fatalf("APC mode %s parsed ColorMode=%q, want %q", tc.mode, parsed.ColorMode, tc.wantFlag)
+		}
+	}
+}
+
 func TestPrintWideCustomRampGetsDimmedTrueColorBG(t *testing.T) {
 	var buf bytes.Buffer
 	opts := config.Options{

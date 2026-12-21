@@ -58,6 +58,20 @@ func (m ColorMode) String() string {
 	}
 }
 
+// FlagString returns the canonical --color CLI flag value for the color mode.
+func (m ColorMode) FlagString() string {
+	switch m {
+	case ModeTrueColor:
+		return "truecolor"
+	case Mode256:
+		return "256"
+	case ModeMono:
+		return "mono"
+	default:
+		return "16"
+	}
+}
+
 // TerminalCaps centralizes discovered terminal color capabilities.
 type TerminalCaps struct {
 	Colors    int

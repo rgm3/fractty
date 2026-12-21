@@ -219,7 +219,7 @@ func formatReconstructCommand(snap RenderSnapshot, opts config.Options, cols, ro
 		"fractty",
 		"--center", formatCoord(snap.VP.CX, prec) + "," + formatCoord(snap.VP.CY, prec),
 		"--zoom", fmt.Sprintf("%.6g", zoom),
-		"--color", ov.ColorMode.String(),
+		"--color", ov.ColorMode.FlagString(),
 		"--print", fmt.Sprintf("%dx%d", cols, rows),
 	}
 	if ov.ColorMode != palette.ModeMono {
