@@ -672,48 +672,48 @@ func TestPaletteCyclingColorDensityIterationsAndStartupOptions(t *testing.T) {
 		t.Fatalf("after '.': scale=%v status=%q", ov.ColorScale, ov.Status)
 	}
 
-	// 'i' doubles max iterations, switches to manual mode, and bumps generation.
+	// 'n' doubles max iterations, switches to manual mode, and bumps generation.
 	baseIter := app.Snapshot().MaxIter
-	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "i", tcell.ModNone), 80, 24)
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "n", tcell.ModNone), 80, 24)
 	if app.Generation() == gen0 {
-		t.Fatalf("'i' should bump viewport generation")
+		t.Fatalf("'n' should bump viewport generation")
 	}
 	snap := app.Snapshot()
 	if snap.MaxIter != baseIter*2 || !strings.Contains(snap.Overlay.Status, "Max iterations:") {
-		t.Fatalf("after 'i': maxIter=%d status=%q", snap.MaxIter, snap.Overlay.Status)
+		t.Fatalf("after 'n': maxIter=%d status=%q", snap.MaxIter, snap.Overlay.Status)
 	}
 	// Manual mode ignores auto-tuning requests.
 	if app.AutoTuneIterations(app.Generation(), fractal.IterStats{Total: 100, Unresolved: 100}) {
-		t.Fatalf("auto-tuning should be disabled after manual 'i'")
+		t.Fatalf("auto-tuning should be disabled after manual 'n'")
 	}
 
-	// 'I' decrements immediately even after hitting the upper cap (no wind-up).
+	// 'N' decrements immediately even after hitting the upper cap (no wind-up).
 	for range 40 {
-		app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "i", tcell.ModNone), 80, 24)
+		app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "n", tcell.ModNone), 80, 24)
 	}
 	if got := app.Snapshot().MaxIter; got != fractal.MaxMaxIter {
 		t.Fatalf("expected cap at %d, got %d", fractal.MaxMaxIter, got)
 	}
-	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "I", tcell.ModNone), 80, 24)
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "N", tcell.ModNone), 80, 24)
 	if got := app.Snapshot().MaxIter; got != fractal.MaxMaxIter/2 {
-		t.Fatalf("first 'I' after cap = %d, want %d", got, fractal.MaxMaxIter/2)
+		t.Fatalf("first 'N' after cap = %d, want %d", got, fractal.MaxMaxIter/2)
 	}
 
-	// 'i' increments immediately even after hitting the lower cap (no wind-up).
+	// 'n' increments immediately even after hitting the lower cap (no wind-up).
 	for range 40 {
-		app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "I", tcell.ModNone), 80, 24)
+		app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "N", tcell.ModNone), 80, 24)
 	}
 	if got := app.Snapshot().MaxIter; got != fractal.MinMaxIter {
 		t.Fatalf("expected floor at %d, got %d", fractal.MinMaxIter, got)
 	}
-	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "i", tcell.ModNone), 80, 24)
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "n", tcell.ModNone), 80, 24)
 	if got := app.Snapshot().MaxIter; got != fractal.MinMaxIter*2 {
-		t.Fatalf("first 'i' after floor = %d, want %d", got, fractal.MinMaxIter*2)
+		t.Fatalf("first 'n' after floor = %d, want %d", got, fractal.MinMaxIter*2)
 	}
 
 	// Key release events (Pressed == false) are ignored.
 	beforeRelease := app.Snapshot().MaxIter
-	if redraw, _ := app.HandleKeyEvent(tcell.NewEventKeyEx(tcell.KeyRune, "I", tcell.ModNone, false, 0, 1), 80, 24); redraw || app.Snapshot().MaxIter != beforeRelease {
+	if redraw, _ := app.HandleKeyEvent(tcell.NewEventKeyEx(tcell.KeyRune, "N", tcell.ModNone, false, 0, 1), 80, 24); redraw || app.Snapshot().MaxIter != beforeRelease {
 		t.Fatalf("expected key release event to be ignored")
 	}
 
@@ -1273,10 +1273,10 @@ func TestGlyphModes(t *testing.T) {
 		t.Fatalf("toggling glyphs should not bump viewport generation")
 	}
 
-	// 'v' toggles invert without bumping generation.
-	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "v", tcell.ModNone), w, h)
+	// 'i' toggles invert without bumping generation.
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "i", tcell.ModNone), w, h)
 	if ov := app.OverlaySnapshot(); !ov.Invert || !strings.Contains(ov.Status, "Invert: on") {
-		t.Fatalf("after 'v': %+v", ov)
+		t.Fatalf("after 'i': %+v", ov)
 	}
 	if app.Generation() != gen {
 		t.Fatalf("toggling invert should not bump viewport generation")

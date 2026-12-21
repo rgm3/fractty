@@ -22,13 +22,13 @@ Press `?` or `h` in the app for the full list of controls.
 | Box zoom | | Right drag, or `Alt`/`Ctrl`+left drag |
 | Colors / density | `c` / `C`, `,` / `.` | |
 | Bookmarks / overview | `b` (menu), `0`–`9` (`0` / `Home` resets) | |
-| Iterations | `i` / `I` (2x / half) | |
+| Iterations | `n` / `N` (2x / half) | |
 | Cell aspect | `[` / `]` | |
 | Coords HUD | `Space` (pin / hide) | |
 | Help / quit | `?` or `h` / `q` | |
 
 Iterations are tuned automatically (see [MATH.md](MATH.md#iteration-limits));
-`i` / `I` or `--iter` take manual control until you reset or jump to a bookmark.
+`n` / `N` or `--iter` take manual control until you reset or jump to a bookmark.
 
 ### Command-Line Flags
 

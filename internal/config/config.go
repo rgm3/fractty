@@ -72,7 +72,7 @@ func isFinite(x float64) bool {
 func ParseCenter(val string) (float64, float64, error) {
 	parts := strings.Split(strings.TrimSpace(val), ",")
 	if len(parts) != 2 {
-		return 0, 0, fmt.Errorf("center must be in re,im format (e.g. -0.7436,0.1318)")
+		return 0, 0, fmt.Errorf("center must be in re,im format (e.g. -0.088,0.654)")
 	}
 	re, err := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
 	if err != nil || !isFinite(re) {
@@ -131,7 +131,7 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 		fmt.Fprintf(stderr, "  --glyphs <mode>      Glyphs: auto, half, quad, braille, ascii, ascii-fine, or \"[...]\" (default \"auto\")\n")
 		fmt.Fprintf(stderr, "  --invert             Invert ramp direction or cell foreground/background\n")
 		fmt.Fprintf(stderr, "  --palette <name>     Initial palette (%s)\n", strings.Join(palette.Names(), ", "))
-		fmt.Fprintf(stderr, "  --center <re,im>     Center coordinate (e.g. --center -0.7436,0.1318)\n")
+		fmt.Fprintf(stderr, "  --center <re,im>     Center coordinate (e.g. --center -0.088,0.654)\n")
 		fmt.Fprintf(stderr, "  --zoom <factor>      Zoom magnification relative to default view (e.g. --zoom 1e4)\n")
 		fmt.Fprintf(stderr, "  --bookmark <name>    Jump to a built-in location (%s)\n", strings.Join(BookmarkNames(), ", "))
 		fmt.Fprintf(stderr, "  --iter <n>           Fix max iterations (%d..%d) instead of auto-tuning\n", fractal.MinMaxIter, fractal.MaxMaxIter)

@@ -189,7 +189,7 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
 			}
 			s.setStatusLocked(fmt.Sprintf("Color mode: %s", next))
 			uiChanged = true
-		case "v", "V":
+		case "i", "I":
 			s.invert = !s.invert
 			if s.invert {
 				s.setStatusLocked("Invert: on")
@@ -203,9 +203,9 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
 		case ".", ">":
 			s.adjustColorDensityLocked(1, ev.Repeat(), ev.When())
 			uiChanged = true
-		case "i":
+		case "n":
 			vpChanged, uiChanged = s.adjustMaxIterLocked(1)
-		case "I":
+		case "N":
 			vpChanged, uiChanged = s.adjustMaxIterLocked(-1)
 		default:
 			if len(str) == 1 && str[0] >= '0' && str[0] <= '9' {
