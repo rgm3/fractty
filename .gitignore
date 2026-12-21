@@ -29,6 +29,7 @@ Desktop.ini
 
 # Build and release artifacts
 /dist/
+/build/
 
 # Private project notes
 NOTES.md

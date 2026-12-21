@@ -7,8 +7,8 @@ before:
   hooks:
     - go mod tidy
     - go test ./...
-    - sh -c "mkdir -p dist && gzip -n -9 -c fractty.1 > dist/fractty.1.gz"
-    - go run ./cmd/gen-completions -out dist/completions
+    - sh -c "mkdir -p build && gzip -n -9 -c fractty.1 > build/fractty.1.gz"
+    - go run ./cmd/gen-completions -out build/completions
 
 builds:
   - id: fractty
@@ -43,11 +43,11 @@ archives:
       - DITHERING.md
       - LICENSE
       - fractty.1
-      - src: dist/completions/fractty.bash
+      - src: build/completions/fractty.bash
         dst: completions/fractty.bash
-      - src: dist/completions/_fractty
+      - src: build/completions/_fractty
         dst: completions/_fractty
-      - src: dist/completions/fractty.fish
+      - src: build/completions/fractty.fish
         dst: completions/fractty.fish
 
 checksum:
@@ -93,30 +93,30 @@ nfpms:
         packager: deb
         file_info:
           mode: 0644
-      - src: dist/fractty.1.gz
+      - src: build/fractty.1.gz
         dst: /usr/share/man/man1/fractty.1.gz
         file_info:
           mode: 0644
-      - src: dist/completions/fractty.bash
+      - src: build/completions/fractty.bash
         dst: /usr/share/bash-completion/completions/fractty
         file_info:
           mode: 0644
-      - src: dist/completions/_fractty
+      - src: build/completions/_fractty
         dst: /usr/share/zsh/vendor-completions/_fractty
         packager: deb
         file_info:
           mode: 0644
-      - src: dist/completions/_fractty
+      - src: build/completions/_fractty
         dst: /usr/share/zsh/site-functions/_fractty
         packager: rpm
         file_info:
           mode: 0644
-      - src: dist/completions/_fractty
+      - src: build/completions/_fractty
         dst: /usr/share/zsh/site-functions/_fractty
         packager: apk
         file_info:
           mode: 0644
-      - src: dist/completions/fractty.fish
+      - src: build/completions/fractty.fish
         dst: /usr/share/fish/vendor_completions.d/fractty.fish
         file_info:
           mode: 0644
