@@ -259,6 +259,28 @@ Terminal screen initialization failed, or writing print/output failed.
 .TP
 .B 2
 Invalid command-line option or argument.
+.SH ENVIRONMENT
+In
+.B \-\-print
+mode when stdout is a TTY (and not redirected or sent to
+.BR \-\-output ),
+.B fractty
+infers color support from standard terminal environment variables unless
+.B \-\-color
+is passed explicitly:
+.TP
+.B NO_COLOR
+Forces monochrome plain-text output when set.
+.TP
+.BR COLORTERM ", " TERM ", " WT_SESSION
+Used to detect truecolor, 256-color, or 16-color support (Windows defaults to
+truecolor).
+.PP
+When stdout is redirected or
+.B \-\-output
+writes to a file, print mode defaults to monochrome unless
+.B \-\-color
+is passed.
 .SH SEE ALSO
 .I MATH.md
 and
