@@ -118,7 +118,7 @@ func writeCaptureScreen(w io.Writer, cs *captureScreen, mode palette.ColorMode) 
 
 	for y := range cs.h {
 		var prevFG, prevBG color.Color
-		hasColor := false
+		hasFG, hasBG := false, false
 		rowOff := y * cs.w
 		for x := range cs.w {
 			cell := cs.cells[rowOff+x]
@@ -129,17 +129,27 @@ func writeCaptureScreen(w io.Writer, cs *captureScreen, mode palette.ColorMode) 
 			if !plain {
 				fg := cell.style.GetForeground()
 				bg := cell.style.GetBackground()
-				if !hasColor || fg != prevFG || bg != prevBG {
-					writeSGR(bw, fg, bg, mode)
-					prevFG, prevBG = fg, bg
-					hasColor = true
+				// Foreground color is invisible on plain space cells, so only track/emit
+				// bg changes for spaces and emit fg/bg independently when they change.
+				needFG := ch != " " && (!hasFG || fg != prevFG)
+				needBG := !hasBG || bg != prevBG
+				if needFG || needBG {
+					writeSGRDiff(bw, fg, needFG, bg, needBG, mode)
+					if needFG {
+						prevFG = fg
+						hasFG = true
+					}
+					if needBG {
+						prevBG = bg
+						hasBG = true
+					}
 				}
 			}
 			if _, err := bw.WriteString(ch); err != nil {
 				return err
 			}
 		}
-		if !plain && hasColor {
+		if !plain && (hasFG || hasBG) {
 			if _, err := bw.WriteString("\x1b[0m"); err != nil {
 				return err
 			}
@@ -151,11 +161,17 @@ func writeCaptureScreen(w io.Writer, cs *captureScreen, mode palette.ColorMode) 
 	return bw.Flush()
 }
 
-func writeSGR(bw *bufio.Writer, fg, bg color.Color, mode palette.ColorMode) {
+func writeSGRDiff(bw *bufio.Writer, fg color.Color, emitFG bool, bg color.Color, emitBG bool, mode palette.ColorMode) {
 	bw.WriteString("\x1b[")
-	writeColorParam(bw, fg, false, mode)
-	bw.WriteByte(';')
-	writeColorParam(bw, bg, true, mode)
+	if emitFG {
+		writeColorParam(bw, fg, false, mode)
+	}
+	if emitFG && emitBG {
+		bw.WriteByte(';')
+	}
+	if emitBG {
+		writeColorParam(bw, bg, true, mode)
+	}
 	bw.WriteByte('m')
 }
 
@@ -182,18 +198,9 @@ func writeColorParam(bw *bufio.Writer, c color.Color, isBG bool, mode palette.Co
 		bw.WriteString(strconv.Itoa(int(b)))
 		return
 	}
-	if mode == palette.Mode256 {
-		if c >= color.XTerm0 && c < color.XTerm0+256 {
-			idx := int(c - color.XTerm0)
-			if isBG {
-				bw.WriteString("48;5;")
-			} else {
-				bw.WriteString("38;5;")
-			}
-			bw.WriteString(strconv.Itoa(idx))
-			return
-		}
-	}
+	// Check the 16 standard ANSI slots before 38;5;N / 48;5;N: indices 0-15
+	// refer to the exact same themeable palette slots either way, and short
+	// SGR codes (e.g. 40 vs 48;5;0) save 4 bytes per transition.
 	if c >= color.XTerm0 && c < color.XTerm0+16 {
 		idx := int(c - color.XTerm0)
 		var code int
@@ -212,6 +219,18 @@ func writeColorParam(bw *bufio.Writer, c color.Color, isBG bool, mode palette.Co
 		}
 		bw.WriteString(strconv.Itoa(code))
 		return
+	}
+	if mode == palette.Mode256 {
+		if c >= color.XTerm0 && c < color.XTerm0+256 {
+			idx := int(c - color.XTerm0)
+			if isBG {
+				bw.WriteString("48;5;")
+			} else {
+				bw.WriteString("38;5;")
+			}
+			bw.WriteString(strconv.Itoa(idx))
+			return
+		}
 	}
 	// Fallback for RGB colors in indexed modes.
 	r, g, b := c.RGB()

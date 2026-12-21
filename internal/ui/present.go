@@ -189,6 +189,11 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 					s.Put(x, row, ch, st)
 					continue
 				}
+				isFineTrueColor := overlay.GlyphMode == palette.GlyphASCIIFine && overlay.ColorMode == palette.ModeTrueColor
+				if ch == " " && !isFineTrueColor {
+					s.Put(x, row, ch, st.Background(color.Black))
+					continue
+				}
 				fg := pixelColor(buf, i, sx, sy, offX, offY, pal, overlay, effScale)
 				bg := color.Black
 				if v < 0 {
@@ -198,13 +203,17 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 					} else {
 						fg = color.Black
 					}
-				} else if overlay.GlyphMode == palette.GlyphASCIIFine && overlay.ColorMode == palette.ModeTrueColor {
+				} else if isFineTrueColor {
 					r, g, b := fg.RGB()
 					bg = color.NewRGBColor(
 						int32(math.Round(float64(r)*fineDimBG)),
 						int32(math.Round(float64(g)*fineDimBG)),
 						int32(math.Round(float64(b)*fineDimBG)),
 					)
+				}
+				if ch == " " {
+					s.Put(x, row, ch, st.Background(bg))
+					continue
 				}
 				s.Put(x, row, ch, st.Background(bg).Foreground(fg))
 			}

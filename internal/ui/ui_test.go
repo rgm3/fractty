@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gdamore/tcell/v3"
+	"github.com/gdamore/tcell/v3/color"
 
 	"github.com/rgm3/fractty/internal/config"
 	"github.com/rgm3/fractty/internal/fractal"
@@ -1444,6 +1445,38 @@ func TestBookmark0MatchesStartupViewportAndAutoColorScale(t *testing.T) {
 	}
 	if gotScale := app.OverlaySnapshot().AutoColorScale; !almostEqual(gotScale, wantScale) {
 		t.Fatalf("bookmark 0 autoColorScale = %v, want startup %v", gotScale, wantScale)
+	}
+}
+
+func TestPresentBufferRampSpacesUseUniformStyle(t *testing.T) {
+	scr := newMockScreen(20, 10, 256)
+	vp := fractal.DefaultViewportForSize(20, 10, fractal.DefaultCharAspect)
+	buf := fractal.NewFrameBuffer(20, 10, vp)
+	fractal.RefineBuffer(buf, nil, nil)
+
+	PresentBuffer(scr, buf, OverlayState{
+		PaletteIdx:   0,
+		ColorMode:    palette.Mode256,
+		GlyphMode:    palette.GlyphCustom,
+		CustomGlyphs: " *",
+		ColorScale:   palette.DefaultColorScale,
+	})
+
+	wantSpaceStyle := tcell.StyleDefault.Background(color.Black)
+	spaces := 0
+	for y := range 10 {
+		for x := range 20 {
+			ch, style, _ := scr.Get(x, y)
+			if ch == " " {
+				spaces++
+				if style != wantSpaceStyle {
+					t.Fatalf("space cell (%d,%d) had style %v, want uniform %v", x, y, style, wantSpaceStyle)
+				}
+			}
+		}
+	}
+	if spaces == 0 {
+		t.Fatalf("expected at least one space cell in ramp output")
 	}
 }
 

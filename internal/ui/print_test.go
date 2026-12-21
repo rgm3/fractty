@@ -78,9 +78,38 @@ func TestPrintTwoCharMaskInColorIsVisible(t *testing.T) {
 		t.Fatalf("Print: %v", err)
 	}
 	out := buf.String()
-	// Interior '*' cells must be drawn with a visible foreground (Silver = SGR 37 on 40).
-	if !strings.Contains(out, "\x1b[37;40m*") {
+	// Interior '*' cells must be drawn with a visible foreground (Silver = SGR 37)
+	// on black background (40). Because fg is skipped on leading spaces, bg=40 is
+	// emitted first and '*' only needs SGR 37 (or 37;40 if starting a row).
+	if !strings.Contains(out, "\x1b[37m*") && !strings.Contains(out, "\x1b[37;40m*") {
 		t.Fatalf("expected visible non-black foreground for interior '*' in color mode, got:\n%q", out)
+	}
+}
+
+func TestPrintCompactANSISkipsSpaceFGAndShortCodes(t *testing.T) {
+	var buf bytes.Buffer
+	opts := config.Options{
+		ColorMode:    "256",
+		GlyphMode:    palette.GlyphCustom,
+		CustomGlyphs: " *",
+		HasGlyphMode: true,
+		PaletteIndex: 0,
+		Print:        true,
+	}
+	caps := palette.TerminalCaps{Colors: 256, ColorMode: palette.Mode256}
+	if err := Print(&buf, opts, 78, 37, caps); err != nil {
+		t.Fatalf("Print: %v", err)
+	}
+	out := buf.String()
+	// Space-only cells must never emit 256-color foreground codes or verbose 48;5;0.
+	if strings.Contains(out, "38;5;") {
+		t.Fatalf("expected 2-char mask in 256-color mode not to emit 38;5; codes for invisible space fg")
+	}
+	if strings.Contains(out, "48;5;0") {
+		t.Fatalf("expected ANSI black background to use compact SGR 40 instead of 48;5;0")
+	}
+	if !strings.Contains(out, "\x1b[40m") || !strings.Contains(out, "\x1b[37m*") {
+		t.Fatalf("expected compact \\x1b[40m and \\x1b[37m* sequences")
 	}
 }
 
