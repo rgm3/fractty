@@ -135,7 +135,9 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 	fs := flag.NewFlagSet("fractty", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
-	colorFlag := fs.String("color", "auto", "Color mode override: auto, mono, 16, 256, or truecolor")
+	var colorVal string
+	fs.StringVar(&colorVal, "color", "auto", "Color mode override: auto, mono, 16, 256, or truecolor")
+	fs.StringVar(&colorVal, "colors", "auto", "Alias for --color")
 	ditherFlag := fs.String("dither", "auto", "Indexed-color dithering mode: auto, none, or bayer")
 	glyphsFlag := fs.String("glyphs", "auto", "Glyph mode: auto, half, quad, braille, ascii, ascii-fine, or \"[...]\"")
 	invertFlag := fs.Bool("invert", false, "Invert glyph density ramp or cell foreground/background polarity")
@@ -190,7 +192,7 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 	})
 
 	opts := Options{
-		ColorMode:    *colorFlag,
+		ColorMode:    colorVal,
 		PaletteIndex: -1,
 		Zoom:         *zoomFlag,
 		IterOverride: *iterFlag,
@@ -202,7 +204,7 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 	}
 
 	switch strings.ToLower(strings.TrimSpace(opts.ColorMode)) {
-	case "", "auto", "mono", "none", "off", "0", "16", "256", "truecolor", "24bit":
+	case "", "auto", "mono", "none", "off", "0", "1", "2", "16", "256", "truecolor", "24bit":
 	default:
 		return Options{}, fmt.Errorf("unknown --color %q (available: auto, mono, 16, 256, truecolor)", opts.ColorMode)
 	}

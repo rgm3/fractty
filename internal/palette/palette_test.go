@@ -54,6 +54,12 @@ func TestPalettesAcrossColorModes(t *testing.T) {
 	if c16.ColorMode != Mode16 || c16.Colors != 16 {
 		t.Fatalf("ParseColorMode('16') = %+v", c16)
 	}
+	for _, alias := range []string{"mono", "none", "off", "0", "1", "2"} {
+		cm := ParseColorMode(alias, TerminalCaps{Colors: 1 << 24, ColorMode: ModeTrueColor})
+		if cm.ColorMode != ModeMono || cm.Colors != 1 {
+			t.Fatalf("ParseColorMode(%q) = %+v, want ModeMono", alias, cm)
+		}
+	}
 
 	// RGB averaging of mixed converged + escaped sub-samples produces a blended intermediate color.
 	mixed := [4]float32{-1.0, -1.0, 10.0, 10.0}

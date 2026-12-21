@@ -85,7 +85,7 @@ func DetectCaps(colors int) TerminalCaps {
 // on top of detected terminal capabilities.
 func ParseColorMode(val string, detected TerminalCaps) TerminalCaps {
 	switch strings.ToLower(strings.TrimSpace(val)) {
-	case "mono", "none", "off", "0":
+	case "mono", "none", "off", "0", "1", "2":
 		return TerminalCaps{Colors: 1, ColorMode: ModeMono}
 	case "16":
 		return TerminalCaps{Colors: 16, ColorMode: Mode16}

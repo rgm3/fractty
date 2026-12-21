@@ -95,8 +95,22 @@ func TestParseFlags(t *testing.T) {
 	if err != nil || retroOpts.IterOverride != 24 || !retroOpts.HasCharAspect || retroOpts.CharAspect != 0.60 {
 		t.Fatalf("--iter 24 --aspect 0.60: opts=%+v err=%v", retroOpts, err)
 	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--colors", "1"}, "1"},
+		{[]string{"--colors", "2"}, "2"},
+		{[]string{"--color", "16", "--colors", "256"}, "256"},
+	} {
+		o, err := ParseFlags(tc.args, &stderr)
+		if err != nil || o.ColorMode != tc.want {
+			t.Fatalf("ParseFlags(%v) = (ColorMode=%q, err=%v), want %q", tc.args, o.ColorMode, err, tc.want)
+		}
+	}
 	for _, badArgs := range [][]string{
 		{"--color", "banana"},
+		{"--colors", "banana"},
 		{"--dither", "shade"},
 		{"--dither", "quad-bayer"},
 		{"--glyphs", "shade"},
