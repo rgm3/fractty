@@ -92,6 +92,9 @@ func TestRampGlyphAndInvert(t *testing.T) {
 	if _, ew := SplitRamp(" *🌑"); ew != 2 {
 		t.Fatalf("SplitRamp mixed emoji width = %d, want 2", ew)
 	}
+	if got := GlyphWidth("✌🏼"); got != 2 {
+		t.Fatalf("GlyphWidth(✌🏼) = %d, want 2", got)
+	}
 	// On dark terminals, in-set stays dark/empty by default and flips bright when inverted.
 	if got := RampGlyph(-1, 500, ramp, false); got != " " {
 		t.Fatalf("in-set RampGlyph = %q, want ' '", got)
@@ -99,12 +102,20 @@ func TestRampGlyphAndInvert(t *testing.T) {
 	if got := RampGlyph(-1, 500, ramp, true); got != "*" {
 		t.Fatalf("inverted in-set RampGlyph = %q, want '*'", got)
 	}
-	// Very fast escape is sparse by default and dense when inverted.
+	// Very fast escape stays sparse regardless of invert so corners remain clean
+	// while invert fills the interior bulb.
 	if got := RampGlyph(0, 500, ramp, false); got != " " {
 		t.Fatalf("fast-escape RampGlyph = %q, want ' '", got)
 	}
-	if got := RampGlyph(0, 500, ramp, true); got != "*" {
-		t.Fatalf("inverted fast-escape RampGlyph = %q, want '*'", got)
+	if got := RampGlyph(0, 500, ramp, true); got != " " {
+		t.Fatalf("inverted fast-escape RampGlyph = %q, want ' '", got)
+	}
+	// Frame-range normalization spans the full ramp regardless of high maxIter.
+	if got := RampGlyphRange(3, 10000, 1.0, 5.0, ramp, false); got != "." {
+		t.Fatalf("RampGlyphRange low-mid = %q, want '.'", got)
+	}
+	if got := RampGlyphRange(31, 10000, 1.0, 5.0, ramp, false); got != "*" {
+		t.Fatalf("RampGlyphRange top = %q, want '*'", got)
 	}
 }
 

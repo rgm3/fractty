@@ -43,53 +43,8 @@ fractty --bookmark seahorse
 fractty --center -0.088,0.654 --zoom 250 --palette Sunset
 ```
 
-#### Retro Printouts
-
-Recreate the [1978 Brooks & Matelski picture][brooks_matelski] (the first
-published image of the Mandelbrot set) or [Ken Shirriff's IBM 1401
-run][ken_shirriff]:
-
-```sh
-# 1978 Brooks & Matelski (78x31, centered 31-row asterisk set)
-fractty --glyphs "[ *]" --center -0.875,0 --zoom 1.37 --iter 100 --aspect 0.58 --color mono --print 78x31
-
-# 2015 IBM 1401 (132x60 fanfold page, 24 iterations)
-fractty --glyphs "[ X]" --center -0.75,0 --zoom 1.15 --iter 24 --aspect 0.60 --color mono --print 132x60
-```
-
-```text
-                                                             *                
-                                                           ****               
-                                                          ******              
-                                                          ******              
-                                                           ****               
-                                                 ** *****************         
-                                                 *************************    
-                                                *************************     
-                                              *****************************   
-                                            ********************************  
-                                   *        ********************************  
-                              *********     ********************************  
-                              ***********  *********************************  
-                             ************* ********************************   
-                          * **********************************************    
-      ******************************************************************      
-                          * **********************************************    
-                             ************* ********************************   
-                              ***********  *********************************  
-                              *********     ********************************  
-                                   *        ********************************  
-                                            ********************************  
-                                              *****************************   
-                                                *************************     
-                                                 *************************    
-                                                 ** *****************         
-                                                           ****               
-                                                          ******              
-                                                          ******              
-                                                           ****               
-                                                             *                
-```
+See [EXAMPLES.md](EXAMPLES.md) for retro line-printer recreations, custom
+Unicode/emoji character sets, and more command-line examples.
 
 ## Install & Build
 

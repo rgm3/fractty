@@ -89,6 +89,29 @@ func (buf *FrameBuffer) IterStats() IterStats {
 	return st
 }
 
+// LogEscapeRange returns the 5th and 95th percentiles of log2(smooth + 1)
+// across escaped pixels in buf (exact or approximated), along with the escaped
+// pixel count. Returns (0, 0, count) if fewer than 16 escaped pixels exist.
+func (buf *FrameBuffer) LogEscapeRange() (lo, hi float64, count int) {
+	if buf == nil {
+		return 0, 0, 0
+	}
+	logs := make([]float64, 0, len(buf.Vals)/2)
+	for i, v := range buf.Vals {
+		if buf.States[i] != PixelEmpty && v >= 0 {
+			logs = append(logs, math.Log2(float64(v)+1.0))
+		}
+	}
+	n := len(logs)
+	if n < 16 {
+		return 0, 0, n
+	}
+	slices.Sort(logs)
+	lo = logs[n*5/100]
+	hi = logs[min(n*95/100, n-1)]
+	return lo, hi, n
+}
+
 // LogEscapeSpread returns the 5th-to-95th percentile span of log2(smooth + 1)
 // across exact escaped pixels in buf, along with the number of escaped pixels.
 // Returns (0, count) if fewer than 32 escaped pixels are present.

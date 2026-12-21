@@ -508,7 +508,7 @@ func TestDrawHelpOverlayRendersBoxAndTitle(t *testing.T) {
 
 	// Very small screen should not panic.
 	scr.SetSize(10, 5)
-	drawHelpOverlay(scr)
+	drawHelpOverlay(scr, 1)
 }
 
 func TestAspectRatioInteractiveTuningAndResize(t *testing.T) {

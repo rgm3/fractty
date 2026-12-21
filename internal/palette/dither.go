@@ -43,8 +43,15 @@ func mustSplitRamp(s string) []string {
 }
 
 // GlyphWidth returns the terminal column width of a single grapheme cluster,
-// clamped to at least 1 column.
+// clamped to at least 1 column. Emoji skin-tone modifier sequences
+// (U+1F3FB..U+1F3FF) always use emoji presentation (width 2) per UTS #51,
+// working around displaywidth reporting width 1 for text-default bases like ✌🏼.
 func GlyphWidth(g string) int {
+	for _, r := range g {
+		if r >= 0x1f3fb && r <= 0x1f3ff {
+			return 2
+		}
+	}
 	if w := displaywidth.String(g); w > 0 {
 		return w
 	}
@@ -196,13 +203,21 @@ func ParseGlyphMode(val string) (mode GlyphMode, custom []string, isAuto bool, e
 }
 
 // RampGlyph maps a smooth escape value to a grapheme cluster in ramp ordered from
-// sparse (dark) to dense (bright). For a 2-glyph ramp, it acts as a binary
-// set mask where ramp[0] is exterior and ramp[1] is interior (flipped when
-// invert is true). For longer ramps, on dark terminals the non-inverted default
-// keeps the Mandelbrot interior dark/empty (t = 0) and brightens toward the
-// boundary; when invert is true, the interior maps to the densest glyph (t = 1)
-// for a classic white-paper typewriter look.
+// sparse (dark) to dense (bright) using [0, log2(maxIter+1)] as the range.
 func RampGlyph(smooth float32, maxIter int, ramp []string, invert bool) string {
+	return RampGlyphRange(smooth, maxIter, 0, 0, ramp, invert)
+}
+
+// RampGlyphRange maps a smooth escape value to a grapheme cluster in ramp
+// ordered from sparse (dark) to dense (bright). When hi > lo, exterior values
+// are normalized against the frame's [lo, hi] log2(smooth+1) range (clamped to
+// [0, 1]) so ramps span all stops regardless of auto-tuned maxIter or zoom
+// depth. When hi <= lo, it falls back to [0, log2(maxIter+1)]. For a 2-glyph
+// ramp, it acts as a binary set mask where ramp[0] is exterior and ramp[1] is
+// interior (flipped when invert is true). For longer ramps, invert flips the
+// interior between sparse (t = 0) and dense (t = 1) while keeping the exterior
+// ordered from sparse corners toward the dense boundary.
+func RampGlyphRange(smooth float32, maxIter int, lo, hi float64, ramp []string, invert bool) string {
 	if len(ramp) == 0 {
 		ramp = DefaultASCIIRamp
 	}
@@ -218,18 +233,24 @@ func RampGlyph(smooth float32, maxIter int, ramp []string, invert bool) string {
 	}
 	var t float64
 	if smooth < 0 {
-		t = 0.0
+		if invert {
+			t = 1.0
+		} else {
+			t = 0.0
+		}
 	} else {
-		denom := math.Log2(float64(max(maxIter, 2)) + 1.0)
-		t = math.Log2(float64(smooth)+1.0) / denom
+		lv := math.Log2(float64(smooth) + 1.0)
+		if hi > lo {
+			t = (lv - lo) / (hi - lo)
+		} else {
+			denom := math.Log2(float64(max(maxIter, 2)) + 1.0)
+			t = lv / denom
+		}
 		if t < 0 {
 			t = 0
 		} else if t > 1 {
 			t = 1
 		}
-	}
-	if invert {
-		t = 1.0 - t
 	}
 	idx := min(int(math.Round(t*float64(len(ramp)-1))), len(ramp)-1)
 	return ramp[idx]

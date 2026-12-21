@@ -176,6 +176,7 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 			}
 		}
 		wideRamp = cellWidth
+		rampLo, rampHi, _ := buf.LogEscapeRange()
 		const fineDimBG = 0.20
 		putRampCell := func(x, row int, ch string, cellSt tcell.Style) {
 			s.Put(x, row, ch, cellSt)
@@ -201,14 +202,14 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 				if buf.States[i] == fractal.PixelEmpty {
 					v = -1
 				}
-				ch := palette.RampGlyph(v, buf.MaxIter, ramp, overlay.Invert)
+				ch := palette.RampGlyphRange(v, buf.MaxIter, rampLo, rampHi, ramp, overlay.Invert)
 				if overlay.ColorMode == palette.ModeMono {
 					putRampCell(x, row, ch, st)
 					continue
 				}
 				isFineTrueColor := overlay.GlyphMode == palette.GlyphASCIIFine && overlay.ColorMode == palette.ModeTrueColor
 				isDimBG := isFineTrueColor || (overlay.GlyphMode == palette.GlyphCustom && cellWidth > 1 && overlay.ColorMode == palette.ModeTrueColor)
-				if ch == " " && !isFineTrueColor {
+				if ch == " " && !isDimBG {
 					putRampCell(x, row, ch, st.Background(color.Black))
 					continue
 				}
@@ -470,7 +471,7 @@ var helpEntries = []helpEntry{
 	{key: "Dither", desc: "d / D (toggle 16/256 Bayer)"},
 	{key: "Glyphs", desc: "g / G (half / quad / braille / ascii*)"},
 	{key: "Color mode", desc: "m / M (mono / 16 / 256 / truecolor)"},
-	{key: "Invert", desc: "i / I (flip ramp or cell polarity)"},
+	{key: "Invert", desc: "i / I (flip interior or cell polarity)"},
 	{key: "Iterations", desc: "n / N (2x / half; auto on reset)"},
 	{key: "Char aspect", desc: "[ / ] (tweak cell W:H ratio)"},
 	{key: "Bookmarks", desc: "b (menu)  0-9 (jump; 0=overview)"},

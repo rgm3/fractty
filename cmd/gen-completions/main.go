@@ -30,9 +30,10 @@ type cliFlag struct {
 	Short     string // optional single-letter alias without leading '-'
 	Desc      string
 	ArgName   string // non-empty when the flag requires a value
-	Choices   []valueChoice
-	FileArg   bool // true when the flag takes a filesystem path
-	Exclusive bool // true for --help / --version
+	Choices         []valueChoice
+	CaseInsensitive bool // true for case-insensitive choice matching
+	FileArg         bool // true when the flag takes a filesystem path
+	Exclusive       bool // true for --help / --version
 }
 
 func colorChoices() []valueChoice {
@@ -103,13 +104,14 @@ func allFlags() []cliFlag {
 		},
 		{
 			Name: "invert",
-			Desc: "Invert glyph density ramp or cell polarity",
+			Desc: "Invert set interior glyph or cell polarity",
 		},
 		{
-			Name:    "palette",
-			Desc:    "Initial color palette name",
-			ArgName: "name",
-			Choices: paletteChoices(),
+			Name:            "palette",
+			Desc:            "Initial color palette name",
+			ArgName:         "name",
+			Choices:         paletteChoices(),
+			CaseInsensitive: true,
 		},
 		{
 			Name:    "center",
@@ -214,7 +216,18 @@ func generateBash(flags []cliFlag) string {
 			continue
 		}
 		fmt.Fprintf(&b, "        --%s)\n", f.Name)
-		if len(f.Choices) > 0 {
+		if len(f.Choices) > 0 && f.CaseInsensitive {
+			words := strings.Join(choiceNames(f.Choices), " ")
+			b.WriteString("            local m old_ncm=0\n")
+			b.WriteString("            shopt -q nocasematch && old_ncm=1\n")
+			b.WriteString("            shopt -s nocasematch\n")
+			fmt.Fprintf(&b, "            for m in %s; do\n", words)
+			b.WriteString("                if [[ \"${m}\" == \"${cur}\"* ]]; then\n")
+			b.WriteString("                    COMPREPLY+=(\"${prefix}${m}\")\n")
+			b.WriteString("                fi\n")
+			b.WriteString("            done\n")
+			b.WriteString("            (( old_ncm )) || shopt -u nocasematch\n")
+		} else if len(f.Choices) > 0 {
 			words := strings.Join(choiceNames(f.Choices), " ")
 			fmt.Fprintf(&b, "            local m\n")
 			fmt.Fprintf(&b, "            for m in $(compgen -W %q -- \"${cur}\"); do\n", words)
@@ -262,6 +275,9 @@ func generateZsh(flags []cliFlag) string {
 		case f.ArgName != "" && len(f.Choices) > 0 && hasDescriptions(f.Choices):
 			spec = fmt.Sprintf("'--%s=[%s]:%s:((%s))'",
 				f.Name, desc, f.ArgName, joinZshDescribed(f.Choices))
+		case f.ArgName != "" && len(f.Choices) > 0 && f.CaseInsensitive:
+			spec = fmt.Sprintf("'--%s=[%s]:%s:compadd -M \"m\\:{a-zA-Z}={A-Za-z}\" -- %s'",
+				f.Name, desc, f.ArgName, strings.Join(choiceNames(f.Choices), " "))
 		case f.ArgName != "" && len(f.Choices) > 0:
 			spec = fmt.Sprintf("'--%s=[%s]:%s:(%s)'",
 				f.Name, desc, f.ArgName, strings.Join(choiceNames(f.Choices), " "))
