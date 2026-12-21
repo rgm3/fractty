@@ -27,5 +27,8 @@ vendor/
 Thumbs.db
 Desktop.ini
 
+# Build and release artifacts
+/dist/
+
 # Private project notes
 NOTES.md
