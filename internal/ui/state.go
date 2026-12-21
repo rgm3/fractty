@@ -796,3 +796,11 @@ func (s *State) adjustColorDensityLocked(dir int, repeat int, now time.Time) {
 	}
 	s.setStatusLocked(fmt.Sprintf("Color density: %.2fx", s.colorScale))
 }
+
+func (s *State) resetColorDensityLocked() {
+	s.colorScale = palette.DefaultColorScale
+	s.lastDensityDir = 0
+	s.lastDensityAt = time.Time{}
+	s.densityHoldStart = time.Time{}
+	s.setStatusLocked(fmt.Sprintf("Color density: %.2fx (auto)", s.colorScale))
+}

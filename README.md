@@ -20,7 +20,7 @@ Press `?` or `h` in the app for the full list of controls.
 | Pan | Arrows (`Shift`: faster) | Left drag |
 | Zoom in / out | `+` / `-` | Wheel at pointer, left / right click |
 | Box zoom | | Right drag, or `Alt`/`Ctrl`+left drag |
-| Colors / density | `c` / `C`, `,` / `.` | |
+| Colors / density | `c` / `C`, `,` / `.` | `Alt`+wheel (density), `Alt`+middle click (auto) |
 | Bookmarks / overview | `b` (menu), `0`–`9` (`0` / `Home` resets) | |
 | Iterations | `n` / `N` (2x / half) | |
 | Cell aspect | `[` / `]` | |

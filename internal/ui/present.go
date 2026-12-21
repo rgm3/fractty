@@ -442,7 +442,7 @@ var helpEntries = []helpEntry{
 	{key: "Right click", desc: "Zoom out at cursor (2x)"},
 	{key: "Left drag", desc: "Pan smoothly"},
 	{key: "Box zoom", desc: "Right drag or Alt/Ctrl+Left drag"},
-	{key: "Wheel", desc: "Zoom at cursor"},
+	{key: "Wheel", desc: "Zoom (Alt: density, Alt+mid: auto)"},
 	{key: "---", desc: ""},
 	{key: "Help", desc: "? / h (toggle)"},
 	{key: "Quit", desc: "q / Ctrl+C / Esc"},

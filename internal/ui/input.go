@@ -5,6 +5,7 @@ package ui
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/gdamore/tcell/v3"
 
@@ -381,7 +382,7 @@ func (s *State) HandleMouseEvent(ev *tcell.EventMouse, w, h int) bool {
 	// Handle scroll wheel impulses first (wheel events do not have release events).
 	const wheelMask = tcell.WheelUp | tcell.WheelDown
 	if buttons&wheelMask != 0 {
-		return s.handleWheelLocked(x, y, w, h, buttons)
+		return s.handleWheelLocked(x, y, w, h, buttons, mods, ev.When())
 	}
 
 	vpChanged, uiChanged := s.handleDragMouseLocked(x, y, w, h, buttons, mods)
@@ -403,6 +404,7 @@ func (s *State) HandleMouseEvent(ev *tcell.EventMouse, w, h int) bool {
 func (s *State) handleDragMouseLocked(x, y, w, h int, buttons tcell.ButtonMask, mods tcell.ModMask) (vpChanged, uiChanged bool) {
 	primDown := buttons&tcell.ButtonPrimary != 0
 	secDown := buttons&tcell.ButtonSecondary != 0
+	midDown := buttons&tcell.ButtonMiddle != 0
 
 	if s.drag.mode == dragNone {
 		switch {
@@ -415,6 +417,9 @@ func (s *State) handleDragMouseLocked(x, y, w, h int, buttons tcell.ButtonMask, 
 			return false, mode == dragBoxPrimary
 		case secDown:
 			s.startDragLocked(dragBoxSecondary, x, y)
+			return false, true
+		case midDown && mods&(tcell.ModAlt|tcell.ModMeta) != 0:
+			s.resetColorDensityLocked()
 			return false, true
 		default:
 			return false, false
@@ -496,7 +501,18 @@ func (s *State) startDragLocked(mode dragMode, x, y int) {
 	}
 }
 
-func (s *State) handleWheelLocked(x, y, w, h int, buttons tcell.ButtonMask) bool {
+func (s *State) handleWheelLocked(x, y, w, h int, buttons tcell.ButtonMask, mods tcell.ModMask, now time.Time) bool {
+	if mods&(tcell.ModAlt|tcell.ModMeta) != 0 {
+		if buttons&tcell.WheelUp != 0 {
+			s.adjustColorDensityLocked(1, 0, now)
+			return true
+		}
+		if buttons&tcell.WheelDown != 0 {
+			s.adjustColorDensityLocked(-1, 0, now)
+			return true
+		}
+		return false
+	}
 	// Vertical wheel zooms in (WheelUp) or out (WheelDown) anchored at pointer position.
 	if buttons&tcell.WheelUp != 0 {
 		vpChanged, uiChanged := s.applyZoomInLocked(s.vp.ZoomAtCell(x, y, w, h, 1.0/wheelZoomFactor))

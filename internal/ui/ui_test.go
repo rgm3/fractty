@@ -956,6 +956,72 @@ func TestColorDensityGentleRepeatRamp(t *testing.T) {
 	}
 }
 
+func TestAltWheelColorDensityAndAltMiddleReset(t *testing.T) {
+	app := NewState()
+	const w, h = 80, 24
+	origVP := app.ViewportSnapshot()
+	gen0 := app.Generation()
+
+	// Alt+WheelUp increases density without changing viewport or generation.
+	if !app.HandleMouseEvent(tcell.NewEventMouse(40, 12, tcell.WheelUp, tcell.ModAlt), w, h) {
+		t.Fatalf("expected Alt+WheelUp to trigger redraw")
+	}
+	if app.Generation() != gen0 || app.ViewportSnapshot() != origVP {
+		t.Fatalf("Alt+WheelUp should not change viewport or generation")
+	}
+	afterUp := app.OverlaySnapshot()
+	if !almostEqual(afterUp.ColorScale, palette.DefaultColorScale+palette.ColorScaleStep) {
+		t.Fatalf("after Alt+WheelUp scale = %v, want %v", afterUp.ColorScale, palette.DefaultColorScale+palette.ColorScaleStep)
+	}
+	if !strings.Contains(afterUp.Status, "Color density:") {
+		t.Fatalf("after Alt+WheelUp status = %q, want Color density", afterUp.Status)
+	}
+
+	// Alt+WheelDown decreases density without changing viewport or generation.
+	if !app.HandleMouseEvent(tcell.NewEventMouse(40, 12, tcell.WheelDown, tcell.ModAlt), w, h) {
+		t.Fatalf("expected Alt+WheelDown to trigger redraw")
+	}
+	if app.Generation() != gen0 || app.ViewportSnapshot() != origVP {
+		t.Fatalf("Alt+WheelDown should not change viewport or generation")
+	}
+	if got := app.OverlaySnapshot().ColorScale; !almostEqual(got, palette.DefaultColorScale) {
+		t.Fatalf("after Alt+WheelDown scale = %v, want %v", got, palette.DefaultColorScale)
+	}
+
+	// Meta+WheelUp also adjusts density (some terminals report Alt as Meta).
+	if !app.HandleMouseEvent(tcell.NewEventMouse(40, 12, tcell.WheelUp, tcell.ModMeta), w, h) {
+		t.Fatalf("expected Meta+WheelUp to trigger redraw")
+	}
+	if got := app.OverlaySnapshot().ColorScale; !(got > palette.DefaultColorScale) {
+		t.Fatalf("after Meta+WheelUp scale = %v, want > %v", got, palette.DefaultColorScale)
+	}
+
+	// Alt+Middle resets density back to default (auto).
+	if !app.HandleMouseEvent(tcell.NewEventMouse(40, 12, tcell.ButtonMiddle, tcell.ModAlt), w, h) {
+		t.Fatalf("expected Alt+Middle to trigger redraw")
+	}
+	if app.Generation() != gen0 || app.ViewportSnapshot() != origVP {
+		t.Fatalf("Alt+Middle should not change viewport or generation")
+	}
+	afterReset := app.OverlaySnapshot()
+	if !almostEqual(afterReset.ColorScale, palette.DefaultColorScale) {
+		t.Fatalf("after Alt+Middle scale = %v, want %v", afterReset.ColorScale, palette.DefaultColorScale)
+	}
+	if !strings.Contains(afterReset.Status, "auto") {
+		t.Fatalf("after Alt+Middle status = %q, want auto", afterReset.Status)
+	}
+
+	// Unmodified middle click does not reset density.
+	app.HandleMouseEvent(tcell.NewEventMouse(40, 12, tcell.WheelUp, tcell.ModAlt), w, h)
+	beforePlainMid := app.OverlaySnapshot().ColorScale
+	if app.HandleMouseEvent(tcell.NewEventMouse(40, 12, tcell.ButtonMiddle, tcell.ModNone), w, h) {
+		t.Fatalf("expected unmodified middle click to be ignored")
+	}
+	if got := app.OverlaySnapshot().ColorScale; !almostEqual(got, beforePlainMid) {
+		t.Fatalf("unmodified middle click changed scale from %v to %v", beforePlainMid, got)
+	}
+}
+
 func TestShouldHalfResPreview(t *testing.T) {
 	shallow := fractal.NewFrameBufferWithIter(80, 48, fractal.DefaultViewport(), 500)
 	if shouldHalfResPreview(shallow) {
