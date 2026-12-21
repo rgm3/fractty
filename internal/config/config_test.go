@@ -79,6 +79,22 @@ func TestParseFlags(t *testing.T) {
 	if err != nil || dgOpts.ColorMode != "mono" || !dgOpts.HasDitherMode || dgOpts.DitherMode != palette.DitherBayer || !dgOpts.HasGlyphMode || dgOpts.GlyphMode != palette.GlyphCustom || dgOpts.CustomGlyphs != " .:*" || !dgOpts.Invert {
 		t.Fatalf("--color/--dither/--glyphs/--invert explicit: opts=%+v err=%v", dgOpts, err)
 	}
+	pOpts, err := ParseFlags([]string{"--print", "--size", "100x30"}, &stderr)
+	if err != nil || !pOpts.Print || !pOpts.HasSize || pOpts.Width != 100 || pOpts.Height != 30 {
+		t.Fatalf("--print/--size: opts=%+v err=%v", pOpts, err)
+	}
+	oOpts, err := ParseFlags([]string{"--output", "out.txt", "--size", "40X12"}, &stderr)
+	if err != nil || !oOpts.Print || oOpts.OutputPath != "out.txt" || !oOpts.HasSize || oOpts.Width != 40 || oOpts.Height != 12 {
+		t.Fatalf("--output/--size: opts=%+v err=%v", oOpts, err)
+	}
+	dashOpts, err := ParseFlags([]string{"--output", "-"}, &stderr)
+	if err != nil || !dashOpts.Print || dashOpts.OutputPath != "-" {
+		t.Fatalf("--output -: opts=%+v err=%v", dashOpts, err)
+	}
+	retroOpts, err := ParseFlags([]string{"--iter", "24", "--aspect", "0.60"}, &stderr)
+	if err != nil || retroOpts.IterOverride != 24 || !retroOpts.HasCharAspect || retroOpts.CharAspect != 0.60 {
+		t.Fatalf("--iter 24 --aspect 0.60: opts=%+v err=%v", retroOpts, err)
+	}
 	for _, badArgs := range [][]string{
 		{"--color", "banana"},
 		{"--dither", "shade"},
@@ -88,8 +104,15 @@ func TestParseFlags(t *testing.T) {
 		{"--zoom", "-5"},
 		{"--zoom", "Inf"},
 		{"--iter", "-10"},
-		{"--iter", "50"},
+		{"--iter", "9"},
 		{"--iter", "100000"},
+		{"--aspect", "0.1"},
+		{"--aspect", "1.5"},
+		{"--aspect", "NaN"},
+		{"--size", "80"},
+		{"--size", "0x24"},
+		{"--size", "80x0"},
+		{"--size", "axb"},
 	} {
 		if _, err := ParseFlags(badArgs, &stderr); err == nil {
 			t.Fatalf("ParseFlags(%v) expected error", badArgs)

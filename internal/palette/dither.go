@@ -158,13 +158,25 @@ func ParseGlyphMode(val string) (mode GlyphMode, custom []rune, isAuto bool, err
 }
 
 // RampGlyph maps a smooth escape value to a character in ramp ordered from
-// sparse (dark) to dense (bright). On dark terminals the non-inverted default
+// sparse (dark) to dense (bright). For a 2-character ramp, it acts as a binary
+// set mask where ramp[0] is exterior and ramp[1] is interior (flipped when
+// invert is true). For longer ramps, on dark terminals the non-inverted default
 // keeps the Mandelbrot interior dark/empty (t = 0) and brightens toward the
 // boundary; when invert is true, the interior maps to the densest glyph (t = 1)
 // for a classic white-paper typewriter look.
 func RampGlyph(smooth float32, maxIter int, ramp []rune, invert bool) string {
 	if len(ramp) == 0 {
 		ramp = DefaultASCIIRamp
+	}
+	if len(ramp) == 2 {
+		inSet := smooth < 0
+		if invert {
+			inSet = !inSet
+		}
+		if inSet {
+			return string(ramp[1])
+		}
+		return string(ramp[0])
 	}
 	var t float64
 	if smooth < 0 {

@@ -179,7 +179,8 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 				fg := pixelColor(buf, i, sx, sy, offX, offY, pal, overlay, effScale)
 				bg := color.Black
 				if v < 0 {
-					if overlay.Invert {
+					isTwoCharMask := overlay.GlyphMode == palette.GlyphCustom && len(ramp) == 2
+					if overlay.Invert != isTwoCharMask {
 						fg = color.Silver
 					} else {
 						fg = color.Black

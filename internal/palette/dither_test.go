@@ -94,6 +94,28 @@ func TestRampGlyphAndInvert(t *testing.T) {
 	}
 }
 
+func TestRampGlyphTwoCharBinaryMask(t *testing.T) {
+	ramp := []rune(" *")
+	// 2-character ramps act as a binary mask: ramp[0] = exterior, ramp[1] = interior.
+	for _, tc := range []struct {
+		name   string
+		smooth float32
+		invert bool
+		want   string
+	}{
+		{"in-set", -1, false, "*"},
+		{"fast-escape", 0, false, " "},
+		{"high-escape", 499, false, " "},
+		{"in-set inverted", -1, true, " "},
+		{"fast-escape inverted", 0, true, "*"},
+		{"high-escape inverted", 499, true, "*"},
+	} {
+		if got := RampGlyph(tc.smooth, 500, ramp, tc.invert); got != tc.want {
+			t.Fatalf("%s: RampGlyph(%v, 500, %q, %v) = %q, want %q", tc.name, tc.smooth, string(ramp), tc.invert, got, tc.want)
+		}
+	}
+}
+
 func TestBayerDitherRangeAndStability(t *testing.T) {
 	seen := make(map[float64]bool, 64)
 	for y := range 8 {

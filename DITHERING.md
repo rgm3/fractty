@@ -33,6 +33,8 @@ Both flags default to `auto` and resolve from the active `palette.ColorMode`:
 Bracketed custom ramps (e.g., `--glyphs "[ .:*]"` or `--glyphs "[.oO*0]"`)
 map clamped `log₂(smooth+1) / log₂(maxIter+1)` from sparse/exterior to
 dense/interior, with `\]` and `\\` escapes supported inside the brackets.
+A 2-character ramp (e.g., `--glyphs "[ *]"`) acts as a binary mask where the
+first character is exterior and the second is interior (flipped by `--invert`).
 
 ## Algorithms
 

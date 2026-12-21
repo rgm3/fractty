@@ -114,7 +114,7 @@ func (buf *FrameBuffer) LogEscapeSpread() (float64, int) {
 
 // NewFrameBufferWithIter allocates a FrameBuffer sized (w x h) with an explicit iteration limit.
 func NewFrameBufferWithIter(w, h int, vp Viewport, limit int) *FrameBuffer {
-	limit = ClampMaxIter(limit)
+	limit = ClampManualMaxIter(limit)
 	if w <= 0 || h <= 0 {
 		return &FrameBuffer{VP: vp, MaxIter: limit}
 	}

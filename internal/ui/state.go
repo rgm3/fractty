@@ -279,6 +279,9 @@ func (s *State) ApplyStartupOptions(w, h int, opts config.Options) {
 	s.mu.Lock()
 	s.setSizeLocked(w, h)
 	s.resetIterModeLocked()
+	if opts.HasCharAspect {
+		s.charAspect = min(max(opts.CharAspect, fractal.MinCharAspect), fractal.MaxCharAspect)
+	}
 	if opts.HasCustomCenter {
 		s.vp = fractal.ViewportFromCenterZoom(opts.CenterRe, opts.CenterIm, opts.Zoom, w, h, s.charAspect)
 		s.userMoved = true
@@ -293,7 +296,7 @@ func (s *State) ApplyStartupOptions(w, h int, opts config.Options) {
 		s.paletteIdx = opts.PaletteIndex
 	}
 	if opts.IterOverride > 0 {
-		s.setManualMaxIterLocked(fractal.ClampMaxIter(opts.IterOverride))
+		s.setManualMaxIterLocked(fractal.ClampManualMaxIter(opts.IterOverride))
 	}
 	s.background = opts.Background
 	if opts.HasDitherMode && s.caps.ColorMode != palette.ModeTrueColor && s.caps.ColorMode != palette.ModeMono {
@@ -501,7 +504,11 @@ func (s *State) effectiveAutoLevelLocked() int {
 // In automatic mode iterBonus is 0; in manual mode autoLevel is 0 and
 // iterBonus holds the user's offset from the base so it carries across zooms.
 func (s *State) maxIterLocked() int {
-	return fractal.ClampMaxIter(s.baseMaxIterLocked()<<s.effectiveAutoLevelLocked() + s.iterBonus)
+	raw := s.baseMaxIterLocked()<<s.effectiveAutoLevelLocked() + s.iterBonus
+	if s.manualIter {
+		return fractal.ClampManualMaxIter(raw)
+	}
+	return fractal.ClampMaxIter(raw)
 }
 
 // setManualMaxIterLocked pins the current limit to n and disables auto-boosting.

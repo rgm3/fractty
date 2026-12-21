@@ -32,14 +32,29 @@ Iterations are tuned automatically (see [MATH.md](MATH.md#iteration-limits));
 
 ### Command-Line Flags
 
-Run `fractty --help` for all options (`--color`, `--palette`, `--center`,
-`--zoom`, `--bookmark`, `--iter`, `--bg`). Built-in bookmarks: `overview`,
-`seahorse`, `elephant`, `triple-spiral`, `seahorse-deep`, `minibrot`, `dendrite`,
-`feigenbaum`, `spiral`, `needle-chasm`.
+Run `fractty --help` for all options (`--color`, `--dither`, `--glyphs`,
+`--invert`, `--palette`, `--center`, `--zoom`, `--bookmark`, `--iter`,
+`--aspect`, `--bg`, `--print`, `--output`, `--size`). Built-in bookmarks:
+`overview`, `seahorse`, `elephant`, `triple-spiral`, `seahorse-deep`,
+`minibrot`, `dendrite`, `feigenbaum`, `spiral`, `needle-chasm`.
 
 ```sh
 fractty --bookmark seahorse
 fractty --center -0.088,0.654 --zoom 250 --palette Sunset
+```
+
+#### Retro Printouts
+
+Recreate the [1978 Brooks & Matelski picture][brooks_matelski] (the first
+published image of the Mandelbrot set) or [Ken Shirriff's IBM 1401
+run][ken_shirriff]:
+
+```sh
+# 1978 Brooks & Matelski (78x37 canvas, 31-row asterisk set)
+fractty --glyphs "[ *]" --size 78x37 --center -0.78,0 --zoom 1.15 --iter 100 --aspect 0.58 --color mono --print
+
+# 2015 IBM 1401 (132x60 fanfold page, 24 iterations)
+fractty --glyphs "[ X]" --size 132x60 --center -0.75,0 --zoom 1.15 --iter 24 --aspect 0.60 --color mono --print
 ```
 
 ## Install & Build
@@ -99,11 +114,13 @@ See [Rendering shortcuts](MATH.md#rendering-shortcuts).
 
 * [Benoit Mandelbrot][mb] (20 November 1924 – 14 October 2010)
 * [gdamore/tcell][tcell] for the excellent terminal library
+* [Robert W. Brooks & Peter Matelski][brooks_matelski] (1978 first published picture of the Mandelbrot set)
 * [12-minute Mandelbrot: fractals on a 50 year old IBM 1401 mainframe][ken_shirriff]
 * [FractalSet Mandelbrot Gallery][fractalset] for deep-zoom bookmark inspiration
 
 [tcell]: https://github.com/gdamore/tcell
 [mb]: https://en.wikipedia.org/wiki/Benoit_Mandelbrot
+[brooks_matelski]: https://en.wikipedia.org/wiki/Mandelbrot_set#History
 [ken_shirriff]: http://www.righto.com/2015/03/12-minute-mandelbrot-fractals-on-50.html
 [fractalset]: https://www.fractalset.com/mandelbrot/gallery
 

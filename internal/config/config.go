@@ -85,6 +85,24 @@ func ParseCenter(val string) (float64, float64, error) {
 	return re, im, nil
 }
 
+// ParseSize parses a "WxH" cell dimension string (e.g. "80x24").
+func ParseSize(val string) (int, int, error) {
+	trimmed := strings.TrimSpace(strings.ToLower(val))
+	parts := strings.Split(trimmed, "x")
+	if len(parts) != 2 {
+		return 0, 0, fmt.Errorf("size must be in WxH format (e.g. 80x24)")
+	}
+	w, err := strconv.Atoi(strings.TrimSpace(parts[0]))
+	if err != nil || w < 1 {
+		return 0, 0, fmt.Errorf("invalid width %q (must be a positive integer)", parts[0])
+	}
+	h, err := strconv.Atoi(strings.TrimSpace(parts[1]))
+	if err != nil || h < 1 {
+		return 0, 0, fmt.Errorf("invalid height %q (must be a positive integer)", parts[1])
+	}
+	return w, h, nil
+}
+
 // Options holds the validated startup configuration parsed from CLI flags.
 type Options struct {
 	ColorMode       string
@@ -94,14 +112,21 @@ type Options struct {
 	CustomGlyphs    string // raw unescaped characters for GlyphCustom (e.g. " .:*")
 	HasGlyphMode    bool   // true when --glyphs specifies an explicit mode (not "auto")
 	Invert          bool   // --invert: flip ramp/cell polarity (e.g. cardioid as sparse or dense)
-	PaletteIndex    int  // -1 means use terminal default
+	PaletteIndex    int    // -1 means use terminal default
 	HasCustomCenter bool
 	CenterRe        float64
 	CenterIm        float64
 	Zoom            float64
 	IterOverride    int
+	HasCharAspect   bool        // true when --aspect was provided
+	CharAspect      float64     // --aspect: character cell width:height ratio
 	Background      palette.RGB // --bg: color edges blend toward (zero = black)
 	HasBackground   bool        // --bg was given; skips terminal background detection
+	Print           bool        // --print: render one frame and exit
+	OutputPath      string      // --output: destination file path, or "-" for stdout (implies Print)
+	HasSize         bool        // true when --size was provided
+	Width           int         // cell width for --print / --output
+	Height          int         // cell height for --print / --output
 	ShowVersion     bool
 }
 
@@ -119,7 +144,11 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 	zoomFlag := fs.Float64("zoom", 0, "Initial zoom magnification (e.g. 1, 1000, 1e6)")
 	bookmarkFlag := fs.String("bookmark", "", "Launch at a built-in bookmark")
 	iterFlag := fs.Int("iter", 0, "Fix the iteration limit instead of auto-tuning")
+	aspectFlag := fs.Float64("aspect", 0, "Character cell width:height ratio (e.g. 0.50 for terminals, 0.60 for line printers)")
 	bgFlag := fs.String("bg", "", "Terminal background color as hex RRGGBB for edge blending (default: auto-detect)")
+	printFlag := fs.Bool("print", false, "Render one frame and exit (automatic when stdout is not a TTY or --output is set)")
+	outputFlag := fs.String("output", "", "Write rendered frame to file, or - for stdout (implies --print)")
+	sizeFlag := fs.String("size", "", "Output size as WxH cells for print/output mode (e.g. 80x24)")
 	versionFlag := fs.Bool("version", false, "Print version information and exit")
 
 	fs.Usage = func() {
@@ -134,8 +163,12 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 		fmt.Fprintf(stderr, "  --center <re,im>     Center coordinate (e.g. --center -0.088,0.654)\n")
 		fmt.Fprintf(stderr, "  --zoom <factor>      Zoom magnification relative to default view (e.g. --zoom 1e4)\n")
 		fmt.Fprintf(stderr, "  --bookmark <name>    Jump to a built-in location (%s)\n", strings.Join(BookmarkNames(), ", "))
-		fmt.Fprintf(stderr, "  --iter <n>           Fix max iterations (%d..%d) instead of auto-tuning\n", fractal.MinMaxIter, fractal.MaxMaxIter)
+		fmt.Fprintf(stderr, "  --iter <n>           Fix max iterations (%d..%d) instead of auto-tuning\n", fractal.MinManualIter, fractal.MaxMaxIter)
+		fmt.Fprintf(stderr, "  --aspect <ratio>     Cell width:height ratio (%.2f..%.2f, default %.2f; 0.60 for line printers)\n", fractal.MinCharAspect, fractal.MaxCharAspect, fractal.DefaultCharAspect)
 		fmt.Fprintf(stderr, "  --bg <RRGGBB>        Terminal background for edge blending (default: auto-detect; e.g. --bg 282828)\n")
+		fmt.Fprintf(stderr, "  --print              Render one frame and exit (auto-enabled when stdout is redirected)\n")
+		fmt.Fprintf(stderr, "  --output <path>      Write rendered frame to file, or - for stdout (implies --print)\n")
+		fmt.Fprintf(stderr, "  --size <WxH>         Output size in cells for print/output mode (e.g. 80x24)\n")
 		fmt.Fprintf(stderr, "  --version            Print version information and exit\n")
 		fmt.Fprintf(stderr, "  --help, -h           Show this help message and exit\n")
 		fmt.Fprintf(stderr, "\nPress '?' or 'h' inside fractty for interactive keyboard and mouse controls.\n")
@@ -181,12 +214,31 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 	opts.CustomGlyphs = string(customGlyphs)
 	opts.HasGlyphMode = !glyphAuto
 	opts.Invert = *invertFlag
+	opts.OutputPath = strings.TrimSpace(*outputFlag)
+	opts.Print = *printFlag || opts.OutputPath != ""
+
+	if *sizeFlag != "" {
+		w, h, err := ParseSize(*sizeFlag)
+		if err != nil {
+			return Options{}, fmt.Errorf("invalid --size: %w", err)
+		}
+		opts.HasSize = true
+		opts.Width = w
+		opts.Height = h
+	}
 
 	if !isFinite(opts.Zoom) || opts.Zoom < 0 {
 		return Options{}, fmt.Errorf("invalid --zoom %v (must be a positive number)", *zoomFlag)
 	}
-	if opts.IterOverride < 0 || (opts.IterOverride > 0 && (opts.IterOverride < fractal.MinMaxIter || opts.IterOverride > fractal.MaxMaxIter)) {
-		return Options{}, fmt.Errorf("invalid --iter %d (must be %d..%d)", opts.IterOverride, fractal.MinMaxIter, fractal.MaxMaxIter)
+	if opts.IterOverride < 0 || (opts.IterOverride > 0 && (opts.IterOverride < fractal.MinManualIter || opts.IterOverride > fractal.MaxMaxIter)) {
+		return Options{}, fmt.Errorf("invalid --iter %d (must be %d..%d)", opts.IterOverride, fractal.MinManualIter, fractal.MaxMaxIter)
+	}
+	if *aspectFlag != 0 {
+		if !isFinite(*aspectFlag) || *aspectFlag < fractal.MinCharAspect || *aspectFlag > fractal.MaxCharAspect {
+			return Options{}, fmt.Errorf("invalid --aspect %v (must be %.2f..%.2f)", *aspectFlag, fractal.MinCharAspect, fractal.MaxCharAspect)
+		}
+		opts.HasCharAspect = true
+		opts.CharAspect = *aspectFlag
 	}
 
 	if *bookmarkFlag != "" {

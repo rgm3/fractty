@@ -132,9 +132,28 @@ func allFlags() []cliFlag {
 			ArgName: "n",
 		},
 		{
+			Name:    "aspect",
+			Desc:    "Character cell width:height ratio (0.25..1.00)",
+			ArgName: "ratio",
+		},
+		{
 			Name:    "bg",
 			Desc:    "Terminal background color as hex RRGGBB",
 			ArgName: "RRGGBB",
+		},
+		{
+			Name: "print",
+			Desc: "Render one frame and exit",
+		},
+		{
+			Name:    "output",
+			Desc:    "Write rendered frame to file, or - for stdout",
+			ArgName: "path",
+		},
+		{
+			Name:    "size",
+			Desc:    "Output size in cells for print/output mode",
+			ArgName: "WxH",
 		},
 		{
 			Name:      "version",

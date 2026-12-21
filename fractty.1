@@ -42,6 +42,10 @@ Default:
 .BI \-\-glyphs " mode"
 Glyph rendering mode:
 .BR auto ", " half ", " quad ", " braille ", " ascii ", " ascii\-fine ", or a custom bracketed ramp such as " "[ .:*]" .
+A 2-character ramp such as
+.B "[ *]"
+acts as a binary mask (exterior, then interior; flipped by
+.BR \-\-invert ).
 Default:
 .BR auto .
 .TP
@@ -75,13 +79,40 @@ Jump to a built-in location:
 .TP
 .BI \-\-iter " n"
 Fix the maximum iteration limit
-.RB ( 200 .. 50000 )
+.RB ( 10 .. 50000 )
 instead of auto-tuning.
+.TP
+.BI \-\-aspect " ratio"
+Character cell width:height aspect ratio
+.RB ( 0.25 .. 1.00 ,
+default
+.BR 0.50 ;
+use
+.B 0.60
+for classic 10 CPI x 6 LPI line printers).
 .TP
 .BI \-\-bg " RRGGBB"
 Terminal background color in hex for edge blending (for example,
 .BR 282828 ).
 Default: auto-detected.
+.TP
+.B \-\-print
+Render a single frame and exit without starting the interactive TUI. Automatically enabled when stdout is not a TTY or when
+.B \-\-output
+is given.
+.TP
+.BI \-\-output " path"
+Write the rendered frame to
+.IR path ,
+or
+.B \-
+for stdout. Implies
+.BR \-\-print .
+.TP
+.BI \-\-size " WxH"
+Output dimensions in terminal cells for print/output mode (for example,
+.BR 80x24 ).
+Defaults to the terminal size when stdout is a TTY, or 80x24 otherwise.
 .TP
 .B \-\-version
 Print version information and exit.
@@ -189,6 +220,19 @@ Jump to custom coordinates with a dark gray background blend:
 .EX
 fractty \-\-center \-0.088,0.654 \-\-zoom 250 \-\-palette Sunset \-\-bg 282828
 .EE
+.TP
+Recreate the 1978 Brooks & Matelski line-printer picture (the first published
+picture of the Mandelbrot set; see
+.IR https://en.wikipedia.org/wiki/Mandelbrot_set#History ):
+.EX
+fractty \-\-glyphs "[ *]" \-\-size 78x37 \-\-center \-0.78,0 \-\-zoom 1.15 \-\-iter 100 \-\-aspect 0.58 \-\-color mono \-\-print
+.EE
+.TP
+Recreate Ken Shirriff's 132x60, 24-iteration IBM 1401 line-printer run (see
+.IR https://www.righto.com/2015/03/12-minute-mandelbrot-fractals-on-50.html ):
+.EX
+fractty \-\-glyphs "[ X]" \-\-size 132x60 \-\-center \-0.75,0 \-\-zoom 1.15 \-\-iter 24 \-\-aspect 0.60 \-\-color mono \-\-print
+.EE
 .SH NOTES
 Rendering gets slower at deep zooms, in large terminal windows, or with very
 small fonts.
@@ -205,7 +249,7 @@ Normal exit, or after
 .BR \-\-version .
 .TP
 .B 1
-Terminal screen initialization failed.
+Terminal screen initialization failed, or writing print/output failed.
 .TP
 .B 2
 Invalid command-line option or argument.

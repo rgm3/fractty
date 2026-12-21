@@ -14,6 +14,7 @@ const (
 	// 0.1% of pixels escape after 500 iterations, so higher limits are wasted work.
 	DefaultMaxIter = 500
 	MinMaxIter     = 200
+	MinManualIter  = 10
 	MaxMaxIter     = 50000
 
 	// Reference 80x24 terminal (48 half-block pixel rows) used to normalize
@@ -88,9 +89,15 @@ func BaseMaxIter(vp Viewport, w, h int) int {
 	return ClampMaxIter(int(math.Round(iters/10)) * 10)
 }
 
-// ClampMaxIter clamps an iteration limit to [MinMaxIter, MaxMaxIter].
+// ClampMaxIter clamps an automatic iteration limit to [MinMaxIter, MaxMaxIter].
 func ClampMaxIter(n int) int {
 	return min(max(n, MinMaxIter), MaxMaxIter)
+}
+
+// ClampManualMaxIter clamps an explicit user-supplied iteration limit to
+// [MinManualIter, MaxMaxIter], allowing low retro iteration counts such as 24.
+func ClampManualMaxIter(n int) int {
+	return min(max(n, MinManualIter), MaxMaxIter)
 }
 
 // IterStats summarizes how the pixels of a rendered frame terminated, used to

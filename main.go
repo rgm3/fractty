@@ -6,11 +6,16 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"strings"
+	"syscall"
 
 	"github.com/gdamore/tcell/v3"
+	"golang.org/x/term"
 
 	"github.com/rgm3/fractty/internal/config"
+	"github.com/rgm3/fractty/internal/palette"
 	"github.com/rgm3/fractty/internal/termbg"
 	"github.com/rgm3/fractty/internal/ui"
 )
@@ -34,6 +39,26 @@ func main() {
 
 	if opts.ShowVersion {
 		fmt.Printf("fractty %s (commit %s, built %s)\n", version, commit, date)
+		return
+	}
+
+	stdoutFD := int(os.Stdout.Fd())
+	stdoutIsTTY := term.IsTerminal(stdoutFD)
+	printMode := opts.Print || !stdoutIsTTY
+
+	if !printMode && opts.HasSize {
+		fmt.Fprintf(os.Stderr, "Error: --size can only be used with --print, --output, or redirected stdout\n")
+		os.Exit(2)
+	}
+
+	if printMode {
+		if err := runPrintMode(opts, stdoutFD, stdoutIsTTY); err != nil {
+			if errors.Is(err, syscall.EPIPE) {
+				os.Exit(0)
+			}
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
 		return
 	}
 
@@ -63,4 +88,50 @@ func main() {
 	}()
 
 	ui.Run(s, opts)
+}
+
+func runPrintMode(opts config.Options, stdoutFD int, stdoutIsTTY bool) error {
+	toFile := opts.OutputPath != "" && opts.OutputPath != "-"
+	var out io.Writer = os.Stdout
+	var f *os.File
+	if toFile {
+		var err error
+		f, err = os.Create(opts.OutputPath)
+		if err != nil {
+			return err
+		}
+		out = f
+	}
+
+	cols, rows := ui.DefaultPrintWidth, ui.DefaultPrintHeight
+	if opts.HasSize {
+		cols, rows = opts.Width, opts.Height
+	} else if stdoutIsTTY && !toFile {
+		if tw, th, err := term.GetSize(stdoutFD); err == nil && tw > 0 && th > 0 {
+			cols, rows = tw, th
+		}
+	}
+
+	detected := detectPrintColorCaps(stdoutIsTTY && !toFile)
+	printErr := ui.Print(out, opts, cols, rows, detected)
+	if f != nil {
+		if closeErr := f.Close(); closeErr != nil && printErr == nil {
+			return closeErr
+		}
+	}
+	return printErr
+}
+
+func detectPrintColorCaps(isTTY bool) palette.TerminalCaps {
+	if !isTTY || os.Getenv("NO_COLOR") != "" {
+		return palette.TerminalCaps{Colors: 1, ColorMode: palette.ModeMono}
+	}
+	ct := strings.ToLower(os.Getenv("COLORTERM"))
+	if ct == "truecolor" || ct == "24bit" {
+		return palette.TerminalCaps{Colors: 1 << 24, ColorMode: palette.ModeTrueColor}
+	}
+	if strings.Contains(strings.ToLower(os.Getenv("TERM")), "256color") {
+		return palette.TerminalCaps{Colors: 256, ColorMode: palette.Mode256}
+	}
+	return palette.TerminalCaps{Colors: 16, ColorMode: palette.Mode16}
 }
