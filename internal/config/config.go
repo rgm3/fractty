@@ -32,7 +32,7 @@ type Bookmark struct {
 // BuiltinBookmarks lists the curated coordinates available via --bookmark and the
 // interactive bookmarks menu (indexed 0..9, with 0 as the full overview).
 var BuiltinBookmarks = []Bookmark{
-	{Name: "overview", Re: -0.6, Im: 0.0, Zoom: 1.0, Desc: "Full Mandelbrot set", IsDefault: true},
+	{Name: "overview", Re: fractal.DefaultCenterRe, Im: fractal.DefaultCenterIm, Zoom: 1.0, Desc: "Full Mandelbrot set", IsDefault: true},
 	{Name: "seahorse", Re: -0.7436438870371587, Im: 0.13182590420531197, Zoom: 1e4, Desc: "Seahorse Valley spirals"},
 	{Name: "elephant", Re: 0.275, Im: 0.006, Zoom: 500, Desc: "Elephant Valley trunks"},
 	{Name: "triple-spiral", Re: -0.088, Im: 0.654, Zoom: 250, Desc: "Triple Spiral Valley"},
@@ -88,7 +88,13 @@ func ParseCenter(val string) (float64, float64, error) {
 // Options holds the validated startup configuration parsed from CLI flags.
 type Options struct {
 	ColorMode       string
-	PaletteIndex    int // -1 means use terminal default
+	DitherMode      palette.DitherMode
+	HasDitherMode   bool // true when --dither specifies an explicit mode (not "auto")
+	GlyphMode       palette.GlyphMode
+	CustomGlyphs    string // raw unescaped characters for GlyphCustom (e.g. " .:*")
+	HasGlyphMode    bool   // true when --glyphs specifies an explicit mode (not "auto")
+	Invert          bool   // --invert: flip ramp/cell polarity (e.g. cardioid as sparse or dense)
+	PaletteIndex    int  // -1 means use terminal default
 	HasCustomCenter bool
 	CenterRe        float64
 	CenterIm        float64
@@ -104,7 +110,10 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 	fs := flag.NewFlagSet("fractty", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
-	colorFlag := fs.String("color", "auto", "Color mode override: auto, 16, 256, or truecolor")
+	colorFlag := fs.String("color", "auto", "Color mode override: auto, mono, 16, 256, or truecolor")
+	ditherFlag := fs.String("dither", "auto", "Indexed-color dithering mode: auto, none, or bayer")
+	glyphsFlag := fs.String("glyphs", "auto", "Glyph mode: auto, half, quad, braille, ascii, ascii-fine, or \"[...]\"")
+	invertFlag := fs.Bool("invert", false, "Invert glyph density ramp or cell foreground/background polarity")
 	paletteFlag := fs.String("palette", "", "Initial color palette name")
 	centerFlag := fs.String("center", "", "Initial center coordinate as re,im")
 	zoomFlag := fs.Float64("zoom", 0, "Initial zoom magnification (e.g. 1, 1000, 1e6)")
@@ -117,7 +126,10 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 		fmt.Fprintf(stderr, "fractty - interactive Mandelbrot set explorer in your terminal\n\n")
 		fmt.Fprintf(stderr, "Usage: fractty [options]\n\n")
 		fmt.Fprintf(stderr, "Options:\n")
-		fmt.Fprintf(stderr, "  --color <mode>       Color mode: auto, 16, 256, or truecolor (default \"auto\")\n")
+		fmt.Fprintf(stderr, "  --color <mode>       Color mode: auto, mono, 16, 256, or truecolor (default \"auto\")\n")
+		fmt.Fprintf(stderr, "  --dither <mode>      Dithering for 16/256-color: auto, none, bayer (default \"auto\")\n")
+		fmt.Fprintf(stderr, "  --glyphs <mode>      Glyphs: auto, half, quad, braille, ascii, ascii-fine, or \"[...]\" (default \"auto\")\n")
+		fmt.Fprintf(stderr, "  --invert             Invert ramp direction or cell foreground/background\n")
 		fmt.Fprintf(stderr, "  --palette <name>     Initial palette (%s)\n", strings.Join(palette.Names(), ", "))
 		fmt.Fprintf(stderr, "  --center <re,im>     Center coordinate (e.g. --center -0.7436,0.1318)\n")
 		fmt.Fprintf(stderr, "  --zoom <factor>      Zoom magnification relative to default view (e.g. --zoom 1e4)\n")
@@ -149,10 +161,26 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 	}
 
 	switch strings.ToLower(strings.TrimSpace(opts.ColorMode)) {
-	case "", "auto", "16", "256", "truecolor", "24bit":
+	case "", "auto", "mono", "none", "off", "0", "16", "256", "truecolor", "24bit":
 	default:
-		return Options{}, fmt.Errorf("unknown --color %q (available: auto, 16, 256, truecolor)", opts.ColorMode)
+		return Options{}, fmt.Errorf("unknown --color %q (available: auto, mono, 16, 256, truecolor)", opts.ColorMode)
 	}
+
+	ditherMode, ditherAuto, err := palette.ParseDitherMode(*ditherFlag)
+	if err != nil {
+		return Options{}, err
+	}
+	opts.DitherMode = ditherMode
+	opts.HasDitherMode = !ditherAuto
+
+	glyphMode, customGlyphs, glyphAuto, err := palette.ParseGlyphMode(*glyphsFlag)
+	if err != nil {
+		return Options{}, err
+	}
+	opts.GlyphMode = glyphMode
+	opts.CustomGlyphs = string(customGlyphs)
+	opts.HasGlyphMode = !glyphAuto
+	opts.Invert = *invertFlag
 
 	if !isFinite(opts.Zoom) || opts.Zoom < 0 {
 		return Options{}, fmt.Errorf("invalid --zoom %v (must be a positive number)", *zoomFlag)

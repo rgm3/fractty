@@ -45,6 +45,7 @@ func Run(s tcell.Screen, opts config.Options) {
 	detected := palette.DetectCaps(s.Colors())
 	caps := palette.ParseColorMode(opts.ColorMode, detected)
 	app.SetCaps(caps)
+	app.SetMaxCaps(detected)
 	if opts.PaletteIndex < 0 {
 		opts.PaletteIndex = palette.RandomIndexForMode(caps.ColorMode)
 	}
@@ -227,15 +228,16 @@ func (r *renderer) run() {
 				break
 			}
 			snap := r.app.Snapshot()
-			subH := h * subpixelsPerRow
+			sx, sy := snap.Overlay.GlyphMode.SubpixelScale()
+			bufW, subH := w*sx, h*sy
 
 			if snap.Animating {
-				if !r.renderAnimFrame(snap, w, subH) {
+				if !r.renderAnimFrame(snap, bufW, subH) {
 					return
 				}
 				continue
 			}
-			if r.renderStaticFrame(snap, w, subH) {
+			if r.renderStaticFrame(snap, bufW, subH) {
 				break
 			}
 		}
@@ -247,8 +249,10 @@ func (r *renderer) run() {
 func (r *renderer) renderAnimFrame(snap RenderSnapshot, w, subH int) bool {
 	if r.animScaleID != snap.AnimID {
 		r.animScaleID = snap.AnimID
-		if snap.AnimToDefault {
-			r.animToColorScale = 1.0
+		if snap.AnimDuration <= clickZoomAnimDuration {
+			// Skip destination probe on short click-zoom tweens so every frame
+			// goes toward smooth motion; UpdateAutoColorScale damps on landing.
+			r.animToColorScale = 0
 		} else {
 			probeDeadline := time.Now().Add(animColorProbeTimeout)
 			r.animToColorScale = probeAutoColorScale(snap.AnimTo, w, subH, r.cancelledForUntil(snap.Generation, probeDeadline))

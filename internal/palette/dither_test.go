@@ -1,0 +1,166 @@
+// SPDX-FileCopyrightText: 2022 Roland G. McIntosh
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package palette
+
+import (
+	"testing"
+
+	"github.com/gdamore/tcell/v3/color"
+)
+
+func TestParseDitherAndGlyphModes(t *testing.T) {
+	ditherCases := []struct {
+		in     string
+		want   DitherMode
+		isAuto bool
+	}{
+		{"", DitherNone, true},
+		{"auto", DitherNone, true},
+		{"none", DitherNone, false},
+		{"off", DitherNone, false},
+		{"bayer", DitherBayer, false},
+		{"ordered", DitherBayer, false},
+	}
+	for _, tc := range ditherCases {
+		got, isAuto, err := ParseDitherMode(tc.in)
+		if err != nil || got != tc.want || isAuto != tc.isAuto {
+			t.Fatalf("ParseDitherMode(%q) = (%v, auto=%v, %v), want (%v, auto=%v, nil)", tc.in, got, isAuto, err, tc.want, tc.isAuto)
+		}
+	}
+	for _, bad := range []string{"bogus", "shade", "quad", "quad-bayer", "fs", "atkinson"} {
+		if _, _, err := ParseDitherMode(bad); err == nil {
+			t.Fatalf("ParseDitherMode(%q) expected error", bad)
+		}
+	}
+
+	glyphCases := []struct {
+		in     string
+		want   GlyphMode
+		custom string
+		isAuto bool
+	}{
+		{"", GlyphHalf, "", true},
+		{"auto", GlyphHalf, "", true},
+		{"half", GlyphHalf, "", false},
+		{"half-block", GlyphHalf, "", false},
+		{"quad", GlyphQuad, "", false},
+		{"quadrant", GlyphQuad, "", false},
+		{"quadrants", GlyphQuad, "", false},
+		{"braille", GlyphBraille, "", false},
+		{"dots", GlyphBraille, "", false},
+		{"ascii", GlyphASCII, "", false},
+		{"tty", GlyphASCII, "", false},
+		{"ascii-fine", GlyphASCIIFine, "", false},
+		{"fine", GlyphASCIIFine, "", false},
+		{"[ .:*]", GlyphCustom, " .:*", false},
+		{`[.oO*\]0+]`, GlyphCustom, ".oO*]0+", false},
+	}
+	for _, tc := range glyphCases {
+		got, custom, isAuto, err := ParseGlyphMode(tc.in)
+		if err != nil || got != tc.want || string(custom) != tc.custom || isAuto != tc.isAuto {
+			t.Fatalf("ParseGlyphMode(%q) = (%v, %q, auto=%v, %v), want (%v, %q, auto=%v, nil)", tc.in, got, string(custom), isAuto, err, tc.want, tc.custom, tc.isAuto)
+		}
+	}
+	for _, bad := range []string{"bogus", "shade", "[]", "[a]", `[abc\]`} {
+		if _, _, _, err := ParseGlyphMode(bad); err == nil {
+			t.Fatalf("ParseGlyphMode(%q) expected error", bad)
+		}
+	}
+
+	if DefaultDitherForMode(ModeTrueColor) != DitherNone || DefaultDitherForMode(ModeMono) != DitherNone || DefaultDitherForMode(Mode256) != DitherBayer || DefaultDitherForMode(Mode16) != DitherBayer {
+		t.Fatalf("unexpected DefaultDitherForMode values")
+	}
+	if DefaultGlyphForMode(ModeTrueColor) != GlyphQuad || DefaultGlyphForMode(Mode256) != GlyphQuad || DefaultGlyphForMode(Mode16) != GlyphHalf || DefaultGlyphForMode(ModeMono) != GlyphASCII {
+		t.Fatalf("unexpected DefaultGlyphForMode values")
+	}
+}
+
+func TestRampGlyphAndInvert(t *testing.T) {
+	ramp := []rune(" .:*")
+	// On dark terminals, in-set stays dark/empty by default and flips bright when inverted.
+	if got := RampGlyph(-1, 500, ramp, false); got != " " {
+		t.Fatalf("in-set RampGlyph = %q, want ' '", got)
+	}
+	if got := RampGlyph(-1, 500, ramp, true); got != "*" {
+		t.Fatalf("inverted in-set RampGlyph = %q, want '*'", got)
+	}
+	// Very fast escape is sparse by default and dense when inverted.
+	if got := RampGlyph(0, 500, ramp, false); got != " " {
+		t.Fatalf("fast-escape RampGlyph = %q, want ' '", got)
+	}
+	if got := RampGlyph(0, 500, ramp, true); got != "*" {
+		t.Fatalf("inverted fast-escape RampGlyph = %q, want '*'", got)
+	}
+}
+
+func TestBayerDitherRangeAndStability(t *testing.T) {
+	seen := make(map[float64]bool, 64)
+	for y := range 8 {
+		for x := range 8 {
+			th := BayerThreshold(x, y)
+			if th <= 0 || th >= 1 {
+				t.Fatalf("BayerThreshold(%d,%d) = %v, want strictly in (0,1)", x, y, th)
+			}
+			seen[th] = true
+		}
+	}
+	if len(seen) != 64 {
+		t.Fatalf("expected 64 distinct 8x8 Bayer thresholds, got %d", len(seen))
+	}
+	// Negative coordinates wrap cleanly via &7.
+	if BayerThreshold(-1, -1) != BayerThreshold(7, 7) {
+		t.Fatalf("negative coordinate wrap mismatch")
+	}
+	pal := At(IndexByName("Ocean"))
+	if got := pal.ColorForSmoothBayer(-1, 1, 0, 0, Mode16, DefaultColorScale, RGB{}); got != color.Black {
+		t.Fatalf("in-set Bayer = %v, want Black", got)
+	}
+	// At minimum edge shade (EdgeShadeFloor), normalized shade is 0 so all Bayer cells darken to Black.
+	for y := range 8 {
+		for x := range 8 {
+			if got := pal.ColorForSmoothBayer(10, EdgeShadeFloor, x, y, Mode16, DefaultColorScale, RGB{}); got != color.Black {
+				t.Fatalf("Bayer at EdgeShadeFloor (%d,%d) = %v, want Black", x, y, got)
+			}
+		}
+	}
+}
+
+func TestQuadrantBlockCell(t *testing.T) {
+	if ch, bg, fg := QuadrantBlockCell(color.Blue, color.Blue, color.Blue, color.Blue); ch != " " || bg != color.Blue || fg != color.Blue {
+		t.Fatalf("uniform quadrant = (%q, %v, %v)", ch, bg, fg)
+	}
+	ch, bg, fg := QuadrantBlockCell(color.Black, color.White, color.Black, color.Black)
+	if ch != "▝" || bg != color.Black || fg != color.White {
+		t.Fatalf("UR quadrant = (%q, %v, %v), want (▝, Black, White)", ch, bg, fg)
+	}
+	ch, bg, fg = QuadrantBlockCell(color.White, color.Black, color.Black, color.White)
+	if ch != "▞" || bg != color.White || fg != color.Black {
+		t.Fatalf("diag quadrant = (%q, %v, %v), want (▞, White, Black)", ch, bg, fg)
+	}
+	if !GlyphQuad.IsQuadrant() || GlyphHalf.IsQuadrant() || GlyphBraille.IsQuadrant() {
+		t.Fatalf("IsQuadrant returned unexpected result")
+	}
+	if sx, sy := GlyphBraille.SubpixelScale(); sx != 2 || sy != 4 {
+		t.Fatalf("GlyphBraille.SubpixelScale() = (%d,%d), want (2,4)", sx, sy)
+	}
+}
+
+func TestBrailleBlockCell(t *testing.T) {
+	allBlue := [8]color.Color{color.Blue, color.Blue, color.Blue, color.Blue, color.Blue, color.Blue, color.Blue, color.Blue}
+	if ch, bg, fg := BrailleBlockCell(allBlue); ch != " " || bg != color.Blue || fg != color.Blue {
+		t.Fatalf("uniform braille = (%q, %v, %v)", ch, bg, fg)
+	}
+	// Only top-left (dot 1 = 0x01) and bottom-right (dot 8 = 0x80) set -> U+2881 ('⢁').
+	diag := [8]color.Color{
+		color.White, color.Black,
+		color.Black, color.Black,
+		color.Black, color.Black,
+		color.Black, color.White,
+	}
+	ch, bg, fg := BrailleBlockCell(diag)
+	want := string(rune(0x2800 | 0x01 | 0x80))
+	if ch != want || bg != color.Black || fg != color.White {
+		t.Fatalf("diag braille = (%q, %v, %v), want (%q, Black, White)", ch, bg, fg, want)
+	}
+}

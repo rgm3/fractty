@@ -92,8 +92,13 @@ func TestPrimaryClickCentersAndZoomsOneLevel(t *testing.T) {
 		t.Fatalf("expected duplicate press at same cell not to change viewport")
 	}
 	if !app.HandleMouseEvent(tcell.NewEventMouse(clickX, clickY, tcell.ButtonNone, tcell.ModNone), w, h) {
-		t.Fatalf("expected click release to change viewport")
+		t.Fatalf("expected click release to trigger zoom tween")
 	}
+	snap := app.Snapshot()
+	if !snap.Animating || snap.AnimDuration != clickZoomAnimDuration {
+		t.Fatalf("expected click zoom tween (%v), got animating=%v dur=%v", clickZoomAnimDuration, snap.Animating, snap.AnimDuration)
+	}
+	app.FinishAnimation(snap.AnimID)
 
 	got := app.ViewportSnapshot()
 	gotCenterRe := (got.X0 + got.X1) / 2.0
@@ -259,8 +264,13 @@ func TestSecondaryClickZoomsOutAtPointer(t *testing.T) {
 		t.Fatalf("expected held secondary button not to spam zoom")
 	}
 	if !app.HandleMouseEvent(tcell.NewEventMouse(px, py, tcell.ButtonNone, tcell.ModNone), w, h) {
-		t.Fatalf("expected secondary release to zoom out")
+		t.Fatalf("expected secondary release to trigger zoom-out tween")
 	}
+	snap := app.Snapshot()
+	if !snap.Animating || snap.AnimDuration != clickZoomAnimDuration {
+		t.Fatalf("expected secondary click zoom-out tween, got animating=%v dur=%v", snap.Animating, snap.AnimDuration)
+	}
+	app.FinishAnimation(snap.AnimID)
 
 	got := app.ViewportSnapshot()
 	if !almostEqual(got.Width(), orig.Width()*clickZoomFactor) {
@@ -1193,5 +1203,246 @@ func TestStatusTimerCoalescesAndStops(t *testing.T) {
 	case <-fires:
 		t.Fatalf("expected stopped timer not to fire")
 	case <-time.After(80 * time.Millisecond):
+	}
+}
+
+func TestDitherModes(t *testing.T) {
+	w, h := 80, 24
+
+	app := NewState()
+	app.SetCaps(palette.TerminalCaps{Colors: 16, ColorMode: palette.Mode16})
+	if got := app.OverlaySnapshot().DitherMode; got != palette.DitherBayer {
+		t.Fatalf("Mode16 default dither = %v, want bayer", got)
+	}
+	gen := app.Generation()
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "d", tcell.ModNone), w, h)
+	if ov := app.OverlaySnapshot(); ov.DitherMode != palette.DitherNone || !strings.Contains(ov.Status, "Dither:") {
+		t.Fatalf("after 'd' in Mode16: %+v", ov)
+	}
+	if app.Generation() != gen {
+		t.Fatalf("toggling dither should not bump viewport generation")
+	}
+
+	// Truecolor defaults to none, ignores --dither, and treats d/D as a status-only no-op.
+	app.SetCaps(palette.TerminalCaps{Colors: 1 << 24, ColorMode: palette.ModeTrueColor})
+	app.ApplyStartupOptions(w, h, config.Options{PaletteIndex: -1, DitherMode: palette.DitherBayer, HasDitherMode: true})
+	if got := app.OverlaySnapshot().DitherMode; got != palette.DitherNone {
+		t.Fatalf("truecolor should ignore --dither, got %v", got)
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "d", tcell.ModNone), w, h)
+	if ov := app.OverlaySnapshot(); ov.DitherMode != palette.DitherNone || !strings.Contains(ov.Status, "not used in truecolor") {
+		t.Fatalf("after 'd' in truecolor: %+v", ov)
+	}
+}
+
+func TestGlyphModes(t *testing.T) {
+	w, h := 80, 24
+
+	app := NewState()
+	app.SetCaps(palette.TerminalCaps{Colors: 16, ColorMode: palette.Mode16})
+	if got := app.OverlaySnapshot().GlyphMode; got != palette.GlyphHalf {
+		t.Fatalf("Mode16 default glyphs = %v, want half", got)
+	}
+	app.SetCaps(palette.TerminalCaps{Colors: 256, ColorMode: palette.Mode256})
+	if got := app.OverlaySnapshot().GlyphMode; got != palette.GlyphQuad {
+		t.Fatalf("Mode256 default glyphs = %v, want quad", got)
+	}
+	app.SetCaps(palette.TerminalCaps{Colors: 1 << 24, ColorMode: palette.ModeTrueColor})
+	if got := app.OverlaySnapshot().GlyphMode; got != palette.GlyphQuad {
+		t.Fatalf("ModeTrueColor default glyphs = %v, want quad", got)
+	}
+
+	gen := app.Generation()
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h)
+	if ov := app.OverlaySnapshot(); ov.GlyphMode != palette.GlyphBraille || !strings.Contains(ov.Status, "Glyphs:") {
+		t.Fatalf("after first 'g' from quad: %+v", ov)
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h)
+	if ov := app.OverlaySnapshot(); ov.GlyphMode != palette.GlyphASCII {
+		t.Fatalf("after second 'g' from braille: %+v", ov)
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h)
+	if ov := app.OverlaySnapshot(); ov.GlyphMode != palette.GlyphASCIIFine {
+		t.Fatalf("after third 'g' from ascii: %+v", ov)
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h)
+	if ov := app.OverlaySnapshot(); ov.GlyphMode != palette.GlyphHalf {
+		t.Fatalf("after fourth 'g' from ascii-fine (no custom ramp): %+v", ov)
+	}
+	if app.Generation() != gen {
+		t.Fatalf("toggling glyphs should not bump viewport generation")
+	}
+
+	// 'v' toggles invert without bumping generation.
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "v", tcell.ModNone), w, h)
+	if ov := app.OverlaySnapshot(); !ov.Invert || !strings.Contains(ov.Status, "Invert: on") {
+		t.Fatalf("after 'v': %+v", ov)
+	}
+	if app.Generation() != gen {
+		t.Fatalf("toggling invert should not bump viewport generation")
+	}
+
+	// Mono mode with custom ramp renders plain StyleDefault characters.
+	scr := newMockScreen(10, 6, 1)
+	buf := fractal.NewFrameBuffer(10, 6, fractal.DefaultViewportForSize(10, 6, fractal.DefaultCharAspect))
+	fractal.RefineBuffer(buf, nil, nil)
+	PresentBuffer(scr, buf, OverlayState{
+		ColorMode:    palette.ModeMono,
+		GlyphMode:    palette.GlyphCustom,
+		CustomGlyphs: " .:*",
+	})
+	for y := range 6 {
+		for x := range 10 {
+			ch, style, _ := scr.Get(x, y)
+			if style != tcell.StyleDefault {
+				t.Fatalf("mono cell (%d,%d) had non-default style %v", x, y, style)
+			}
+			if !strings.ContainsRune(" .:*", []rune(ch)[0]) {
+				t.Fatalf("mono cell (%d,%d) = %q, not in custom ramp", x, y, ch)
+			}
+		}
+	}
+
+	// Mono mode with half-blocks emits binary silhouette glyphs (not all '▄').
+	halfBuf := fractal.NewFrameBuffer(10, 12, fractal.DefaultViewportForSize(10, 6, fractal.DefaultCharAspect))
+	fractal.RefineBuffer(halfBuf, nil, nil)
+	PresentBuffer(scr, halfBuf, OverlayState{
+		ColorMode: palette.ModeMono,
+		GlyphMode: palette.GlyphHalf,
+	})
+	seenHalf := map[string]bool{}
+	for y := range 6 {
+		for x := range 10 {
+			ch, style, _ := scr.Get(x, y)
+			if style != tcell.StyleDefault {
+				t.Fatalf("mono half cell (%d,%d) had non-default style %v", x, y, style)
+			}
+			seenHalf[ch] = true
+		}
+	}
+	if !seenHalf[" "] || !seenHalf["█"] {
+		t.Fatalf("mono half silhouette should contain both ' ' and '█', saw %v", seenHalf)
+	}
+
+	// Mono mode with quad emits direct binary quadrant silhouettes (including '█' and ' ').
+	quadBuf := fractal.NewFrameBuffer(20, 12, fractal.DefaultViewportForSize(10, 6, fractal.DefaultCharAspect))
+	fractal.RefineBuffer(quadBuf, nil, nil)
+	PresentBuffer(scr, quadBuf, OverlayState{
+		ColorMode: palette.ModeMono,
+		GlyphMode: palette.GlyphQuad,
+	})
+	seenQuad := map[string]bool{}
+	for y := range 6 {
+		for x := range 10 {
+			ch, style, _ := scr.Get(x, y)
+			if style != tcell.StyleDefault {
+				t.Fatalf("mono quad cell (%d,%d) had non-default style %v", x, y, style)
+			}
+			seenQuad[ch] = true
+		}
+	}
+	if !seenQuad[" "] || !seenQuad["█"] {
+		t.Fatalf("mono quad silhouette should contain both ' ' and '█', saw %v", seenQuad)
+	}
+}
+
+func TestColorModeCyclingRespectsMaxCaps(t *testing.T) {
+	w, h := 80, 24
+	app := NewState()
+	// Simulate launching with --color 16 on a truecolor terminal.
+	app.SetCaps(palette.TerminalCaps{Colors: 16, ColorMode: palette.Mode16})
+	app.SetMaxCaps(palette.TerminalCaps{Colors: 1 << 24, ColorMode: palette.ModeTrueColor})
+
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "m", tcell.ModNone), w, h)
+	if got := app.OverlaySnapshot().ColorMode; got != palette.Mode256 {
+		t.Fatalf("after first 'm' from 16 (max truecolor): got %v, want 256", got)
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "m", tcell.ModNone), w, h)
+	if got := app.OverlaySnapshot().ColorMode; got != palette.ModeTrueColor {
+		t.Fatalf("after second 'm': got %v, want truecolor", got)
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "m", tcell.ModNone), w, h)
+	if got := app.OverlaySnapshot().ColorMode; got != palette.ModeMono {
+		t.Fatalf("after wrap 'm': got %v, want mono", got)
+	}
+
+	// On a 16-color ceiling, 'm' only toggles between mono and 16.
+	app.SetCaps(palette.TerminalCaps{Colors: 16, ColorMode: palette.Mode16})
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "m", tcell.ModNone), w, h)
+	if got := app.OverlaySnapshot().ColorMode; got != palette.ModeMono {
+		t.Fatalf("on 16-color ceiling, 'm' from 16 got %v, want mono", got)
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "m", tcell.ModNone), w, h)
+	if got := app.OverlaySnapshot().ColorMode; got != palette.Mode16 {
+		t.Fatalf("on 16-color ceiling, 'm' from mono got %v, want 16", got)
+	}
+}
+
+func TestTruecolorSupersamplingIgnoresDither(t *testing.T) {
+	vp := fractal.DefaultViewportForSize(10, 6, fractal.DefaultCharAspect)
+	buf := fractal.NewFrameBuffer(20, 12, vp)
+	fractal.RefineBuffer(buf, nil, nil)
+	fractal.SupersampleEdges(buf, 1, nil, nil)
+	if !buf.SSDone {
+		t.Fatalf("expected SupersampleEdges to complete")
+	}
+
+	for _, gm := range []palette.GlyphMode{palette.GlyphHalf, palette.GlyphQuad} {
+		scrNone := newMockScreen(10, 6, 1<<24)
+		scrBayer := newMockScreen(10, 6, 1<<24)
+		ovNone := OverlayState{PaletteIdx: 0, ColorMode: palette.ModeTrueColor, DitherMode: palette.DitherNone, GlyphMode: gm, ColorScale: palette.DefaultColorScale}
+		ovBayer := ovNone
+		ovBayer.DitherMode = palette.DitherBayer
+		PresentBuffer(scrNone, buf, ovNone)
+		PresentBuffer(scrBayer, buf, ovBayer)
+		for y := range 6 {
+			for x := range 10 {
+				s1, st1, _ := scrNone.Get(x, y)
+				s2, st2, _ := scrBayer.Get(x, y)
+				if s1 != s2 || st1 != st2 {
+					t.Fatalf("truecolor mismatch for glyph=%v at (%d,%d): none=(%q,%v) bayer=(%q,%v)", gm, x, y, s1, st1, s2, st2)
+				}
+			}
+		}
+	}
+}
+
+func TestBookmark0MatchesStartupViewportAndAutoColorScale(t *testing.T) {
+	w, h := 80, 24
+
+	// Startup frame.
+	startup := NewState()
+	startup.ApplyStartupOptions(w, h, config.Options{PaletteIndex: -1})
+	startupBuf := fractal.NewFrameBuffer(w, h*2, startup.ViewportSnapshot())
+	fractal.RefineBuffer(startupBuf, nil, nil)
+	startup.UpdateAutoColorScale(startup.Generation(), startupBuf)
+	wantVP := startup.ViewportSnapshot()
+	wantScale := startup.OverlaySnapshot().AutoColorScale
+	if !(wantScale > 1.0) {
+		t.Fatalf("expected overview auto color scale > 1.0, got %v", wantScale)
+	}
+
+	// Zoom away, then fly back to bookmark 0 and refine.
+	app := NewState()
+	app.ApplyStartupOptions(w, h, config.Options{PaletteIndex: -1})
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "1", tcell.ModNone), w, h)
+	app.FinishAnimationWithColorScale(app.Snapshot().AnimID, 1.5)
+
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "0", tcell.ModNone), w, h)
+	snap := app.Snapshot()
+	if !snap.Animating || !snap.AnimToDefault || snap.AnimTo != wantVP {
+		t.Fatalf("bookmark 0 AnimTo = %+v, want exact startup VP %+v", snap.AnimTo, wantVP)
+	}
+	probed := probeAutoColorScale(snap.AnimTo, w, h*2, nil)
+	app.FinishAnimationWithColorScale(snap.AnimID, probed)
+	retBuf := fractal.NewFrameBuffer(w, h*2, app.ViewportSnapshot())
+	fractal.RefineBuffer(retBuf, nil, nil)
+	app.UpdateAutoColorScale(app.Generation(), retBuf)
+
+	if gotVP := app.ViewportSnapshot(); gotVP != wantVP {
+		t.Fatalf("bookmark 0 landed on %+v, want %+v", gotVP, wantVP)
+	}
+	if gotScale := app.OverlaySnapshot().AutoColorScale; !almostEqual(gotScale, wantScale) {
+		t.Fatalf("bookmark 0 autoColorScale = %v, want startup %v", gotScale, wantScale)
 	}
 }

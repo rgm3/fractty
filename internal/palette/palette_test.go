@@ -28,18 +28,18 @@ func TestPalettesAcrossColorModes(t *testing.T) {
 		t.Fatalf("FindIndex('sunset') = (%d, %v)", idx, ok)
 	}
 
-	// Verify 16-color terminals default to Ocean, 256/truecolor default to Aurora.
-	if DefaultIndexForMode(Mode16) != IndexByName("Ocean") {
-		t.Fatalf("expected Mode16 default palette Ocean")
+	// Verify 16-color terminals default to ANSI16, 256/truecolor default to Aurora.
+	if DefaultIndexForMode(Mode16) != IndexByName("ANSI16") {
+		t.Fatalf("expected Mode16 default palette ANSI16")
 	}
 	if DefaultIndexForMode(ModeTrueColor) != IndexByName("Aurora") {
 		t.Fatalf("expected ModeTrueColor default palette Aurora")
 	}
 
-	// RandomIndexForMode keeps Mode16 on Ocean and excludes Grayscale otherwise.
+	// RandomIndexForMode keeps Mode16 on ANSI16 and excludes Grayscale otherwise.
 	for range 50 {
-		if got := RandomIndexForMode(Mode16); got != IndexByName("Ocean") {
-			t.Fatalf("RandomIndexForMode(Mode16) = %s, want Ocean", At(got).Name)
+		if got := RandomIndexForMode(Mode16); got != IndexByName("ANSI16") {
+			t.Fatalf("RandomIndexForMode(Mode16) = %s, want ANSI16", At(got).Name)
 		}
 		if got := RandomIndexForMode(ModeTrueColor); At(got).Name == "Grayscale" {
 			t.Fatalf("RandomIndexForMode(ModeTrueColor) unexpectedly picked Grayscale")
@@ -165,5 +165,25 @@ func TestHSVInterpolationShortestArcAndZoomDamping(t *testing.T) {
 	}
 	if got := AutoColorScaleForSpread(1e-10, 1e-10, 0.85); !(got > 4.0 && got <= maxAutoColorScale) {
 		t.Fatalf("narrow deep spread auto scale = %v, want in (4, %v]", got, maxAutoColorScale)
+	}
+}
+
+func TestANSI16UsesAllColors(t *testing.T) {
+	pal := At(IndexByName("ANSI16"))
+	if pal.Name != "ANSI16" {
+		t.Fatalf("expected ANSI16 palette, got %s", pal.Name)
+	}
+	seen := make(map[color.Color]bool, len(pal.ramp16))
+	for _, c := range pal.ramp16 {
+		if c == color.Black {
+			t.Fatalf("ANSI16 ramp16 should reserve Black for interior/edge shading")
+		}
+		if seen[c] {
+			t.Fatalf("ANSI16 ramp16 contains duplicate color %v", c)
+		}
+		seen[c] = true
+	}
+	if len(seen) != 15 {
+		t.Fatalf("ANSI16 ramp16 has %d unique non-black colors, want 15", len(seen))
 	}
 }

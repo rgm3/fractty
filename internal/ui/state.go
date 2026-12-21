@@ -34,6 +34,7 @@ const (
 	bookmarkAnimMaxDuration   = 4000 * time.Millisecond
 	bookmarkAnimFrameInterval = 45 * time.Millisecond
 	bookmarkAnimFrameBudget   = 500 * time.Millisecond
+	clickZoomAnimDuration     = 160 * time.Millisecond
 
 	colorDensityRepeatWindow = 200 * time.Millisecond
 	colorDensityRampDelay    = 500 * time.Millisecond
@@ -60,6 +61,10 @@ type OverlayState struct {
 	Selection     SelectionBox
 	PaletteIdx     int
 	ColorMode      palette.ColorMode
+	DitherMode     palette.DitherMode
+	GlyphMode      palette.GlyphMode
+	CustomGlyphs   string
+	Invert         bool
 	ColorScale     float64
 	AutoColorScale float64
 	Background     palette.RGB // terminal background (--bg) that edges blend toward in truecolor
@@ -130,6 +135,11 @@ type State struct {
 	mu            sync.Mutex
 	vp            fractal.Viewport
 	caps          palette.TerminalCaps
+	maxCaps       palette.TerminalCaps // detected terminal ceiling for runtime mode switching
+	ditherMode    palette.DitherMode
+	glyphMode     palette.GlyphMode
+	customGlyphs  string
+	invert        bool
 	paletteIdx    int
 	colorScale    float64
 	autoColor     autoColorState
@@ -172,22 +182,55 @@ type State struct {
 
 // NewState initializes an interactive application State with sensible defaults.
 func NewState() *State {
+	caps := palette.TerminalCaps{Colors: 256, ColorMode: palette.Mode256}
 	return &State{
-		vp:             fractal.DefaultViewport(),
-		caps:           palette.TerminalCaps{Colors: 256, ColorMode: palette.Mode256},
+		vp:         fractal.DefaultViewport(),
+		caps:       caps,
+		maxCaps:    caps,
+		ditherMode: palette.DefaultDitherForMode(caps.ColorMode),
+		glyphMode:  palette.DefaultGlyphForMode(caps.ColorMode),
 		colorScale: palette.DefaultColorScale,
 		autoColor:  autoColorState{scale: 1.0},
 		charAspect: fractal.DefaultCharAspect,
 	}
 }
 
-// SetCaps sets the active terminal color capabilities and selects the default
-// palette for that color mode.
+// SetCaps sets the active terminal color capabilities (and ceiling) and selects
+// the default palette, dithering, and glyph geometry for that color mode.
 func (s *State) SetCaps(caps palette.TerminalCaps) {
 	s.mu.Lock()
 	s.caps = caps
+	s.maxCaps = caps
 	s.paletteIdx = palette.DefaultIndexForMode(caps.ColorMode)
+	s.ditherMode = palette.DefaultDitherForMode(caps.ColorMode)
+	s.glyphMode = palette.DefaultGlyphForMode(caps.ColorMode)
 	s.mu.Unlock()
+}
+
+// SetMaxCaps records the terminal's detected capability ceiling so runtime
+// color-mode cycling can downgrade or return up to what the terminal supports,
+// even when launched with a lower --color override.
+func (s *State) SetMaxCaps(detected palette.TerminalCaps) {
+	s.mu.Lock()
+	s.maxCaps = detected
+	s.mu.Unlock()
+}
+
+// availableColorModesLocked returns color modes supported by the terminal in
+// ascending capability order: mono, 16, 256, truecolor (capped at maxCaps).
+func (s *State) availableColorModesLocked() []palette.ColorMode {
+	modes := []palette.ColorMode{palette.ModeMono}
+	if s.maxCaps.ColorMode == palette.ModeMono {
+		return modes
+	}
+	modes = append(modes, palette.Mode16)
+	if s.maxCaps.ColorMode >= palette.Mode256 {
+		modes = append(modes, palette.Mode256)
+	}
+	if s.maxCaps.ColorMode >= palette.ModeTrueColor {
+		modes = append(modes, palette.ModeTrueColor)
+	}
+	return modes
 }
 
 // ResetForSize resets the viewport to the aspect-fitted default Mandelbrot bounds
@@ -253,6 +296,14 @@ func (s *State) ApplyStartupOptions(w, h int, opts config.Options) {
 		s.setManualMaxIterLocked(fractal.ClampMaxIter(opts.IterOverride))
 	}
 	s.background = opts.Background
+	if opts.HasDitherMode && s.caps.ColorMode != palette.ModeTrueColor && s.caps.ColorMode != palette.ModeMono {
+		s.ditherMode = opts.DitherMode
+	}
+	if opts.HasGlyphMode {
+		s.glyphMode = opts.GlyphMode
+		s.customGlyphs = opts.CustomGlyphs
+	}
+	s.invert = opts.Invert
 	s.gen.Add(1)
 	s.mu.Unlock()
 }
@@ -350,6 +401,10 @@ func (s *State) overlayLocked(now time.Time) OverlayState {
 		Selection:      s.drag.selectionBox(),
 		PaletteIdx:     s.paletteIdx,
 		ColorMode:      s.caps.ColorMode,
+		DitherMode:     s.ditherMode,
+		GlyphMode:      s.glyphMode,
+		CustomGlyphs:   s.customGlyphs,
+		Invert:         s.invert,
 		ColorScale:     s.colorScale,
 		AutoColorScale: s.autoColor.scale,
 		Background:     s.background,
@@ -394,6 +449,28 @@ func (s *State) applyZoomOutLocked(newVP fractal.Viewport) (vpChanged, uiChanged
 	s.vp = newVP
 	s.showViewStatusLocked()
 	return true, false
+}
+
+// startClickZoomAnimLocked starts a short direct tween to newVP for left/right
+// clicks. Setting animOverview equal to newVP makes FlightViewport interpolate
+// directly without pulling out or pausing.
+func (s *State) startClickZoomAnimLocked(newVP fractal.Viewport, limitMsg string) (vpChanged, uiChanged bool) {
+	if newVP.Width() == s.vp.Width() {
+		s.setStatusLocked(limitMsg)
+		return false, true
+	}
+	s.animActive = true
+	s.animToDefault = false
+	s.animFromColorScale = max(s.autoColor.scale, 1.0)
+	s.animID++
+	s.animStart = time.Now()
+	s.animFrom = s.vp
+	s.animTo = newVP
+	s.animOverview = newVP
+	s.animDuration = clickZoomAnimDuration
+	s.userMoved = true
+	s.gen.Add(1)
+	return false, true
 }
 
 // baseMaxIterLocked returns the zoom- and resolution-aware automatic limit
@@ -554,18 +631,31 @@ func (s *State) FinishAnimationWithColorScale(animID uint64, finalAutoScale floa
 	if !s.animActive || s.animID != animID {
 		return false
 	}
+	toDefault := s.animToDefault
 	s.vp = s.animTo
 	s.animActive = false
-	s.userMoved = !s.animToDefault
+	s.userMoved = !toDefault
 	s.animToDefault = false
 	if finalAutoScale > 0 {
-		s.autoColor = autoColorState{
-			scale:     finalAutoScale,
-			spanY:     s.vp.SpanY,
-			fullRes:   true,
-			baseScale: finalAutoScale,
-			baseSpanY: s.vp.SpanY,
+		// When returning to bookmark 0 (overview), leave fullRes false with a
+		// zero baseline so the final full-resolution frame refines directly to
+		// the exact same auto color scale computed on startup.
+		if toDefault {
+			s.autoColor = autoColorState{
+				scale: finalAutoScale,
+				spanY: s.vp.SpanY,
+			}
+		} else {
+			s.autoColor = autoColorState{
+				scale:     finalAutoScale,
+				spanY:     s.vp.SpanY,
+				fullRes:   true,
+				baseScale: finalAutoScale,
+				baseSpanY: s.vp.SpanY,
+			}
 		}
+	} else if toDefault {
+		s.autoColor = autoColorState{scale: 1.0}
 	}
 	s.showViewStatusLocked()
 	s.gen.Add(1)
@@ -618,10 +708,13 @@ func (s *State) updateAutoColorScale(gen uint64, buf *fractal.FrameBuffer, fullR
 		s.autoColor.baseScale = baseScale
 		s.autoColor.baseSpanY = baseSpanY
 	}
+	// Refining a flight-probe seed (baseSpanY == 0) commits the exact full-res
+	// target so returning to bookmark 0 matches startup bit-for-bit.
+	refiningSeed := sameSpan && !s.autoColor.fullRes && fullRes && s.autoColor.baseSpanY == 0
 	s.autoColor.spanY = buf.VP.SpanY
 	s.autoColor.fullRes = fullRes
 
-	if s.autoColor.scale > 0 && math.Abs(target/s.autoColor.scale-1.0) < colorDeadband {
+	if !refiningSeed && s.autoColor.scale > 0 && math.Abs(target/s.autoColor.scale-1.0) < colorDeadband {
 		return
 	}
 	next := target

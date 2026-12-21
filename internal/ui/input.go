@@ -123,13 +123,79 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
 			s.vp = s.vp.WithAspect(w, h, s.charAspect)
 			s.setStatusLocked(fmt.Sprintf("Char aspect: %.2f (W:H)", s.charAspect))
 			vpChanged = true
-		case "c":
-			s.paletteIdx = (s.paletteIdx + 1) % palette.Count()
+		case "c", "C":
+			if s.caps.ColorMode == palette.ModeMono {
+				s.setStatusLocked("Palette: not used in mono")
+				uiChanged = true
+				break
+			}
+			if str == "c" {
+				s.paletteIdx = (s.paletteIdx + 1) % palette.Count()
+			} else {
+				s.paletteIdx = (s.paletteIdx - 1 + palette.Count()) % palette.Count()
+			}
 			s.setStatusLocked(fmt.Sprintf("Palette: %s", palette.At(s.paletteIdx).Name))
 			uiChanged = true
-		case "C":
-			s.paletteIdx = (s.paletteIdx - 1 + palette.Count()) % palette.Count()
-			s.setStatusLocked(fmt.Sprintf("Palette: %s", palette.At(s.paletteIdx).Name))
+		case "d", "D":
+			if s.caps.ColorMode == palette.ModeTrueColor || s.caps.ColorMode == palette.ModeMono {
+				s.setStatusLocked(fmt.Sprintf("Dither: not used in %s", s.caps.ColorMode))
+				uiChanged = true
+				break
+			}
+			n := palette.DitherMode(palette.DitherCount())
+			if str == "d" {
+				s.ditherMode = (s.ditherMode + 1) % n
+			} else {
+				s.ditherMode = (s.ditherMode - 1 + n) % n
+			}
+			s.setStatusLocked(fmt.Sprintf("Dither: %s", s.ditherMode.Description()))
+			uiChanged = true
+		case "g", "G":
+			n := palette.GlyphMode(palette.GlyphCount())
+			if s.customGlyphs == "" {
+				n-- // skip GlyphCustom when no custom ramp is configured
+			}
+			if str == "g" {
+				s.glyphMode = (s.glyphMode + 1) % n
+			} else {
+				s.glyphMode = (s.glyphMode - 1 + n) % n
+			}
+			s.setStatusLocked(fmt.Sprintf("Glyphs: %s", s.glyphMode.Description()))
+			uiChanged = true
+		case "m", "M":
+			modes := s.availableColorModesLocked()
+			if len(modes) <= 1 {
+				s.setStatusLocked(fmt.Sprintf("Color mode: %s", s.caps.ColorMode))
+				uiChanged = true
+				break
+			}
+			curIdx := 0
+			for i, m := range modes {
+				if m == s.caps.ColorMode {
+					curIdx = i
+					break
+				}
+			}
+			if str == "m" {
+				curIdx = (curIdx + 1) % len(modes)
+			} else {
+				curIdx = (curIdx - 1 + len(modes)) % len(modes)
+			}
+			next := modes[curIdx]
+			s.caps.ColorMode = next
+			s.ditherMode = palette.DefaultDitherForMode(next)
+			if next == palette.Mode16 {
+				s.paletteIdx = palette.DefaultIndexForMode(next)
+			}
+			s.setStatusLocked(fmt.Sprintf("Color mode: %s", next))
+			uiChanged = true
+		case "v", "V":
+			s.invert = !s.invert
+			if s.invert {
+				s.setStatusLocked("Invert: on")
+			} else {
+				s.setStatusLocked("Invert: off")
+			}
 			uiChanged = true
 		case ",", "<":
 			s.adjustColorDensityLocked(-1, ev.Repeat(), ev.When())
@@ -388,23 +454,21 @@ func (s *State) handleDragMouseLocked(x, y, w, h int, buttons tcell.ButtonMask, 
 			}
 			return false, false
 		}
-		return s.applyZoomInLocked(d.anchorVP.CenterAndZoom(x, y, w, h, 1.0/clickZoomFactor))
+		return s.startClickZoomAnimLocked(d.anchorVP.CenterAndZoom(x, y, w, h, 1.0/clickZoomFactor), "Max zoom reached (double-double limit)")
 
 	case dragBoxPrimary:
 		if moved {
 			vc, _ := s.applyZoomInLocked(d.anchorVP.ZoomToBox(d.startX, d.startY, x, y, w, h, s.charAspect))
 			return vc, true
 		}
-		vc, _ := s.applyZoomInLocked(d.anchorVP.CenterAndZoom(x, y, w, h, 1.0/clickZoomFactor))
-		return vc, true
+		return s.startClickZoomAnimLocked(d.anchorVP.CenterAndZoom(x, y, w, h, 1.0/clickZoomFactor), "Max zoom reached (double-double limit)")
 
 	case dragBoxSecondary:
 		if moved {
 			vc, _ := s.applyZoomInLocked(d.anchorVP.ZoomToBox(d.startX, d.startY, x, y, w, h, s.charAspect))
 			return vc, true
 		}
-		vc, _ := s.applyZoomOutLocked(d.anchorVP.ZoomAtCell(x, y, w, h, clickZoomFactor))
-		return vc, true
+		return s.startClickZoomAnimLocked(d.anchorVP.ZoomAtCell(x, y, w, h, clickZoomFactor), "Max zoom-out reached")
 	}
 	return false, false
 }

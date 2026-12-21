@@ -1,0 +1,474 @@
+// SPDX-FileCopyrightText: 2022 Roland G. McIntosh
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package palette
+
+import (
+	"fmt"
+	"math"
+	"math/bits"
+	"strings"
+
+	"github.com/gdamore/tcell/v3/color"
+)
+
+// GlyphMode selects the Unicode block geometry packed into each terminal cell.
+// It is orthogonal to DitherMode so spatial resolution can be chosen
+// independently of color quantization.
+type GlyphMode uint8
+
+const (
+	GlyphHalf      GlyphMode = iota // lower half-blocks (▄): 1x2 subpixels per cell
+	GlyphQuad                       // 2x2 quadrant blocks: 2x2 subpixels per cell
+	GlyphBraille                    // 2x4 Braille dots (U+2800..U+28FF): 2x4 subpixels per cell
+	GlyphASCII                      // compact density ramp (" .:-=+*#%@"): 1x1 per cell
+	GlyphASCIIFine                  // 70-char Paul Bourke density ramp: 1x1 per cell
+	GlyphCustom                     // user-supplied bracketed ramp ("[...]") : 1x1 per cell
+	glyphModeCount
+)
+
+// DefaultASCIIRamp is the classic sparse-to-dense character ramp used by GlyphASCII.
+var DefaultASCIIRamp = []rune(" .:-=+*#%@")
+
+// DefaultASCIIFineRamp is the 70-character Paul Bourke sparse-to-dense ASCII ramp
+// used by GlyphASCIIFine for richer tonal gradations.
+var DefaultASCIIFineRamp = []rune(" .'`^\",:;Il!i><~+_-?][}{1)(|/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$")
+
+// GlyphCount returns the number of preset GlyphMode values cyclable with g/G
+// (GlyphCustom is only included when a custom ramp is configured).
+func GlyphCount() int {
+	return int(glyphModeCount)
+}
+
+// IsRamp reports whether g renders a single character per cell from a density ramp.
+func (g GlyphMode) IsRamp() bool {
+	return g == GlyphASCII || g == GlyphASCIIFine || g == GlyphCustom
+}
+
+// SubpixelScale returns the (x, y) subpixel multiplier per terminal cell.
+func (g GlyphMode) SubpixelScale() (int, int) {
+	switch g {
+	case GlyphQuad:
+		return 2, 2
+	case GlyphBraille:
+		return 2, 4
+	case GlyphASCII, GlyphASCIIFine, GlyphCustom:
+		return 1, 1
+	default:
+		return 1, 2
+	}
+}
+
+// IsQuadrant reports whether g uses a 2x2 subpixel grid per terminal cell.
+func (g GlyphMode) IsQuadrant() bool {
+	return g == GlyphQuad
+}
+
+// String returns the canonical CLI/display name for the glyph mode.
+func (g GlyphMode) String() string {
+	switch g {
+	case GlyphQuad:
+		return "quad"
+	case GlyphBraille:
+		return "braille"
+	case GlyphASCII:
+		return "ascii"
+	case GlyphASCIIFine:
+		return "ascii-fine"
+	case GlyphCustom:
+		return "custom"
+	default:
+		return "half"
+	}
+}
+
+// Description returns a concise label for status pills.
+func (g GlyphMode) Description() string {
+	switch g {
+	case GlyphQuad:
+		return "quad (2x2 blocks)"
+	case GlyphBraille:
+		return "braille (2x4 dots)"
+	case GlyphASCII:
+		return "ascii (10-char ramp)"
+	case GlyphASCIIFine:
+		return "ascii-fine (70-char ramp, dim bg)"
+	case GlyphCustom:
+		return "custom (density ramp)"
+	default:
+		return "half (▄ 1x2)"
+	}
+}
+
+// DefaultGlyphForMode returns the recommended glyph geometry for mode.
+// Monochrome defaults to classic ASCII for clean copy-pasteable banners;
+// truecolor and 256-color use 2x2 quadrants; 16-color uses half-blocks.
+func DefaultGlyphForMode(mode ColorMode) GlyphMode {
+	switch mode {
+	case ModeMono:
+		return GlyphASCII
+	case Mode16:
+		return GlyphHalf
+	default:
+		return GlyphQuad
+	}
+}
+
+// ParseGlyphMode parses a --glyphs flag value. A value wrapped in brackets
+// (e.g. "[ .:*]" or "[.oO*\]0+]") defines a custom density ramp ordered from
+// sparse/exterior to dense/interior, supporting \] and \\ escapes inside.
+// When the value is empty or "auto", isAuto is true so the caller applies
+// DefaultGlyphForMode.
+func ParseGlyphMode(val string) (mode GlyphMode, custom []rune, isAuto bool, err error) {
+	trimmed := strings.TrimSpace(val)
+	if len(trimmed) >= 2 && trimmed[0] == '[' && trimmed[len(trimmed)-1] == ']' {
+		inner := trimmed[1 : len(trimmed)-1]
+		var ramp []rune
+		rs := []rune(inner)
+		for i := 0; i < len(rs); i++ {
+			if rs[i] == '\\' {
+				if i+1 >= len(rs) {
+					return GlyphHalf, nil, false, fmt.Errorf("dangling escape in custom --glyphs %q", val)
+				}
+				i++
+			}
+			ramp = append(ramp, rs[i])
+		}
+		if len(ramp) < 2 {
+			return GlyphHalf, nil, false, fmt.Errorf("custom --glyphs %q needs at least 2 characters", val)
+		}
+		return GlyphCustom, ramp, false, nil
+	}
+	switch strings.ToLower(trimmed) {
+	case "", "auto":
+		return GlyphHalf, nil, true, nil
+	case "half", "half-block", "halfblock":
+		return GlyphHalf, nil, false, nil
+	case "quad", "quadrant", "quadrants":
+		return GlyphQuad, nil, false, nil
+	case "braille", "dots":
+		return GlyphBraille, nil, false, nil
+	case "ascii", "tty":
+		return GlyphASCII, nil, false, nil
+	case "ascii-fine", "fine":
+		return GlyphASCIIFine, nil, false, nil
+	default:
+		return GlyphHalf, nil, false, fmt.Errorf("unknown --glyphs %q (available: auto, half, quad, braille, ascii, ascii-fine, or \"[...]\")", val)
+	}
+}
+
+// RampGlyph maps a smooth escape value to a character in ramp ordered from
+// sparse (dark) to dense (bright). On dark terminals the non-inverted default
+// keeps the Mandelbrot interior dark/empty (t = 0) and brightens toward the
+// boundary; when invert is true, the interior maps to the densest glyph (t = 1)
+// for a classic white-paper typewriter look.
+func RampGlyph(smooth float32, maxIter int, ramp []rune, invert bool) string {
+	if len(ramp) == 0 {
+		ramp = DefaultASCIIRamp
+	}
+	var t float64
+	if smooth < 0 {
+		t = 0.0
+	} else {
+		denom := math.Log2(float64(max(maxIter, 2)) + 1.0)
+		t = math.Log2(float64(smooth)+1.0) / denom
+		if t < 0 {
+			t = 0
+		} else if t > 1 {
+			t = 1
+		}
+	}
+	if invert {
+		t = 1.0 - t
+	}
+	idx := min(int(math.Round(t*float64(len(ramp)-1))), len(ramp)-1)
+	return string(ramp[idx])
+}
+
+// DitherMode selects how indexed-color terminals (16-color and 256-color)
+// quantize smooth gradients. All modes are pan-stable: each pixel depends
+// only on its world-space subpixel coordinate, never on scanline error state.
+// On truecolor terminals dithering is a no-op so 2x2 edge supersampling is
+// always preserved.
+type DitherMode uint8
+
+const (
+	DitherNone  DitherMode = iota // floor-quantized ramp stop
+	DitherBayer                   // 8x8 world-anchored Bayer ordered dither
+	ditherModeCount
+)
+
+// DitherCount returns the number of supported DitherMode values.
+func DitherCount() int {
+	return int(ditherModeCount)
+}
+
+// String returns the canonical CLI/display name for the dither mode.
+func (d DitherMode) String() string {
+	if d == DitherBayer {
+		return "bayer"
+	}
+	return "none"
+}
+
+// Description returns a concise label for status pills.
+func (d DitherMode) Description() string {
+	if d == DitherBayer {
+		return "bayer (8x8 pan-stable)"
+	}
+	return "none"
+}
+
+// DefaultDitherForMode returns the recommended dithering mode for mode.
+// Indexed terminals use 8x8 Bayer to expand tonal density; truecolor and
+// mono need no dithering.
+func DefaultDitherForMode(mode ColorMode) DitherMode {
+	if mode == ModeTrueColor || mode == ModeMono {
+		return DitherNone
+	}
+	return DitherBayer
+}
+
+// ParseDitherMode parses a --dither flag value. When the value is empty or
+// "auto", isAuto is true so the caller applies DefaultDitherForMode.
+func ParseDitherMode(val string) (mode DitherMode, isAuto bool, err error) {
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "", "auto":
+		return DitherNone, true, nil
+	case "none", "off":
+		return DitherNone, false, nil
+	case "bayer", "ordered":
+		return DitherBayer, false, nil
+	default:
+		return DitherNone, false, fmt.Errorf("unknown --dither %q (available: auto, none, bayer)", val)
+	}
+}
+
+// srgbToLin converts 8-bit sRGB channel values [0..255] to linear light [0..1]
+// via the standard IEC 61966-2-1 transfer curve so color distance comparisons
+// weight dark and bright differences perceptually.
+var srgbToLin = func() [256]float64 {
+	var lut [256]float64
+	for i := range lut {
+		c := float64(i) / 255.0
+		if c <= 0.04045 {
+			lut[i] = c / 12.92
+		} else {
+			lut[i] = math.Pow((c+0.055)/1.055, 2.4)
+		}
+	}
+	return lut
+}()
+
+// bayer8x8 holds normalized 8x8 Bayer ordered-dithering thresholds defined as
+// (rank + 0.5) / 64.0. Centering each rank strictly inside (0, 1) guarantees
+// that frac == 0 never flips up and frac == 1 never stays down, keeping every
+// 8x8 tile unbiased across all 64 tonal steps.
+var bayer8x8 = [8][8]float64{
+	{0.5 / 64, 32.5 / 64, 8.5 / 64, 40.5 / 64, 2.5 / 64, 34.5 / 64, 10.5 / 64, 42.5 / 64},
+	{48.5 / 64, 16.5 / 64, 56.5 / 64, 24.5 / 64, 50.5 / 64, 18.5 / 64, 58.5 / 64, 26.5 / 64},
+	{12.5 / 64, 44.5 / 64, 4.5 / 64, 36.5 / 64, 14.5 / 64, 46.5 / 64, 6.5 / 64, 38.5 / 64},
+	{60.5 / 64, 28.5 / 64, 52.5 / 64, 20.5 / 64, 62.5 / 64, 30.5 / 64, 54.5 / 64, 22.5 / 64},
+	{3.5 / 64, 35.5 / 64, 11.5 / 64, 43.5 / 64, 1.5 / 64, 33.5 / 64, 9.5 / 64, 41.5 / 64},
+	{51.5 / 64, 19.5 / 64, 59.5 / 64, 27.5 / 64, 49.5 / 64, 17.5 / 64, 57.5 / 64, 25.5 / 64},
+	{15.5 / 64, 47.5 / 64, 7.5 / 64, 39.5 / 64, 13.5 / 64, 45.5 / 64, 5.5 / 64, 37.5 / 64},
+	{63.5 / 64, 31.5 / 64, 55.5 / 64, 23.5 / 64, 61.5 / 64, 29.5 / 64, 53.5 / 64, 21.5 / 64},
+}
+
+// BayerThreshold returns the 8x8 ordered-dithering threshold in (0, 1) for
+// integer coordinates (x, y). Masking with &7 wraps negative coordinates cleanly.
+func BayerThreshold(x, y int) float64 {
+	return bayer8x8[y&7][x&7]
+}
+
+func (p Palette) rampColorAt(idx int, mode ColorMode) color.Color {
+	if mode == Mode256 {
+		n := len(p.ramp256)
+		return color.PaletteColor(p.ramp256[((idx%n)+n)%n])
+	}
+	n := len(p.ramp16)
+	return p.ramp16[((idx%n)+n)%n]
+}
+
+func (p Palette) rampLen(mode ColorMode) int {
+	if mode == Mode256 {
+		return len(p.ramp256)
+	}
+	return len(p.ramp16)
+}
+
+// edgeShadeNorm rescales EdgeShade output from [EdgeShadeFloor, 1] to [0, 1]
+// so Bayer thresholding spans the full fade toward black on sub-pixel filaments.
+func edgeShadeNorm(shade float64) float64 {
+	if shade >= 1 {
+		return 1
+	}
+	if shade <= EdgeShadeFloor {
+		return 0
+	}
+	return (shade - EdgeShadeFloor) / (1 - EdgeShadeFloor)
+}
+
+// ColorForSmoothBayer maps a smooth escape value to an indexed terminal color
+// using 8x8 Bayer ordered dithering at world-anchored subpixel coordinate (x, y).
+// Edge shading is thresholded toward color.Black before ramp interpolation so
+// thin filaments fade smoothly without hue shifts. On ModeTrueColor it falls
+// back to ColorForSmoothShaded (callers with supersampling data should use
+// ColorForSmoothSS directly instead).
+func (p Palette) ColorForSmoothBayer(smooth float32, shade float64, x, y int, mode ColorMode, colorScale float64, bg RGB) color.Color {
+	if mode == ModeTrueColor {
+		return p.ColorForSmoothShaded(smooth, shade, mode, colorScale, bg)
+	}
+	if smooth < 0 {
+		return color.Black
+	}
+	threshold := BayerThreshold(x, y)
+	if edgeShadeNorm(shade) < threshold {
+		return color.Black
+	}
+	t := smoothToT(smooth, colorScale)
+	n := p.rampLen(mode)
+	pos := t * float64(n)
+	i := int(math.Floor(pos))
+	frac := pos - float64(i)
+	if frac >= threshold {
+		i++
+	}
+	return p.rampColorAt(i, mode)
+}
+
+// QuadrantGlyph returns the Unicode 2x2 block element for a 4-bit corner mask
+// (bit0=UL, bit1=UR, bit2=LL, bit3=LR).
+func QuadrantGlyph(mask int) string {
+	return quadrantGlyphs[mask&0x0f]
+}
+
+// quadrantGlyphs indexes Unicode 2x2 block elements by a 4-bit corner mask:
+// bit0=UL, bit1=UR, bit2=LL, bit3=LR (set bits take fg; clear bits take bg).
+var quadrantGlyphs = [16]string{
+	0b0000: " ",
+	0b0001: "▘",
+	0b0010: "▝",
+	0b0011: "▀",
+	0b0100: "▖",
+	0b0101: "▌",
+	0b0110: "▞",
+	0b0111: "▛",
+	0b1000: "▗",
+	0b1001: "▚",
+	0b1010: "▐",
+	0b1011: "▜",
+	0b1100: "▄",
+	0b1101: "▙",
+	0b1110: "▟",
+	0b1111: "█",
+}
+
+func linearColorDist2(a, b color.Color) float64 {
+	ar, ag, ab := a.RGB()
+	br, bg, bb := b.RGB()
+	dr := srgbToLin[uint8(ar)] - srgbToLin[uint8(br)]
+	dg := srgbToLin[uint8(ag)] - srgbToLin[uint8(bg)]
+	db := srgbToLin[uint8(ab)] - srgbToLin[uint8(bb)]
+	return dr*dr + dg*dg + db*db
+}
+
+// QuadrantBlockCell packs 4 subpixel colors (UL, UR, LL, LR) into one Unicode
+// 2x2 quadrant glyph with a single (bg, fg) color pair. Because a terminal cell
+// can display only two colors, it chooses the farthest-apart pair in linear RGB
+// as (bg, fg) and assigns each remaining subpixel to whichever endpoint is
+// closer—preserving high-contrast boundaries and thin filaments at the cost of
+// mild 2-color posterization inside cells spanning smooth multi-hue gradients.
+func QuadrantBlockCell(ul, ur, ll, lr color.Color) (string, color.Color, color.Color) {
+	if ul == ur && ur == ll && ll == lr {
+		return " ", ul, ul
+	}
+
+	cs := [4]color.Color{ul, ur, ll, lr}
+	bg, fg := cs[0], cs[1]
+	bestDist := -1.0
+	for i := range 4 {
+		for j := i + 1; j < 4; j++ {
+			if d := linearColorDist2(cs[i], cs[j]); d > bestDist {
+				bestDist = d
+				bg, fg = cs[i], cs[j]
+			}
+		}
+	}
+
+	mask := 0
+	for k, c := range cs {
+		if c == fg || linearColorDist2(c, fg) < linearColorDist2(c, bg) {
+			mask |= 1 << k
+		}
+	}
+	if mask == 0 {
+		return " ", bg, fg
+	}
+	if mask == 0b1111 {
+		return " ", fg, bg
+	}
+	return quadrantGlyphs[mask], bg, fg
+}
+
+// brailleDotBits maps a row-major 2x4 subpixel grid (index = row*2 + col)
+// to the Unicode Braille Patterns (U+2800..U+28FF) dot bitmask:
+//
+//	col0  col1
+//	0x01  0x08  row 0 (dots 1, 4)
+//	0x02  0x10  row 1 (dots 2, 5)
+//	0x04  0x20  row 2 (dots 3, 6)
+//	0x40  0x80  row 3 (dots 7, 8)
+var brailleDotBits = [8]rune{
+	0x01, 0x08,
+	0x02, 0x10,
+	0x04, 0x20,
+	0x40, 0x80,
+}
+
+// BrailleBlockCell packs 8 subpixel colors in row-major order (2 columns x 4 rows)
+// into one Unicode Braille glyph (U+2800..U+28FF) with a single (bg, fg) pair,
+// using the same linear-RGB farthest-pair selection as QuadrantBlockCell.
+func BrailleBlockCell(cs [8]color.Color) (string, color.Color, color.Color) {
+	allSame := true
+	for i := 1; i < 8; i++ {
+		if cs[i] != cs[0] {
+			allSame = false
+			break
+		}
+	}
+	if allSame {
+		return " ", cs[0], cs[0]
+	}
+
+	bg, fg := cs[0], cs[1]
+	bestDist := -1.0
+	for i := range 8 {
+		for j := i + 1; j < 8; j++ {
+			if d := linearColorDist2(cs[i], cs[j]); d > bestDist {
+				bestDist = d
+				bg, fg = cs[i], cs[j]
+			}
+		}
+	}
+
+	var mask rune
+	for k, c := range cs {
+		if c == fg || linearColorDist2(c, fg) < linearColorDist2(c, bg) {
+			mask |= brailleDotBits[k]
+		}
+	}
+	if mask == 0 {
+		return " ", bg, fg
+	}
+	if mask == 0xff {
+		return " ", fg, bg
+	}
+	// Prefer the minority color as foreground dots so sparse features render
+	// as dots over a solid background rather than the inverse.
+	if bits.OnesCount8(uint8(mask)) > 4 {
+		mask = (^mask) & 0xff
+		bg, fg = fg, bg
+	}
+	return string(0x2800 | mask), bg, fg
+}

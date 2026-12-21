@@ -9,6 +9,7 @@ import (
 	"math"
 	"testing"
 
+	"github.com/rgm3/fractty/internal/fractal"
 	"github.com/rgm3/fractty/internal/palette"
 )
 
@@ -23,6 +24,9 @@ func TestParseCenterAndBookmarks(t *testing.T) {
 
 	if bm, ok := FindBookmark("SEAHORSE"); !ok || bm.Name != "seahorse" {
 		t.Fatalf("FindBookmark('SEAHORSE') = (%+v, %v)", bm, ok)
+	}
+	if bm0 := BuiltinBookmarks[0]; !bm0.IsDefault || bm0.Re != fractal.DefaultCenterRe || bm0.Im != fractal.DefaultCenterIm {
+		t.Fatalf("bookmark 0 out of sync with fractal defaults: %+v", bm0)
 	}
 }
 
@@ -66,8 +70,20 @@ func TestParseFlags(t *testing.T) {
 	if _, err := ParseFlags([]string{"--bg", "grey"}, &stderr); err == nil {
 		t.Fatalf("expected error on invalid --bg")
 	}
+	// --dither and --glyphs defaults (auto) and explicit overrides.
+	autoOpts, err := ParseFlags(nil, &stderr)
+	if err != nil || autoOpts.HasDitherMode || autoOpts.HasGlyphMode {
+		t.Fatalf("default flags should leave dither/glyphs on auto: opts=%+v err=%v", autoOpts, err)
+	}
+	dgOpts, err := ParseFlags([]string{"--color", "mono", "--dither", "bayer", "--glyphs", "[ .:*]", "--invert"}, &stderr)
+	if err != nil || dgOpts.ColorMode != "mono" || !dgOpts.HasDitherMode || dgOpts.DitherMode != palette.DitherBayer || !dgOpts.HasGlyphMode || dgOpts.GlyphMode != palette.GlyphCustom || dgOpts.CustomGlyphs != " .:*" || !dgOpts.Invert {
+		t.Fatalf("--color/--dither/--glyphs/--invert explicit: opts=%+v err=%v", dgOpts, err)
+	}
 	for _, badArgs := range [][]string{
 		{"--color", "banana"},
+		{"--dither", "shade"},
+		{"--dither", "quad-bayer"},
+		{"--glyphs", "shade"},
 		{"--center", "NaN,0"},
 		{"--zoom", "-5"},
 		{"--zoom", "Inf"},

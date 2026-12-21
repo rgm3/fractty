@@ -5,6 +5,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/gdamore/tcell/v3"
 	"github.com/gdamore/tcell/v3/color"
@@ -34,6 +35,87 @@ func bufferPixelColor(buf *fractal.FrameBuffer, i int, pal palette.Palette, over
 	return shadedPixelColor(buf.Vals[i], buf.Dists[i], buf.States[i], pal, overlay.ColorMode, scale, overlay.Background)
 }
 
+// worldBayerOffset anchors the 8x8 Bayer matrix to the complex plane so
+// ordered dither dots stay fixed to the fractal while panning instead of
+// swimming across the screen.
+//
+// Technique adapted from Lucas Pope's Return of the Obra Dinn devlog
+// ("Fullscreen, Round 3", TIGSource Reply #786, Nov 23, 2017):
+// https://forums.tigsource.com/index.php?topic=40832.msg1363742#msg1363742
+// Keeping the pattern 1:1 with output subpixels while shifting its index by
+// camera motion avoids resampling aliasing; on a flat 2D fractal plane with no
+// depth parallax, this offset is exact. Coordinates beyond 1e15 subpixels
+// skip rounding to avoid int64 overflow at extreme deep zooms.
+func worldBayerOffset(vp fractal.Viewport, w, h int) (int, int) {
+	if w <= 0 || h <= 0 {
+		return 0, 0
+	}
+	dx := vp.Width() / float64(w)
+	dy := vp.Height() / float64(h)
+	if dx <= 0 || dy <= 0 {
+		return 0, 0
+	}
+	ox := vp.SubpixelXToRealDD(0, w).Float64() / dx
+	oy := vp.SubpixelYToImagDD(0, h).Float64() / dy
+	const maxExact = 1e15
+	var ix, iy int
+	if !math.IsNaN(ox) && !math.IsInf(ox, 0) && math.Abs(ox) < maxExact {
+		ix = int(int64(math.Round(ox)) & 7)
+	}
+	if !math.IsNaN(oy) && !math.IsInf(oy, 0) && math.Abs(oy) < maxExact {
+		iy = int(int64(math.Round(oy)) & 7)
+	}
+	return ix, iy
+}
+
+// pixelColor returns the display color for subpixel (x, y) at linear index i.
+// Truecolor always routes through bufferPixelColor so 2x2 edge supersampling is
+// preserved regardless of DitherMode; indexed modes apply 8x8 world-anchored
+// Bayer dithering when DitherBayer is active.
+func pixelColor(buf *fractal.FrameBuffer, i, x, y, offX, offY int, pal palette.Palette, overlay OverlayState, scale float64) color.Color {
+	if overlay.ColorMode == palette.ModeMono {
+		on := buf.States[i] != fractal.PixelEmpty && buf.Vals[i] >= 0
+		if overlay.Invert {
+			on = !on
+		}
+		if on {
+			return color.White
+		}
+		return color.Black
+	}
+	var c color.Color
+	switch {
+	case overlay.ColorMode == palette.ModeTrueColor:
+		c = bufferPixelColor(buf, i, pal, overlay, scale)
+	case buf.States[i] == fractal.PixelEmpty:
+		c = color.Black
+	case overlay.DitherMode == palette.DitherBayer:
+		c = pal.ColorForSmoothBayer(buf.Vals[i], palette.EdgeShade(buf.Dists[i]), x+offX, y+offY, overlay.ColorMode, scale, overlay.Background)
+	default:
+		c = shadedPixelColor(buf.Vals[i], buf.Dists[i], buf.States[i], pal, overlay.ColorMode, scale, overlay.Background)
+	}
+	if overlay.Invert && !overlay.GlyphMode.IsRamp() {
+		return invertColor(c, overlay.ColorMode)
+	}
+	return c
+}
+
+// invertColor flips brightness/polarity for non-ramp modes so the black set
+// interior becomes bright white. In truecolor it performs exact RGB inversion.
+func invertColor(c color.Color, mode palette.ColorMode) color.Color {
+	if c == color.Black {
+		return color.White
+	}
+	if c == color.White {
+		return color.Black
+	}
+	if mode == palette.ModeTrueColor {
+		r, g, b := c.RGB()
+		return color.NewRGBColor(255-r, 255-g, 255-b)
+	}
+	return c
+}
+
 // PresentBuffer renders buf and any active UI overlays onto s using tcell/v3 Put APIs.
 func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayState) {
 	if buf == nil || buf.W <= 0 || buf.H <= 0 {
@@ -52,13 +134,174 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 	}
 	effScale := palette.EffectiveColorScale(buf.VP.SpanX, buf.VP.SpanY, userScale)
 
-	for row := range rows {
-		topRow := (row * 2) * buf.W
-		botRow := (row*2 + 1) * buf.W
-		for x := range cols {
-			bg := bufferPixelColor(buf, topRow+x, pal, overlay, effScale)
-			fg := bufferPixelColor(buf, botRow+x, pal, overlay, effScale)
-			s.Put(x, row, lowerHalfBlock, st.Background(bg).Foreground(fg))
+	var offX, offY int
+	if overlay.ColorMode != palette.ModeTrueColor && overlay.ColorMode != palette.ModeMono && overlay.DitherMode == palette.DitherBayer {
+		offX, offY = worldBayerOffset(buf.VP, buf.W, buf.H)
+	}
+
+	putStyled := func(x, row int, ch string, bg, fg color.Color) {
+		if overlay.ColorMode == palette.ModeMono {
+			s.Put(x, row, ch, st)
+			return
+		}
+		s.Put(x, row, ch, st.Background(bg).Foreground(fg))
+	}
+
+	switch {
+	case overlay.GlyphMode.IsRamp():
+		ramp := palette.DefaultASCIIRamp
+		switch overlay.GlyphMode {
+		case palette.GlyphASCIIFine:
+			ramp = palette.DefaultASCIIFineRamp
+		case palette.GlyphCustom:
+			if overlay.CustomGlyphs != "" {
+				ramp = []rune(overlay.CustomGlyphs)
+			}
+		}
+		const fineDimBG = 0.20
+		rCols := min(sw, buf.W)
+		rRows := min(sh, buf.H)
+		for row := range rRows {
+			sy := (row * buf.H) / rRows
+			rowOff := sy * buf.W
+			for x := range rCols {
+				sx := (x * buf.W) / rCols
+				i := rowOff + sx
+				v := buf.Vals[i]
+				if buf.States[i] == fractal.PixelEmpty {
+					v = -1
+				}
+				ch := palette.RampGlyph(v, buf.MaxIter, ramp, overlay.Invert)
+				if overlay.ColorMode == palette.ModeMono {
+					s.Put(x, row, ch, st)
+					continue
+				}
+				fg := pixelColor(buf, i, sx, sy, offX, offY, pal, overlay, effScale)
+				bg := color.Black
+				if v < 0 {
+					if overlay.Invert {
+						fg = color.Silver
+					} else {
+						fg = color.Black
+					}
+				} else if overlay.GlyphMode == palette.GlyphASCIIFine && overlay.ColorMode == palette.ModeTrueColor {
+					r, g, b := fg.RGB()
+					bg = color.NewRGBColor(
+						int32(math.Round(float64(r)*fineDimBG)),
+						int32(math.Round(float64(g)*fineDimBG)),
+						int32(math.Round(float64(b)*fineDimBG)),
+					)
+				}
+				s.Put(x, row, ch, st.Background(bg).Foreground(fg))
+			}
+		}
+	case overlay.GlyphMode == palette.GlyphBraille && buf.W >= cols*2 && buf.H >= rows*4:
+		bCols := min(sw, buf.W/2)
+		bRows := min(sh, buf.H/4)
+		grid := make([]color.Color, buf.W*buf.H)
+		for y := range buf.H {
+			rowOff := y * buf.W
+			for x := range buf.W {
+				i := rowOff + x
+				grid[i] = pixelColor(buf, i, x, y, offX, offY, pal, overlay, effScale)
+			}
+		}
+		for row := range bRows {
+			r0 := (row * 4) * buf.W
+			r1 := r0 + buf.W
+			r2 := r1 + buf.W
+			r3 := r2 + buf.W
+			for x := range bCols {
+				bx := x * 2
+				cs := [8]color.Color{
+					grid[r0+bx], grid[r0+bx+1],
+					grid[r1+bx], grid[r1+bx+1],
+					grid[r2+bx], grid[r2+bx+1],
+					grid[r3+bx], grid[r3+bx+1],
+				}
+				if overlay.ColorMode == palette.ModeMono {
+					var mask rune
+					dotBits := [8]rune{0x01, 0x08, 0x02, 0x10, 0x04, 0x20, 0x40, 0x80}
+					for k, c := range cs {
+						if c == color.White {
+							mask |= dotBits[k]
+						}
+					}
+					ch := " "
+					if mask != 0 {
+						ch = string(0x2800 | mask)
+					}
+					s.Put(x, row, ch, st)
+					continue
+				}
+				ch, bg, fg := palette.BrailleBlockCell(cs)
+				putStyled(x, row, ch, bg, fg)
+			}
+		}
+	case overlay.GlyphMode.IsQuadrant() && buf.W >= cols*2 && buf.H < rows*4:
+		qCols := min(sw, buf.W/2)
+		grid := make([]color.Color, buf.W*buf.H)
+		for y := range buf.H {
+			rowOff := y * buf.W
+			for x := range buf.W {
+				i := rowOff + x
+				grid[i] = pixelColor(buf, i, x, y, offX, offY, pal, overlay, effScale)
+			}
+		}
+		for row := range rows {
+			topRow := (row * 2) * buf.W
+			botRow := (row*2 + 1) * buf.W
+			for x := range qCols {
+				qx := x * 2
+				if overlay.ColorMode == palette.ModeMono {
+					mask := 0
+					if grid[topRow+qx] == color.White {
+						mask |= 1 << 0
+					}
+					if grid[topRow+qx+1] == color.White {
+						mask |= 1 << 1
+					}
+					if grid[botRow+qx] == color.White {
+						mask |= 1 << 2
+					}
+					if grid[botRow+qx+1] == color.White {
+						mask |= 1 << 3
+					}
+					s.Put(x, row, palette.QuadrantGlyph(mask), st)
+					continue
+				}
+				ch, bg, fg := palette.QuadrantBlockCell(grid[topRow+qx], grid[topRow+qx+1], grid[botRow+qx], grid[botRow+qx+1])
+				putStyled(x, row, ch, bg, fg)
+			}
+		}
+	default:
+		// Standard 1x2 lower half-blocks (also used as a transient fallback when
+		// switching into quad/braille mode before the higher-res buffer arrives).
+		for row := range rows {
+			topY := row * 2
+			botY := topY + 1
+			topRow := topY * buf.W
+			botRow := botY * buf.W
+			for x := range cols {
+				bg := pixelColor(buf, topRow+x, x, topY, offX, offY, pal, overlay, effScale)
+				fg := pixelColor(buf, botRow+x, x, botY, offX, offY, pal, overlay, effScale)
+				if overlay.ColorMode == palette.ModeMono {
+					topOn := bg == color.White
+					botOn := fg == color.White
+					ch := " "
+					switch {
+					case topOn && botOn:
+						ch = "█"
+					case topOn:
+						ch = "▀"
+					case botOn:
+						ch = "▄"
+					}
+					s.Put(x, row, ch, st)
+					continue
+				}
+				putStyled(x, row, lowerHalfBlock, bg, fg)
+			}
 		}
 	}
 
@@ -175,6 +418,10 @@ var helpEntries = []helpEntry{
 	{key: "Pan", desc: "Arrows (Shift: faster)"},
 	{key: "Zoom in/out", desc: "+ / -"},
 	{key: "Palette", desc: "c / C (cycle)  , / . (density)"},
+	{key: "Dither", desc: "d / D (toggle 16/256 Bayer)"},
+	{key: "Glyphs", desc: "g / G (half / quad / braille / ascii*)"},
+	{key: "Color mode", desc: "m / M (mono / 16 / 256 / truecolor)"},
+	{key: "Invert", desc: "v / V (flip ramp or cell polarity)"},
 	{key: "Iterations", desc: "i / I (2x / half; auto on reset)"},
 	{key: "Char aspect", desc: "[ / ] (tweak cell W:H ratio)"},
 	{key: "Bookmarks", desc: "b (menu)  0-9 (jump; 0=overview)"},

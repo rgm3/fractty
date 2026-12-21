@@ -26,16 +26,34 @@ while running for the full list of interactive controls.
 .TP
 .BI \-\-color " mode"
 Color mode override:
-.BR auto ", " 16 ", " 256 ", or " truecolor
-(alias:
-.BR 24bit ).
+.BR auto ", " mono ", " 16 ", " 256 ", or " truecolor
+(aliases:
+.BR none ", " off ", " 0 ", " 24bit ).
 Default:
 .BR auto .
 .TP
+.BI \-\-dither " mode"
+Indexed-color dithering mode for 16- and 256-color terminals:
+.BR auto ", " none ", or " bayer
+(8x8 pan-stable Bayer ordered dithering).
+Default:
+.BR auto .
+.TP
+.BI \-\-glyphs " mode"
+Glyph rendering mode:
+.BR auto ", " half ", " quad ", " braille ", " ascii ", " ascii\-fine ", or a custom bracketed ramp such as " "[ .:*]" .
+Default:
+.BR auto .
+.TP
+.B \-\-invert
+Invert glyph density ramp direction or cell foreground/background polarity.
+.TP
 .BI \-\-palette " name"
 Initial color palette name:
-.BR Ocean ", " Fire ", " Twilight ", " Emerald ", " Spectrum ", " Grayscale ", " Aurora ", or " Sunset .
-Default: random palette at startup.
+.BR Ocean ", " Fire ", " Twilight ", " Emerald ", " Spectrum ", " Grayscale ", " Aurora ", " Sunset ", or " ANSI16 .
+Default: random palette at startup (or
+.B ANSI16
+in 16-color mode).
 .TP
 .BI \-\-center " re,im"
 Initial center coordinate on the complex plane (for example,
@@ -85,6 +103,20 @@ Zoom out at the center.
 .TP
 .BR c " / " C
 Cycle forward or backward through color palettes.
+.TP
+.BR d " / " D
+Toggle 8x8 Bayer dithering on 16- and 256-color terminals.
+.TP
+.BR g " / " G
+Cycle through glyph modes
+.RB ( half ", " quad ", " braille ", " ascii ", " ascii\-fine ", and custom ramp if set)."
+.TP
+.BR m " / " M
+Cycle color mode up to detected terminal capabilities
+.RB ( mono ", " 16 ", " 256 ", " truecolor ).
+.TP
+.BR v " / " V
+Toggle inverted polarity.
 .TP
 .BR , " / " .
 Decrease or increase color density (also
@@ -179,10 +211,12 @@ Terminal screen initialization failed.
 Invalid command-line option or argument.
 .SH SEE ALSO
 .I MATH.md
+and
+.I DITHERING.md
 (distributed with
 .BR fractty )
-for details on smooth coloring, distance estimation, automatic iteration limits,
-and double-double precision arithmetic.
+for details on smooth coloring, distance estimation, dithering, glyph geometry,
+automatic iteration limits, and double-double precision arithmetic.
 .PP
 Project homepage:
 .I https://github.com/rgm3/fractty

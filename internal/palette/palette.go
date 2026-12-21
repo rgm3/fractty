@@ -41,6 +41,7 @@ const (
 	Mode16 ColorMode = iota
 	Mode256
 	ModeTrueColor
+	ModeMono
 )
 
 // String returns a human-readable name for the color mode.
@@ -50,6 +51,8 @@ func (m ColorMode) String() string {
 		return "truecolor"
 	case Mode256:
 		return "256-color"
+	case ModeMono:
+		return "mono"
 	default:
 		return "16-color"
 	}
@@ -78,10 +81,12 @@ func DetectCaps(colors int) TerminalCaps {
 	}
 }
 
-// ParseColorMode applies a user --color override ("16", "256", "truecolor", "24bit")
+// ParseColorMode applies a user --color override ("mono", "16", "256", "truecolor", "24bit")
 // on top of detected terminal capabilities.
 func ParseColorMode(val string, detected TerminalCaps) TerminalCaps {
 	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "mono", "none", "off", "0":
+		return TerminalCaps{Colors: 1, ColorMode: ModeMono}
 	case "16":
 		return TerminalCaps{Colors: 16, ColorMode: Mode16}
 	case "256":
@@ -125,7 +130,7 @@ var allPalettes = []Palette{
 			{9, 12, 46},
 		},
 		ramp256: []int{17, 18, 19, 20, 26, 32, 38, 44, 51, 87, 123, 159, 195, 230, 222, 179, 136, 94, 52, 18},
-		ramp16:  []color.Color{color.Navy, color.Blue, color.Teal, color.Aqua, color.White, color.Yellow, color.Olive, color.Blue},
+		ramp16:  []color.Color{color.Navy, color.Blue, color.Teal, color.Aqua, color.Silver, color.White, color.Yellow, color.Olive, color.Gray, color.Navy},
 	},
 	{
 		Name: "Fire",
@@ -141,7 +146,7 @@ var allPalettes = []Palette{
 			{20, 4, 8},
 		},
 		ramp256: []int{52, 88, 124, 160, 196, 202, 208, 214, 220, 226, 229, 231, 222, 215, 203, 167, 131, 95, 52},
-		ramp16:  []color.Color{color.Maroon, color.Red, color.Olive, color.Yellow, color.White, color.Yellow, color.Red},
+		ramp16:  []color.Color{color.Maroon, color.Red, color.Olive, color.Yellow, color.White, color.Silver, color.Yellow, color.Olive, color.Red, color.Gray},
 	},
 	{
 		Name: "Twilight",
@@ -157,7 +162,7 @@ var allPalettes = []Palette{
 			{18, 12, 44},
 		},
 		ramp256: []int{17, 53, 54, 55, 91, 127, 163, 199, 205, 211, 217, 223, 229, 187, 145, 103, 61, 19},
-		ramp16:  []color.Color{color.Navy, color.Purple, color.Fuchsia, color.Red, color.Yellow, color.White, color.Silver, color.Purple},
+		ramp16:  []color.Color{color.Navy, color.Blue, color.Purple, color.Fuchsia, color.Red, color.Olive, color.Yellow, color.White, color.Silver, color.Gray, color.Purple},
 	},
 	{
 		Name: "Emerald",
@@ -173,7 +178,7 @@ var allPalettes = []Palette{
 			{6, 24, 18},
 		},
 		ramp256: []int{22, 23, 29, 30, 36, 42, 48, 84, 120, 156, 193, 230, 151, 109, 66, 29, 23},
-		ramp16:  []color.Color{color.Green, color.Teal, color.Lime, color.Aqua, color.White, color.Lime, color.Teal},
+		ramp16:  []color.Color{color.Navy, color.Green, color.Teal, color.Aqua, color.Lime, color.Yellow, color.White, color.Silver, color.Teal, color.Green},
 	},
 	{
 		Name: "Spectrum",
@@ -188,7 +193,7 @@ var allPalettes = []Palette{
 			{48, 64, 210},
 		},
 		ramp256: []int{21, 27, 33, 39, 45, 50, 49, 48, 83, 118, 154, 190, 226, 220, 214, 208, 202, 196, 198, 200, 165, 129, 93, 57},
-		ramp16:  []color.Color{color.Blue, color.Aqua, color.Lime, color.Yellow, color.Red, color.Fuchsia, color.Purple},
+		ramp16:  []color.Color{color.Navy, color.Blue, color.Teal, color.Aqua, color.Lime, color.Yellow, color.Olive, color.Red, color.Maroon, color.Fuchsia, color.Purple},
 	},
 	{
 		Name: "Grayscale",
@@ -215,7 +220,7 @@ var allPalettes = []Palette{
 			{235, 0.88, 0.36}, // wrap to midnight indigo
 		},
 		ramp256: []int{17, 18, 24, 30, 36, 43, 49, 85, 121, 141, 135, 98, 61, 25, 18},
-		ramp16:  []color.Color{color.Navy, color.Teal, color.Aqua, color.Lime, color.Purple, color.Fuchsia, color.Blue},
+		ramp16:  []color.Color{color.Navy, color.Teal, color.Green, color.Lime, color.Aqua, color.White, color.Silver, color.Fuchsia, color.Purple, color.Blue, color.Navy},
 	},
 	{
 		Name: "Sunset",
@@ -228,7 +233,37 @@ var allPalettes = []Palette{
 			{275, 0.82, 0.28}, // wrap to twilight plum
 		},
 		ramp256: []int{53, 89, 125, 161, 197, 203, 209, 215, 221, 229, 188, 146, 104, 62, 54},
-		ramp16:  []color.Color{color.Purple, color.Red, color.Olive, color.Yellow, color.Aqua, color.Blue},
+		ramp16:  []color.Color{color.Maroon, color.Purple, color.Fuchsia, color.Red, color.Olive, color.Yellow, color.White, color.Silver, color.Aqua, color.Blue, color.Navy},
+	},
+	{
+		Name: "ANSI16",
+		stopsRGB: []rgbStop{
+			{0, 0, 128},    // Navy
+			{0, 0, 255},    // Blue
+			{0, 128, 128},  // Teal
+			{0, 255, 255},  // Aqua
+			{0, 128, 0},    // Green
+			{0, 255, 0},    // Lime
+			{255, 255, 0},  // Yellow
+			{255, 255, 255},// White
+			{192, 192, 192},// Silver
+			{128, 128, 128},// Gray
+			{128, 128, 0},  // Olive
+			{255, 0, 0},    // Red
+			{128, 0, 0},    // Maroon
+			{255, 0, 255},  // Fuchsia
+			{128, 0, 128},  // Purple
+			{0, 0, 128},    // wrap to Navy
+		},
+		ramp256: []int{18, 21, 30, 51, 28, 46, 226, 231, 250, 244, 100, 196, 88, 201, 90},
+		// All 15 non-black ANSI colors; Black is reserved for interior and edge shading
+		// so all 16 ANSI colors appear together on screen.
+		ramp16: []color.Color{
+			color.Navy, color.Blue, color.Teal, color.Aqua,
+			color.Green, color.Lime, color.Yellow, color.White,
+			color.Silver, color.Gray, color.Olive, color.Red,
+			color.Maroon, color.Fuchsia, color.Purple,
+		},
 	},
 }
 
@@ -278,14 +313,14 @@ func DefaultIndexForMode(mode ColorMode) int {
 	if mode != Mode16 {
 		return IndexByName("Aurora")
 	}
-	return IndexByName("Ocean")
+	return IndexByName("ANSI16")
 }
 
 // RandomIndexForMode returns a random non-grayscale palette index for
-// 256-color and truecolor terminals, and Ocean for 16-color terminals.
+// 256-color and truecolor terminals, and ANSI16 for 16-color terminals.
 func RandomIndexForMode(mode ColorMode) int {
 	if mode == Mode16 {
-		return IndexByName("Ocean")
+		return IndexByName("ANSI16")
 	}
 	var candidates []int
 	for i, p := range allPalettes {
