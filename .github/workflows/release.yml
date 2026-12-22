@@ -28,6 +28,16 @@ jobs:
       - name: Install Cosign
         uses: sigstore/cosign-installer@v3
 
+      - name: Find previous stable tag
+        if: "!contains(github.ref_name, '-')"
+        id: prev_tag
+        run: |
+          prev=$(git tag -l 'v*' --sort=-v:refname \
+            | grep -v '-' \
+            | grep -Fxv "${{ github.ref_name }}" \
+            | head -n 1 || true)
+          echo "tag=$prev" >> "$GITHUB_OUTPUT"
+
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@v7
         with:
@@ -38,6 +48,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
           GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
+          GORELEASER_PREVIOUS_TAG: ${{ steps.prev_tag.outputs.tag }}
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v3
