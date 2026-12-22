@@ -224,3 +224,47 @@ func TestApplyStartupOptionsLowIterAndAspect(t *testing.T) {
 		t.Fatalf("CharAspectRatio() = %v, want 0.60", got)
 	}
 }
+
+func TestPrintSmallMonoMOTDBanner(t *testing.T) {
+	// Locks in the exact output for the small monochrome login-banner/MOTD preset:
+	// fractty --center -0.875,0 --zoom 1.37 --iter 100 --aspect 0.58 --glyphs "[ *]" --color mono --print 25x11
+	args := []string{
+		"--center", "-0.875,0",
+		"--zoom", "1.37",
+		"--iter", "100",
+		"--aspect", "0.58",
+		"--glyphs", "[ *]",
+		"--color", "mono",
+		"--print", "25x11",
+	}
+	var stderr bytes.Buffer
+	opts, err := config.ParseFlags(args, &stderr)
+	if err != nil {
+		t.Fatalf("ParseFlags: %v (stderr: %s)", err, stderr.String())
+	}
+	if !opts.Print || opts.Width != 25 || opts.Height != 11 {
+		t.Fatalf("unexpected print options: print=%v size=%dx%d", opts.Print, opts.Width, opts.Height)
+	}
+
+	var buf bytes.Buffer
+	caps := palette.TerminalCaps{Colors: 1, ColorMode: palette.ModeMono}
+	if err := Print(&buf, opts, opts.Width, opts.Height, caps); err != nil {
+		t.Fatalf("Print: %v", err)
+	}
+
+	const want = "                    *    \n" +
+		"                    *    \n" +
+		"                *********\n" +
+		"              ***********\n" +
+		"         **** ***********\n" +
+		" *********************** \n" +
+		"         **** ***********\n" +
+		"              ***********\n" +
+		"                *********\n" +
+		"                    *    \n" +
+		"                    *    \n"
+
+	if got := buf.String(); got != want {
+		t.Fatalf("banner output mismatch:\ngot:\n%s\nwant:\n%s", got, want)
+	}
+}
