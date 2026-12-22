@@ -110,7 +110,7 @@ See [Rendering shortcuts](MATH.md#rendering-shortcuts).
 [tcell]: https://github.com/gdamore/tcell
 [mb]: https://en.wikipedia.org/wiki/Benoit_Mandelbrot
 [brooks_matelski]: https://en.wikipedia.org/wiki/Mandelbrot_set#History
-[ken_shirriff]: http://www.righto.com/2015/03/12-minute-mandelbrot-fractals-on-50.html
+[ken_shirriff]: https://www.righto.com/2015/03/12-minute-mandelbrot-fractals-on-50.html
 [fractalset]: https://www.fractalset.com/mandelbrot/gallery
 
 ## AI Usage Disclosure

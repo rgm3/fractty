@@ -474,6 +474,25 @@ func (s *State) applyZoomInLocked(newVP fractal.Viewport) (vpChanged, uiChanged 
 	return true, false
 }
 
+// applyBoxZoomLocked commits a box-zoom selection, only reporting the double-double
+// zoom limit when a strictly sub-screen box was clamped at MinViewportSpan (not when
+// the user dragged across an entire axis of the terminal).
+func (s *State) applyBoxZoomLocked(anchor fractal.Viewport, x0, y0, x1, y1, w, h int) bool {
+	newVP := anchor.ZoomToBox(x0, y0, x1, y1, w, h, s.charAspect)
+	if newVP != anchor {
+		s.vp = newVP
+		s.showViewStatusLocked()
+		return true
+	}
+	bx0, bx1 := min(x0, x1), max(x0, x1)
+	by0, by1 := min(y0, y1), max(y0, y1)
+	fullAxis := (bx0 <= 0 && bx1 >= w-1) || (by0 <= 0 && by1 >= h-1)
+	if !fullAxis {
+		s.setStatusLocked("Max zoom reached (double-double limit)")
+	}
+	return false
+}
+
 func (s *State) applyZoomOutLocked(newVP fractal.Viewport) (vpChanged, uiChanged bool) {
 	if newVP.Width() <= s.vp.Width() {
 		s.setStatusLocked("Max zoom-out reached")

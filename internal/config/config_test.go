@@ -126,6 +126,8 @@ func TestParseFlags(t *testing.T) {
 		{"--print=80"},
 		{"--print=0x24"},
 		{"--print=80x0"},
+		{"--print=10001x24"},
+		{"--print=80x10001"},
 		{"--print=axb"},
 		{"--print="},
 		{"--zoom", "0"},

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2022 Roland G. McIntosh
+// SPDX-FileCopyrightText: 2022-2026 Roland G. McIntosh
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 package palette
@@ -382,20 +382,20 @@ func edgeShadeNorm(shade float64) float64 {
 
 // ColorForSmoothBayer maps a smooth escape value to an indexed terminal color
 // using 8x8 Bayer ordered dithering at world-anchored subpixel coordinate (x, y).
-// Edge shading is thresholded toward color.Black before ramp interpolation so
-// thin filaments fade smoothly without hue shifts. On ModeTrueColor it falls
-// back to ColorForSmoothShaded (callers with supersampling data should use
-// ColorForSmoothSS directly instead).
+// Edge shading is thresholded toward color.Default (terminal background) before
+// ramp interpolation so thin filaments fade smoothly without hue shifts. On
+// ModeTrueColor it falls back to ColorForSmoothShaded (callers with
+// supersampling data should use ColorForSmoothSS directly instead).
 func (p Palette) ColorForSmoothBayer(smooth float32, shade float64, x, y int, mode ColorMode, colorScale float64, bg RGB) color.Color {
 	if mode == ModeTrueColor {
 		return p.ColorForSmoothShaded(smooth, shade, mode, colorScale, bg)
 	}
 	if smooth < 0 {
-		return color.Black
+		return color.Default
 	}
 	threshold := BayerThreshold(x, y)
 	if edgeShadeNorm(shade) < threshold {
-		return color.Black
+		return color.Default
 	}
 	t := smoothToT(smooth, colorScale)
 	n := p.rampLen(mode)
@@ -435,22 +435,38 @@ var quadrantGlyphs = [16]string{
 	0b1111: "█",
 }
 
-func linearColorDist2(a, b color.Color) float64 {
-	ar, ag, ab := a.RGB()
-	br, bg, bb := b.RGB()
-	dr := srgbToLin[uint8(ar)] - srgbToLin[uint8(br)]
-	dg := srgbToLin[uint8(ag)] - srgbToLin[uint8(bg)]
-	db := srgbToLin[uint8(ab)] - srgbToLin[uint8(bb)]
+func colorLinearRGB(c color.Color, bg RGB) (float64, float64, float64) {
+	if c == color.Default || c == color.None || !c.Valid() {
+		return srgbToLin[uint8(bg.R)], srgbToLin[uint8(bg.G)], srgbToLin[uint8(bg.B)]
+	}
+	r, g, b := c.RGB()
+	return srgbToLin[uint8(r)], srgbToLin[uint8(g)], srgbToLin[uint8(b)]
+}
+
+func linearColorDist2(a, b color.Color, bg RGB) float64 {
+	ar, ag, ab := colorLinearRGB(a, bg)
+	br, bgc, bb := colorLinearRGB(b, bg)
+	dr := ar - br
+	dg := ag - bgc
+	db := ab - bb
 	return dr*dr + dg*dg + db*db
 }
 
 // QuadrantBlockCell packs 4 subpixel colors (UL, UR, LL, LR) into one Unicode
+// 2x2 quadrant glyph with a single (bg, fg) color pair, assuming a black
+// default terminal background. See QuadrantBlockCellBG to supply a custom bg.
+func QuadrantBlockCell(ul, ur, ll, lr color.Color) (string, color.Color, color.Color) {
+	return QuadrantBlockCellBG(ul, ur, ll, lr, RGB{})
+}
+
+// QuadrantBlockCellBG packs 4 subpixel colors (UL, UR, LL, LR) into one Unicode
 // 2x2 quadrant glyph with a single (bg, fg) color pair. Because a terminal cell
 // can display only two colors, it chooses the farthest-apart pair in linear RGB
-// as (bg, fg) and assigns each remaining subpixel to whichever endpoint is
-// closer—preserving high-contrast boundaries and thin filaments at the cost of
-// mild 2-color posterization inside cells spanning smooth multi-hue gradients.
-func QuadrantBlockCell(ul, ur, ll, lr color.Color) (string, color.Color, color.Color) {
+// (resolving color.Default to termBG) as (bg, fg) and assigns each remaining
+// subpixel to whichever endpoint is closer. Whenever color.Default is selected,
+// it is always placed in the bg slot (never fg, which would render SGR 39
+// default foreground text instead of SGR 49 default background).
+func QuadrantBlockCellBG(ul, ur, ll, lr color.Color, termBG RGB) (string, color.Color, color.Color) {
 	if ul == ur && ur == ll && ll == lr {
 		return " ", ul, ul
 	}
@@ -460,7 +476,7 @@ func QuadrantBlockCell(ul, ur, ll, lr color.Color) (string, color.Color, color.C
 	bestDist := -1.0
 	for i := range 4 {
 		for j := i + 1; j < 4; j++ {
-			if d := linearColorDist2(cs[i], cs[j]); d > bestDist {
+			if d := linearColorDist2(cs[i], cs[j], termBG); d > bestDist {
 				bestDist = d
 				bg, fg = cs[i], cs[j]
 			}
@@ -469,7 +485,7 @@ func QuadrantBlockCell(ul, ur, ll, lr color.Color) (string, color.Color, color.C
 
 	mask := 0
 	for k, c := range cs {
-		if c == fg || linearColorDist2(c, fg) < linearColorDist2(c, bg) {
+		if c == fg || linearColorDist2(c, fg, termBG) < linearColorDist2(c, bg, termBG) {
 			mask |= 1 << k
 		}
 	}
@@ -478,6 +494,10 @@ func QuadrantBlockCell(ul, ur, ll, lr color.Color) (string, color.Color, color.C
 	}
 	if mask == 0b1111 {
 		return " ", fg, bg
+	}
+	if fg == color.Default {
+		mask = (^mask) & 0x0f
+		bg, fg = fg, bg
 	}
 	return quadrantGlyphs[mask], bg, fg
 }
@@ -499,8 +519,16 @@ var brailleDotBits = [8]rune{
 
 // BrailleBlockCell packs 8 subpixel colors in row-major order (2 columns x 4 rows)
 // into one Unicode Braille glyph (U+2800..U+28FF) with a single (bg, fg) pair,
-// using the same linear-RGB farthest-pair selection as QuadrantBlockCell.
+// assuming a black default terminal background. See BrailleBlockCellBG.
 func BrailleBlockCell(cs [8]color.Color) (string, color.Color, color.Color) {
+	return BrailleBlockCellBG(cs, RGB{})
+}
+
+// BrailleBlockCellBG packs 8 subpixel colors in row-major order (2 columns x 4 rows)
+// into one Unicode Braille glyph (U+2800..U+28FF) with a single (bg, fg) pair,
+// using linear-RGB farthest-pair selection (resolving color.Default to termBG)
+// and keeping color.Default in the bg slot so it renders as SGR 49 background.
+func BrailleBlockCellBG(cs [8]color.Color, termBG RGB) (string, color.Color, color.Color) {
 	allSame := true
 	for i := 1; i < 8; i++ {
 		if cs[i] != cs[0] {
@@ -516,7 +544,7 @@ func BrailleBlockCell(cs [8]color.Color) (string, color.Color, color.Color) {
 	bestDist := -1.0
 	for i := range 8 {
 		for j := i + 1; j < 8; j++ {
-			if d := linearColorDist2(cs[i], cs[j]); d > bestDist {
+			if d := linearColorDist2(cs[i], cs[j], termBG); d > bestDist {
 				bestDist = d
 				bg, fg = cs[i], cs[j]
 			}
@@ -525,7 +553,7 @@ func BrailleBlockCell(cs [8]color.Color) (string, color.Color, color.Color) {
 
 	var mask rune
 	for k, c := range cs {
-		if c == fg || linearColorDist2(c, fg) < linearColorDist2(c, bg) {
+		if c == fg || linearColorDist2(c, fg, termBG) < linearColorDist2(c, bg, termBG) {
 			mask |= brailleDotBits[k]
 		}
 	}
@@ -535,9 +563,9 @@ func BrailleBlockCell(cs [8]color.Color) (string, color.Color, color.Color) {
 	if mask == 0xff {
 		return " ", fg, bg
 	}
-	// Prefer the minority color as foreground dots so sparse features render
-	// as dots over a solid background rather than the inverse.
-	if bits.OnesCount8(uint8(mask)) > 4 {
+	// Keep color.Default in the background slot (SGR 49, never SGR 39);
+	// otherwise prefer the minority color as foreground dots.
+	if fg == color.Default || (bg != color.Default && bits.OnesCount8(uint8(mask)) > 4) {
 		mask = (^mask) & 0xff
 		bg, fg = fg, bg
 	}

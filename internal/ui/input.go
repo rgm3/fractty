@@ -188,9 +188,6 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
 			next := modes[curIdx]
 			s.caps.ColorMode = next
 			s.ditherMode = palette.DefaultDitherForMode(next)
-			if next == palette.Mode16 {
-				s.paletteIdx = palette.DefaultIndexForMode(next)
-			}
 			s.setStatusLocked(fmt.Sprintf("Color mode: %s", next))
 			uiChanged = true
 		case "i", "I":
@@ -470,14 +467,14 @@ func (s *State) handleDragMouseLocked(x, y, w, h int, buttons tcell.ButtonMask, 
 
 	case dragBoxPrimary:
 		if moved {
-			vc, _ := s.applyZoomInLocked(d.anchorVP.ZoomToBox(d.startX, d.startY, x, y, w, h, s.charAspect))
+			vc := s.applyBoxZoomLocked(d.anchorVP, d.startX, d.startY, x, y, w, h)
 			return vc, true
 		}
 		return s.startClickZoomAnimLocked(d.anchorVP.CenterAndZoom(x, y, w, h, 1.0/clickZoomFactor), "Max zoom reached (double-double limit)")
 
 	case dragBoxSecondary:
 		if moved {
-			vc, _ := s.applyZoomInLocked(d.anchorVP.ZoomToBox(d.startX, d.startY, x, y, w, h, s.charAspect))
+			vc := s.applyBoxZoomLocked(d.anchorVP, d.startX, d.startY, x, y, w, h)
 			return vc, true
 		}
 		return s.startClickZoomAnimLocked(d.anchorVP.ZoomAtCell(x, y, w, h, clickZoomFactor), "Max zoom-out reached")

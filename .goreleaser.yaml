@@ -39,6 +39,7 @@ archives:
           - zip
     files:
       - README.md
+      - EXAMPLES.md
       - MATH.md
       - DITHERING.md
       - LICENSE
@@ -82,6 +83,8 @@ nfpms:
     contents:
       - src: README.md
         dst: /usr/share/doc/fractty/README.md
+      - src: EXAMPLES.md
+        dst: /usr/share/doc/fractty/EXAMPLES.md
       - src: MATH.md
         dst: /usr/share/doc/fractty/MATH.md
       - src: DITHERING.md

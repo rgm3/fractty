@@ -85,20 +85,23 @@ func ParseCenter(val string) (float64, float64, error) {
 	return re, im, nil
 }
 
-// ParseSize parses a "WxH" cell dimension string (e.g. "80x24").
+// MaxPrintDim bounds each axis of --print WxH to avoid accidental OOM allocations.
+const MaxPrintDim = 10000
+
+// ParseSize parses a "WxH" cell dimension string (e.g. "80x23").
 func ParseSize(val string) (int, int, error) {
 	trimmed := strings.TrimSpace(strings.ToLower(val))
 	parts := strings.Split(trimmed, "x")
 	if len(parts) != 2 {
-		return 0, 0, fmt.Errorf("size must be in WxH format (e.g. 80x24)")
+		return 0, 0, fmt.Errorf("size must be in WxH format (e.g. 80x23)")
 	}
 	w, err := strconv.Atoi(strings.TrimSpace(parts[0]))
-	if err != nil || w < 1 {
-		return 0, 0, fmt.Errorf("invalid width %q (must be a positive integer)", parts[0])
+	if err != nil || w < 1 || w > MaxPrintDim {
+		return 0, 0, fmt.Errorf("invalid width %q (must be 1..%d)", parts[0], MaxPrintDim)
 	}
 	h, err := strconv.Atoi(strings.TrimSpace(parts[1]))
-	if err != nil || h < 1 {
-		return 0, 0, fmt.Errorf("invalid height %q (must be a positive integer)", parts[1])
+	if err != nil || h < 1 || h > MaxPrintDim {
+		return 0, 0, fmt.Errorf("invalid height %q (must be 1..%d)", parts[1], MaxPrintDim)
 	}
 	return w, h, nil
 }
@@ -130,7 +133,7 @@ type Options struct {
 }
 
 // optionalPrintFlag implements flag.Value as a boolean-capable flag that also
-// accepts an optional WxH cell size (e.g. --print or --print=80x24).
+// accepts an optional WxH cell size (e.g. --print or --print=80x23).
 type optionalPrintFlag struct {
 	set     bool
 	hasSize bool
@@ -201,7 +204,7 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 	aspectFlag := fs.Float64("aspect", 0, "Character cell width:height ratio (e.g. 0.50 for terminals, 0.60 for line printers)")
 	bgFlag := fs.String("bg", "", "Terminal background color as hex RRGGBB for edge blending (default: auto-detect)")
 	var printOpt optionalPrintFlag
-	fs.Var(&printOpt, "print", "Render one frame and exit, optionally at WxH cells (e.g. --print 80x24)")
+	fs.Var(&printOpt, "print", "Render one frame and exit, optionally at WxH cells (e.g. --print 80x23)")
 	versionFlag := fs.Bool("version", false, "Print version information and exit")
 
 	fs.Usage = func() {
@@ -219,7 +222,7 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 		fmt.Fprintf(stderr, "  --iter <n>           Fix max iterations (%d..%d) instead of auto-tuning\n", fractal.MinManualIter, fractal.MaxMaxIter)
 		fmt.Fprintf(stderr, "  --aspect <ratio>     Cell width:height ratio (%.2f..%.2f, default %.2f; 0.60 for line printers)\n", fractal.MinCharAspect, fractal.MaxCharAspect, fractal.DefaultCharAspect)
 		fmt.Fprintf(stderr, "  --bg <RRGGBB>        Terminal background for edge blending (default: auto-detect; e.g. --bg 282828)\n")
-		fmt.Fprintf(stderr, "  --print [WxH]        Render one frame and exit, optionally at WxH cells (e.g. 80x24)\n")
+		fmt.Fprintf(stderr, "  --print [WxH]        Render one frame and exit, optionally at WxH cells (e.g. 80x23)\n")
 		fmt.Fprintf(stderr, "  --version            Print version information and exit\n")
 		fmt.Fprintf(stderr, "  --help, -h           Show this help message and exit\n")
 		fmt.Fprintf(stderr, "\nPress '?' or 'h' inside fractty for interactive keyboard and mouse controls.\n")

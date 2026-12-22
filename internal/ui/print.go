@@ -5,12 +5,9 @@ package ui
 
 import (
 	"bufio"
-	"fmt"
 	"io"
-	"math"
 	"runtime"
 	"strconv"
-	"strings"
 
 	"github.com/clipperhouse/uax29/v2/graphemes"
 	"github.com/gdamore/tcell/v3"
@@ -25,7 +22,7 @@ const (
 	// DefaultPrintWidth and DefaultPrintHeight are used in print mode
 	// when --print is given without WxH and stdout is not a TTY.
 	DefaultPrintWidth  = 80
-	DefaultPrintHeight = 24
+	DefaultPrintHeight = 23
 )
 
 // captureScreen is a minimal in-memory tcell.Screen used by Print to capture
@@ -73,6 +70,8 @@ func (c *captureScreen) Put(x, y int, str string, style tcell.Style) (string, in
 }
 
 func (c *captureScreen) Show() {}
+
+func (c *captureScreen) LockRegion(int, int, int, int, bool) {}
 
 // Print renders a single static frame synchronously at cols x rows cells and
 // writes it to w without initializing a real terminal screen. Mono mode emits
@@ -122,133 +121,10 @@ func Print(w io.Writer, opts config.Options, cols, rows int, detected palette.Te
 	cs := newCaptureScreen(cols, rows)
 	PresentBuffer(cs, buf, overlay)
 
-	var meta string
-	if caps.ColorMode != palette.ModeMono {
-		meta = formatReconstructCommand(snap, opts, cols, rows)
-	}
-	return writeCaptureScreen(w, cs, caps.ColorMode, meta)
+	return writeCaptureScreen(w, cs, caps.ColorMode)
 }
 
-func posixShellQuote(s string) string {
-	if s == "" {
-		return "''"
-	}
-	safe := true
-	hasNonASCII := false
-	for _, r := range s {
-		if r < 0x20 || r > 0x7e {
-			safe = false
-			hasNonASCII = true
-			break
-		}
-		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') ||
-			r == '_' || r == '-' || r == '.' || r == ',' || r == '/' || r == ':' || r == '+') {
-			safe = false
-		}
-	}
-	if safe {
-		return s
-	}
-	if !hasNonASCII {
-		return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-	}
-	return ansiCQuoteASCII(s)
-}
-
-// ansiCQuoteASCII formats s as a 7-bit printable ASCII $'...' string using
-// \uXXXX / \UXXXXXXXX escapes for non-ASCII runes so ECMA-48 APC/ST payloads
-// never contain raw C1 bytes (such as 0x9C) inside UTF-8 sequences.
-func ansiCQuoteASCII(s string) string {
-	var b strings.Builder
-	b.WriteString("$'")
-	for _, r := range s {
-		switch {
-		case r == '\\':
-			b.WriteString(`\\`)
-		case r == '\'':
-			b.WriteString(`\'`)
-		case r < 0x20 || r == 0x7f:
-			fmt.Fprintf(&b, `\x%02x`, r)
-		case r <= 0x7e:
-			b.WriteRune(r)
-		case r <= 0xffff:
-			fmt.Fprintf(&b, `\u%04x`, r)
-		default:
-			fmt.Fprintf(&b, `\U%08x`, r)
-		}
-	}
-	b.WriteByte('\'')
-	return b.String()
-}
-
-func escapeCustomGlyphs(raw string) string {
-	var b strings.Builder
-	for _, r := range raw {
-		if r == '\\' || r == ']' {
-			b.WriteByte('\\')
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
-}
-
-func coordPrecision(zoom float64) int {
-	if zoom <= 1 {
-		return 4
-	}
-	return min(max(int(math.Ceil(math.Log10(zoom)))+3, 4), 28)
-}
-
-func formatCoord(d fractal.DD, prec int) string {
-	s := d.Format(prec)
-	if strings.ContainsRune(s, '.') {
-		s = strings.TrimRight(s, "0")
-		s = strings.TrimRight(s, ".")
-	}
-	if s == "-0" || s == "" {
-		return "0"
-	}
-	return s
-}
-
-func formatReconstructCommand(snap RenderSnapshot, opts config.Options, cols, rows int) string {
-	ov := snap.Overlay
-	zoom := snap.VP.Zoom()
-	prec := coordPrecision(zoom)
-	parts := []string{
-		"fractty",
-		"--center", formatCoord(snap.VP.CX, prec) + "," + formatCoord(snap.VP.CY, prec),
-		"--zoom", fmt.Sprintf("%.6g", zoom),
-		"--color", ov.ColorMode.String(),
-		"--print", fmt.Sprintf("%dx%d", cols, rows),
-	}
-	if ov.ColorMode != palette.ModeMono {
-		parts = append(parts, "--palette", posixShellQuote(palette.At(ov.PaletteIdx).Name))
-	}
-	if ov.ColorMode == palette.Mode16 || ov.ColorMode == palette.Mode256 {
-		parts = append(parts, "--dither", ov.DitherMode.String())
-	}
-	if ov.GlyphMode == palette.GlyphCustom {
-		parts = append(parts, "--glyphs", posixShellQuote("["+escapeCustomGlyphs(ov.CustomGlyphs)+"]"))
-	} else {
-		parts = append(parts, "--glyphs", ov.GlyphMode.String())
-	}
-	if ov.Invert {
-		parts = append(parts, "--invert")
-	}
-	if opts.IterOverride > 0 {
-		parts = append(parts, "--iter", strconv.Itoa(opts.IterOverride))
-	}
-	if opts.HasCharAspect {
-		parts = append(parts, "--aspect", fmt.Sprintf("%.2f", opts.CharAspect))
-	}
-	if opts.HasBackground {
-		parts = append(parts, "--bg", fmt.Sprintf("%02x%02x%02x", ov.Background.R, ov.Background.G, ov.Background.B))
-	}
-	return strings.Join(parts, " ")
-}
-
-func writeCaptureScreen(w io.Writer, cs *captureScreen, mode palette.ColorMode, apcMeta string) error {
+func writeCaptureScreen(w io.Writer, cs *captureScreen, mode palette.ColorMode) error {
 	bw := bufio.NewWriter(w)
 	plain := mode == palette.ModeMono
 
@@ -294,11 +170,6 @@ func writeCaptureScreen(w io.Writer, cs *captureScreen, mode palette.ColorMode, 
 			}
 		}
 		if err := bw.WriteByte('\n'); err != nil {
-			return err
-		}
-	}
-	if !plain && apcMeta != "" {
-		if _, err := bw.WriteString("\x1b_" + apcMeta + "\x1b\\"); err != nil {
 			return err
 		}
 	}

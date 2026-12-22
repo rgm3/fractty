@@ -17,7 +17,7 @@ import (
 
 func shadedPixelColor(val, distPx float32, state fractal.PixelState, pal palette.Palette, mode palette.ColorMode, colorScale float64, bg palette.RGB) color.Color {
 	if state == fractal.PixelEmpty || val < 0 {
-		return color.Black
+		return color.Default
 	}
 	return pal.ColorForSmoothShaded(val, palette.EdgeShade(distPx), mode, colorScale, bg)
 }
@@ -98,21 +98,28 @@ func pixelColor(buf *fractal.FrameBuffer, i, x, y, offX, offY int, pal palette.P
 	case overlay.ColorMode == palette.ModeTrueColor:
 		c = bufferPixelColor(buf, i, pal, overlay, scale)
 	case buf.States[i] == fractal.PixelEmpty:
-		c = color.Black
+		c = color.Default
 	case overlay.DitherMode == palette.DitherBayer:
 		c = pal.ColorForSmoothBayer(buf.Vals[i], palette.EdgeShade(buf.Dists[i]), x+offX, y+offY, overlay.ColorMode, scale, overlay.Background)
 	default:
 		c = shadedPixelColor(buf.Vals[i], buf.Dists[i], buf.States[i], pal, overlay.ColorMode, scale, overlay.Background)
 	}
 	if overlay.Invert && !overlay.GlyphMode.IsRamp() {
-		return invertColor(c, overlay.ColorMode)
+		return invertColor(c, overlay.ColorMode, overlay.Background)
 	}
 	return c
 }
 
-// invertColor flips brightness/polarity for non-ramp modes so the black set
-// interior becomes bright white. In truecolor it performs exact RGB inversion.
-func invertColor(c color.Color, mode palette.ColorMode) color.Color {
+// invertColor flips brightness/polarity for non-ramp modes so the default
+// interior becomes contrasting bright/inverted. In truecolor it performs exact
+// RGB inversion (resolving color.Default against bg).
+func invertColor(c color.Color, mode palette.ColorMode, bg palette.RGB) color.Color {
+	if c == color.Default {
+		if mode == palette.ModeTrueColor {
+			return color.NewRGBColor(255-bg.R, 255-bg.G, 255-bg.B)
+		}
+		return color.White
+	}
 	if c == color.Black {
 		return color.White
 	}
@@ -135,8 +142,13 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 	if sw <= 0 || sh <= 0 {
 		return
 	}
+	// Clear any cell locks left over from a previous wide-glyph frame.
+	s.LockRegion(0, 0, sw, sh, false)
 
-	const lowerHalfBlock = "▄" // U+2584 Lower half block
+	const (
+		lowerHalfBlock = "▄" // U+2584 Lower half block
+		upperHalfBlock = "▀" // U+2580 Upper half block
+	)
 	st := tcell.StyleDefault
 	pal := palette.At(overlay.PaletteIdx)
 	userScale := overlay.ColorScale
@@ -179,9 +191,21 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 		rampLo, rampHi, _ := buf.LogEscapeRange()
 		const fineDimBG = 0.20
 		putRampCell := func(x, row int, ch string, cellSt tcell.Style) {
-			s.Put(x, row, ch, cellSt)
+			_, putW := s.Put(x, row, ch, cellSt)
+			gw := palette.GlyphWidth(ch)
+			if putW > 0 && putW < gw {
+				// Work around tcell/displaywidth reporting width 1 for wide
+				// emoji (such as text-default bases with skin-tone modifiers
+				// like ✌🏼): clear and lock the continuation cells so tcell
+				// skips drawing them and emits an explicit cursor move for
+				// the following cell instead of shifting the rest of the row.
+				for dx := putW; dx < gw && x+dx < sw; dx++ {
+					s.Put(x+dx, row, " ", cellSt)
+					s.LockRegion(x+dx, row, 1, 1, true)
+				}
+			}
 			if cellWidth > 1 {
-				for dx := palette.GlyphWidth(ch); dx < cellWidth && x+dx < sw; dx++ {
+				for dx := gw; dx < cellWidth && x+dx < sw; dx++ {
 					s.Put(x+dx, row, " ", cellSt)
 				}
 			}
@@ -210,24 +234,22 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 				isFineTrueColor := overlay.GlyphMode == palette.GlyphASCIIFine && overlay.ColorMode == palette.ModeTrueColor
 				isDimBG := isFineTrueColor || (overlay.GlyphMode == palette.GlyphCustom && cellWidth > 1 && overlay.ColorMode == palette.ModeTrueColor)
 				if ch == " " && !isDimBG {
-					putRampCell(x, row, ch, st.Background(color.Black))
+					putRampCell(x, row, ch, st)
 					continue
 				}
 				fg := pixelColor(buf, i, sx, sy, offX, offY, pal, overlay, effScale)
-				bg := color.Black
+				bg := color.Default
 				if v < 0 {
-					isTwoCharMask := overlay.GlyphMode == palette.GlyphCustom && len(ramp) == 2
-					if overlay.Invert != isTwoCharMask {
-						fg = color.Silver
-					} else {
-						fg = color.Black
-					}
+					// Interior non-space glyphs use the terminal's default
+					// foreground on its default background so they stay
+					// readable on both dark and light themes.
+					fg = color.Default
 				} else if isDimBG {
 					r, g, b := fg.RGB()
 					bg = color.NewRGBColor(
-						int32(math.Round(float64(r)*fineDimBG)),
-						int32(math.Round(float64(g)*fineDimBG)),
-						int32(math.Round(float64(b)*fineDimBG)),
+						int32(math.Round(float64(overlay.Background.R)+float64(r-overlay.Background.R)*fineDimBG)),
+						int32(math.Round(float64(overlay.Background.G)+float64(g-overlay.Background.G)*fineDimBG)),
+						int32(math.Round(float64(overlay.Background.B)+float64(b-overlay.Background.B)*fineDimBG)),
 					)
 				}
 				if ch == " " {
@@ -268,7 +290,7 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 					s.Put(x, row, ch, st)
 					continue
 				}
-				ch, bg, fg := palette.BrailleBlockCell(cs)
+				ch, bg, fg := palette.BrailleBlockCellBG(cs, overlay.Background)
 				putStyled(x, row, ch, bg, fg)
 			}
 		}
@@ -301,7 +323,7 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 					s.Put(x, row, palette.QuadrantGlyph(mask), st)
 					continue
 				}
-				ch, bg, fg := palette.QuadrantBlockCell(ul, ur, ll, lr)
+				ch, bg, fg := palette.QuadrantBlockCellBG(ul, ur, ll, lr, overlay.Background)
 				putStyled(x, row, ch, bg, fg)
 			}
 		}
@@ -330,7 +352,14 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 					s.Put(x, row, ch, st)
 					continue
 				}
-				putStyled(x, row, lowerHalfBlock, bg, fg)
+				if bg == color.Default && fg == color.Default {
+					putStyled(x, row, " ", color.Default, color.Default)
+				} else if fg == color.Default {
+					// Keep color.Default in the bg slot (SGR 49) by flipping to an upper half-block.
+					putStyled(x, row, upperHalfBlock, color.Default, bg)
+				} else {
+					putStyled(x, row, lowerHalfBlock, bg, fg)
+				}
 			}
 		}
 	}
@@ -339,9 +368,9 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 		drawSelectionBox(s, overlay.Selection, wideRamp)
 	}
 	if overlay.Status != "" {
-		drawStatusPill(s, overlay.Status)
+		drawStatusPill(s, overlay.Status, wideRamp)
 	} else if overlay.HUD != "" {
-		drawStatusPill(s, overlay.HUD)
+		drawStatusPill(s, overlay.HUD, wideRamp)
 	}
 	if overlay.ShowBookmarks {
 		drawBookmarksOverlay(s, overlay.BookmarkIdx, wideRamp)
@@ -352,17 +381,18 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 	s.Show()
 }
 
-// clearWideEdges blanks every column of any wide (cellWidth > 1) glyph cell
-// touched by the left edge x0 or right edge x1 across rows y0..y1 so terminals
-// never paint a wide emoji over a border or leave stray half-cells inside it.
+// clearWideEdges unlocks and blanks every column of any wide (cellWidth > 1)
+// glyph cell touched by the left edge x0 or right edge x1 across rows y0..y1
+// so terminals never paint a wide emoji over a border or leave stray half-cells.
 func clearWideEdges(s tcell.Screen, x0, x1, y0, y1, sw, cellWidth int) {
 	if cellWidth <= 1 || sw <= 0 {
 		return
 	}
-	blank := tcell.StyleDefault.Background(color.Black)
+	blank := tcell.StyleDefault
 	for _, edge := range []int{x0, x1} {
 		start := max((edge/cellWidth)*cellWidth, 0)
 		end := min(start+cellWidth-1, sw-1)
+		s.LockRegion(start, y0, end-start+1, y1-y0+1, false)
 		for x := start; x <= end; x++ {
 			for y := y0; y <= y1; y++ {
 				s.Put(x, y, " ", blank)
@@ -393,6 +423,8 @@ func drawSelectionBox(s tcell.Screen, sel SelectionBox, cellWidth int) {
 	}
 
 	clearWideEdges(s, x0, x1, y0, y1, sw, cellWidth)
+	s.LockRegion(x0, y0, x1-x0+1, 1, false)
+	s.LockRegion(x0, y1, x1-x0+1, 1, false)
 	st := tcell.StyleDefault.Background(color.Black).Foreground(color.Yellow).Bold(true)
 	if x0 == x1 && y0 == y1 {
 		s.Put(x0, y0, string(tcell.RunePlus), st)
@@ -412,16 +444,25 @@ func drawSelectionBox(s tcell.Screen, sel SelectionBox, cellWidth int) {
 	s.Put(x1, y1, string(tcell.RuneLRCorner), st)
 }
 
-func drawStatusPill(s tcell.Screen, msg string) {
+func drawStatusPill(s tcell.Screen, msg string, cellWidth int) {
 	sw, sh := s.Size()
 	if sw < 4 || sh < 1 || msg == "" {
 		return
 	}
+	pill := " " + msg + " "
+	pillW := 0
+	for _, g := range func() []string { gs, _ := palette.SplitRamp(pill); return gs }() {
+		pillW += palette.GlyphWidth(g)
+	}
+	endX := min(max(pillW-1, 0), sw-1)
+	s.LockRegion(0, sh-1, endX+1, 1, false)
+	clearWideEdges(s, 0, endX, sh-1, sh-1, sw, cellWidth)
 	st := tcell.StyleDefault.Background(color.Black).Foreground(color.Yellow).Bold(true)
-	putClipped(s, 0, sh-1, sw, " "+msg+" ", st)
+	putClipped(s, 0, sh-1, sw, pill, st)
 }
 
 func drawBox(s tcell.Screen, x0, y0, w, h int, borderStyle, fillStyle tcell.Style) {
+	s.LockRegion(x0, y0, w, h, false)
 	for row := range h {
 		y := y0 + row
 		for col := range w {

@@ -101,10 +101,10 @@ Render a single frame and exit without starting the interactive TUI, optionally
 at
 .I WxH
 cells (for example,
-.B \-\-print 80x24
+.B \-\-print 80x23
 or
-.BR \-\-print=80x24 ).
-Defaults to the terminal size when stdout is a TTY, or 80x24 otherwise.
+.BR \-\-print=80x23 ).
+Defaults to the terminal size when stdout is a TTY, or 80x23 otherwise.
 Automatically enabled when stdout is not a TTY.
 .TP
 .B \-\-version
@@ -226,12 +226,6 @@ picture of the Mandelbrot set; see
 .EX
 fractty \-\-glyphs "[ *]" \-\-center \-0.875,0 \-\-zoom 1.37 \-\-iter 100 \-\-aspect 0.58 \-\-color mono \-\-print 78x31
 .EE
-.TP
-Recreate Ken Shirriff's 132x60, 24-iteration IBM 1401 line-printer run (see
-.IR https://www.righto.com/2015/03/12-minute-mandelbrot-fractals-on-50.html ):
-.EX
-fractty \-\-glyphs "[ X]" \-\-center \-0.75,0 \-\-zoom 1.15 \-\-iter 24 \-\-aspect 0.60 \-\-color mono \-\-print 132x60
-.EE
 .SH NOTES
 Rendering gets slower at deep zooms, in large terminal windows, or with very
 small fonts.
@@ -272,13 +266,15 @@ When stdout is redirected, print mode defaults to monochrome unless
 .B \-\-color
 is passed.
 .SH SEE ALSO
-.I MATH.md
+.IR EXAMPLES.md ,
+.IR MATH.md ,
 and
 .I DITHERING.md
 (distributed with
 .BR fractty )
-for details on smooth coloring, distance estimation, dithering, glyph geometry,
-automatic iteration limits, and double-double precision arithmetic.
+for command-line examples and details on smooth coloring, distance estimation,
+dithering, glyph geometry, automatic iteration limits, and double-double
+precision arithmetic.
 .PP
 Project homepage:
 .I https://github.com/rgm3/fractty

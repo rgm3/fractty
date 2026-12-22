@@ -61,29 +61,8 @@ func TestPrintTrueColorEmitsANSI(t *testing.T) {
 	if !strings.Contains(out, "\x1b[") || !strings.Contains(out, "\x1b[0m\n") {
 		t.Fatalf("expected ANSI escape sequences and line resets in truecolor output")
 	}
-	if !strings.Contains(out, "\x1b_fractty --center -0.6,0 --zoom ") || !strings.Contains(out, " --print 16x8 ") || !strings.HasSuffix(out, "\x1b\\") {
-		t.Fatalf("expected clean trailing APC/ST metadata in truecolor output, got suffix %q", out[max(0, len(out)-160):])
-	}
-}
-
-func TestPosixShellQuoteAndEscapeCustomGlyphs(t *testing.T) {
-	raw := ` .'"$!\` + "]"
-	escaped := "[" + escapeCustomGlyphs(raw) + "]"
-	quoted := posixShellQuote(escaped)
-	want := `'[ .'\''"$!\\\]]'`
-	if quoted != want {
-		t.Fatalf("posixShellQuote(escaped) = %s, want %s", quoted, want)
-	}
-	// Confirm ParseGlyphMode round-trips the escaped ramp verbatim.
-	mode, ramp, _, err := palette.ParseGlyphMode(escaped)
-	if err != nil {
-		t.Fatalf("ParseGlyphMode(%q): %v", escaped, err)
-	}
-	if mode != palette.GlyphCustom {
-		t.Fatalf("got mode %v, want GlyphCustom", mode)
-	}
-	if got := strings.Join(ramp, ""); got != raw {
-		t.Fatalf("round-tripped ramp = %q, want %q", got, raw)
+	if strings.Contains(out, "\x1b_") {
+		t.Fatalf("did not expect APC metadata in truecolor output")
 	}
 }
 
@@ -102,11 +81,11 @@ func TestPrintTwoCharMaskInColorIsVisible(t *testing.T) {
 		t.Fatalf("Print: %v", err)
 	}
 	out := buf.String()
-	// Interior '*' cells must be drawn with a visible foreground (Silver = SGR 37)
-	// on black background (40). Because fg is skipped on leading spaces, bg=40 is
-	// emitted first and '*' only needs SGR 37 (or 37;40 if starting a row).
-	if !strings.Contains(out, "\x1b[37m*") && !strings.Contains(out, "\x1b[37;40m*") {
-		t.Fatalf("expected visible non-black foreground for interior '*' in color mode, got:\n%q", out)
+	// Interior '*' cells must be drawn with the terminal's default foreground
+	// (SGR 39) on default background (49) so they remain visible on both dark
+	// and light themes.
+	if !strings.Contains(out, "\x1b[39m*") && !strings.Contains(out, "\x1b[39;49m*") {
+		t.Fatalf("expected visible default foreground (SGR 39) for interior '*' in color mode, got:\n%q", out)
 	}
 }
 
@@ -130,10 +109,10 @@ func TestPrintCompactANSISkipsSpaceFGAndShortCodes(t *testing.T) {
 		t.Fatalf("expected 2-char mask in 256-color mode not to emit 38;5; codes for invisible space fg")
 	}
 	if strings.Contains(out, "48;5;0") {
-		t.Fatalf("expected ANSI black background to use compact SGR 40 instead of 48;5;0")
+		t.Fatalf("expected default background to use compact SGR 49 instead of 48;5;0")
 	}
-	if !strings.Contains(out, "\x1b[40m") || !strings.Contains(out, "\x1b[37m*") {
-		t.Fatalf("expected compact \\x1b[40m and \\x1b[37m* sequences")
+	if !strings.Contains(out, "\x1b[49m") || !strings.Contains(out, "\x1b[39m*") {
+		t.Fatalf("expected compact \\x1b[49m and \\x1b[39m* sequences, got:\n%q", out)
 	}
 }
 
@@ -168,45 +147,6 @@ func TestPrintWideAndMultiRuneEmojiAlignment(t *testing.T) {
 		if w != 31 {
 			t.Fatalf("line %d display width = %d, want 31 (%q)", y, w, line)
 		}
-	}
-}
-
-func TestPrintAPCMetadataUsesASCIIEscapesForEmojiAndHanzi(t *testing.T) {
-	for _, ramp := range []string{"🤍💛🧡❤️💜🤎🖤", "一十口日月田晶龘", " ❤️"} {
-		var buf bytes.Buffer
-		opts := config.Options{
-			ColorMode:    "truecolor",
-			GlyphMode:    palette.GlyphCustom,
-			CustomGlyphs: ramp,
-			HasGlyphMode: true,
-			PaletteIndex: 0,
-			Print:        true,
-		}
-		caps := palette.TerminalCaps{Colors: 1 << 24, ColorMode: palette.ModeTrueColor}
-		if err := Print(&buf, opts, 20, 6, caps); err != nil {
-			t.Fatalf("Print(%q): %v", ramp, err)
-		}
-		out := buf.String()
-		start := strings.LastIndex(out, "\x1b_")
-		end := strings.LastIndex(out, "\x1b\\")
-		if start < 0 || end <= start {
-			t.Fatalf("missing APC/ST metadata for ramp %q", ramp)
-		}
-		payload := out[start+2 : end]
-		for i := range len(payload) {
-			if payload[i] < 0x20 || payload[i] > 0x7e {
-				t.Fatalf("APC payload for %q contains non-ASCII/control byte 0x%02x at %d: %q", ramp, payload[i], i, payload)
-			}
-		}
-		if !strings.Contains(payload, "--glyphs $'[") {
-			t.Fatalf("expected $'...' ANSI-C quoting in APC payload for %q, got %q", ramp, payload)
-		}
-	}
-	// Verify literal backslash/bracket escaping survives $'...' quoting.
-	got := posixShellQuote(`[a\\b\]` + "❤️")
-	want := `$'[a\\\\b\\]\u2764\ufe0f'`
-	if got != want {
-		t.Fatalf("posixShellQuote = %q, want %q", got, want)
 	}
 }
 

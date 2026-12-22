@@ -272,6 +272,14 @@ func TestDoubleDoublePrecisionAndDeepZoom(t *testing.T) {
 	if !deepVP.NeedsDeepPrecision() {
 		t.Fatalf("expected NeedsDeepPrecision() true at span 1e-20")
 	}
+	// Resolution-aware precision check triggers earlier on large/high-density buffers.
+	borderlineVP := NewViewportCenter(DDFromFloat(-0.7436), DDFromFloat(0.1318), 3e-12, 2e-12)
+	if borderlineVP.NeedsDeepPrecisionForSize(80, 48) {
+		t.Fatalf("expected 80x48 at span 2e-12 not to need deep precision yet")
+	}
+	if !borderlineVP.NeedsDeepPrecisionForSize(320, 240) {
+		t.Fatalf("expected high-res 320x240 at span 2e-12 to need deep precision")
+	}
 	p0 := deepVP.SubpixelXToRealDD(0, 20)
 	p1 := deepVP.SubpixelXToRealDD(1, 20)
 	step := DDSub(p1, p0).Float64()

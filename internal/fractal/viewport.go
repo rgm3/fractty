@@ -16,9 +16,10 @@ const (
 	DefaultCenterRe = (DefaultX0 + DefaultX1) / 2.0
 	DefaultCenterIm = (DefaultY0 + DefaultY1) / 2.0
 
-	MinViewportSpan   = 1e-28
-	DeepZoomThreshold = 1e-12
-	MaxViewportSpan   = 40.0
+	MinViewportSpan        = 1e-28
+	DeepZoomThreshold      = 1e-12
+	DeepZoomPixelThreshold = 2.5e-14
+	MaxViewportSpan        = 40.0
 
 	// DefaultCharAspect is the full character cell width:height ratio
 	// (0.50 = 1:2 full cell, i.e. square half-blocks).
@@ -148,6 +149,22 @@ func (v Viewport) FormatStatus() string {
 // require double-double arithmetic.
 func (v Viewport) NeedsDeepPrecision() bool {
 	return v.SpanX < DeepZoomThreshold || v.SpanY < DeepZoomThreshold
+}
+
+// NeedsDeepPrecisionForSize reports whether rendering v into a (w x h)
+// framebuffer requires double-double arithmetic, accounting for subpixel
+// spacing on large terminals and high-density glyph modes (quad/braille).
+func (v Viewport) NeedsDeepPrecisionForSize(w, h int) bool {
+	if v.NeedsDeepPrecision() {
+		return true
+	}
+	if w > 0 && v.SpanX/float64(w) < DeepZoomPixelThreshold {
+		return true
+	}
+	if h > 0 && v.SpanY/float64(h) < DeepZoomPixelThreshold {
+		return true
+	}
+	return false
 }
 
 // WithAspect adjusts the viewport's width-to-height ratio to match the terminal's

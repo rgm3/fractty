@@ -46,7 +46,7 @@ func newPixelEvaluator(buf *FrameBuffer) pixelEvaluator {
 		w:        buf.W,
 		h:        buf.H,
 		limit:    buf.MaxIter,
-		deep:     buf.VP.NeedsDeepPrecision(),
+		deep:     buf.VP.NeedsDeepPrecisionForSize(buf.W, buf.H),
 		invPixel: 1.0 / buf.PixelSize(),
 	}
 }

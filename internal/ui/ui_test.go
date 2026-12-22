@@ -31,6 +31,7 @@ type mockScreen struct {
 	w, h   int
 	colors int
 	cells  []mockCell
+	locked []bool
 }
 
 type mockCell struct {
@@ -47,6 +48,15 @@ func newMockScreen(w, h, colors int) *mockScreen {
 func (m *mockScreen) SetSize(w, h int) {
 	m.w, m.h = w, h
 	m.cells = make([]mockCell, w*h)
+	m.locked = make([]bool, w*h)
+}
+
+func (m *mockScreen) LockRegion(x, y, width, height int, lock bool) {
+	for row := max(y, 0); row < min(y+height, m.h); row++ {
+		for col := max(x, 0); col < min(x+width, m.w); col++ {
+			m.locked[row*m.w+col] = lock
+		}
+	}
 }
 
 func (m *mockScreen) Size() (int, int) {
@@ -301,9 +311,6 @@ func TestPresentBufferUsesCorrectSubpixelRows(t *testing.T) {
 	for x := range w {
 		for row := range h {
 			str, style, _ := scr.Get(x, row)
-			if str != "▄" {
-				t.Fatalf("cell (%d,%d) str = %q, want '▄'", x, row, str)
-			}
 			bg := style.GetBackground()
 			fg := style.GetForeground()
 
@@ -312,8 +319,15 @@ func TestPresentBufferUsesCorrectSubpixelRows(t *testing.T) {
 			wantBg := shadedPixelColor(buf.Vals[topIdx], buf.Dists[topIdx], buf.States[topIdx], pal, palette.Mode256, palette.DefaultColorScale, palette.RGB{})
 			wantFg := shadedPixelColor(buf.Vals[botIdx], buf.Dists[botIdx], buf.States[botIdx], pal, palette.Mode256, palette.DefaultColorScale, palette.RGB{})
 
-			if bg != wantBg || fg != wantFg {
-				t.Fatalf("cell (%d,%d): got (bg=%v, fg=%v), want (bg=%v, fg=%v)", x, row, bg, fg, wantBg, wantFg)
+			wantCh := "▄"
+			if wantBg == color.Default && wantFg == color.Default {
+				wantCh = " "
+			} else if wantFg == color.Default {
+				wantCh = "▀"
+				wantBg, wantFg = color.Default, wantBg
+			}
+			if str != wantCh || bg != wantBg || fg != wantFg {
+				t.Fatalf("cell (%d,%d): got (%q, bg=%v, fg=%v), want (%q, bg=%v, fg=%v)", x, row, str, bg, fg, wantCh, wantBg, wantFg)
 			}
 		}
 	}
@@ -1462,6 +1476,17 @@ func TestColorModeCyclingRespectsMaxCaps(t *testing.T) {
 		t.Fatalf("after wrap 'm': got %v, want mono", got)
 	}
 
+	// Cycling through Mode16 preserves the user's selected palette.
+	app.SetCaps(palette.TerminalCaps{Colors: 1 << 24, ColorMode: palette.ModeTrueColor})
+	sunsetIdx := palette.IndexByName("Sunset")
+	app.ApplyStartupOptions(w, h, config.Options{PaletteIndex: sunsetIdx})
+	for range 4 {
+		app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "m", tcell.ModNone), w, h)
+	}
+	if got := app.OverlaySnapshot().PaletteIdx; got != sunsetIdx {
+		t.Fatalf("cycling m across Mode16 clobbered palette: got %d, want Sunset (%d)", got, sunsetIdx)
+	}
+
 	// On a 16-color ceiling, 'm' only toggles between mono and 16.
 	app.SetCaps(palette.TerminalCaps{Colors: 16, ColorMode: palette.Mode16})
 	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "m", tcell.ModNone), w, h)
@@ -1557,7 +1582,7 @@ func TestPresentBufferRampSpacesUseUniformStyle(t *testing.T) {
 		ColorScale:   palette.DefaultColorScale,
 	})
 
-	wantSpaceStyle := tcell.StyleDefault.Background(color.Black)
+	wantSpaceStyle := tcell.StyleDefault
 	spaces := 0
 	for y := range 10 {
 		for x := range 20 {
@@ -1655,5 +1680,92 @@ func TestPresentBufferCrossResolutionGlyphModes(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestSkinToneWidthLockingAndOverlayUnlock(t *testing.T) {
+	// mockScreen.Put returns width 1 (matching tcell/displaywidth on ✌🏼), while
+	// palette.GlyphWidth("✌🏼") == 2: PresentBuffer must lock the continuation
+	// cell (x+1, row) and unlock overlay regions (status pill / help box).
+	const sw, sh = 24, 10
+	vp := fractal.DefaultViewportForSize(sw, sh, fractal.DefaultCharAspect)
+	buf := fractal.NewFrameBuffer(sw, sh, vp)
+	fractal.RefineBuffer(buf, nil, nil)
+
+	scr := newMockScreen(sw, sh, 1<<24)
+	PresentBuffer(scr, buf, OverlayState{
+		PaletteIdx:   0,
+		ColorMode:    palette.ModeTrueColor,
+		GlyphMode:    palette.GlyphCustom,
+		CustomGlyphs: " ✌🏼",
+		Status:       "Invert: off",
+		ColorScale:   palette.DefaultColorScale,
+	})
+	lockedCount := 0
+	for y := range sh - 1 {
+		for x := 0; x < sw-1; x += 2 {
+			if scr.locked[y*sw+x+1] {
+				lockedCount++
+			}
+		}
+	}
+	if lockedCount == 0 {
+		t.Fatalf("expected skin-tone continuation cells to be locked in interactive screen")
+	}
+	// Status pill row (sh-1) across columns 0..12 (" Invert: off ", len 13) must be unlocked
+	// and bisected wide cell [12, 13] cleared.
+	for x := range 14 {
+		if scr.locked[(sh-1)*sw+x] {
+			t.Fatalf("status pill column %d on bottom row remained locked", x)
+		}
+	}
+	if ch, _, _ := scr.Get(13, sh-1); ch != " " {
+		t.Fatalf("bisected wide cell right half at col 13 = %q, want cleared space", ch)
+	}
+}
+
+func TestNonSpaceInteriorRampGlyphUsesVisibleDefaultFG(t *testing.T) {
+	const sw, sh = 20, 10
+	vp := fractal.DefaultViewportForSize(sw, sh, fractal.DefaultCharAspect)
+	buf := fractal.NewFrameBuffer(sw, sh, vp)
+	fractal.RefineBuffer(buf, nil, nil)
+
+	scr := newMockScreen(sw, sh, 1<<24)
+	PresentBuffer(scr, buf, OverlayState{
+		PaletteIdx:   0,
+		ColorMode:    palette.ModeTrueColor,
+		GlyphMode:    palette.GlyphCustom,
+		CustomGlyphs: ".X",
+		Invert:       true,
+		ColorScale:   palette.DefaultColorScale,
+	})
+	foundInterior := false
+	for y := range sh {
+		for x := range sw {
+			if buf.Vals[y*sw+x] < 0 {
+				foundInterior = true
+				ch, style, _ := scr.Get(x, y)
+				if ch != "." || style.GetForeground() != color.Default || style.GetBackground() != color.Default {
+					t.Fatalf("interior cell (%d,%d) = (%q, fg=%v, bg=%v), want ('.', Default, Default)",
+						x, y, ch, style.GetForeground(), style.GetBackground())
+				}
+			}
+		}
+	}
+	if !foundInterior {
+		t.Fatalf("expected at least one interior cell")
+	}
+}
+
+func TestFullAxisBoxZoomDoesNotReportMaxZoom(t *testing.T) {
+	app := NewState()
+	const w, h = 80, 24
+	app.ResetForSize(w, h)
+
+	app.HandleMouseEvent(tcell.NewEventMouse(0, 10, tcell.ButtonSecondary, tcell.ModNone), w, h)
+	app.HandleMouseEvent(tcell.NewEventMouse(w-1, 10, tcell.ButtonSecondary, tcell.ModNone), w, h)
+	app.HandleMouseEvent(tcell.NewEventMouse(w-1, 10, tcell.ButtonNone, tcell.ModNone), w, h)
+	if st := app.OverlaySnapshot().Status; strings.Contains(st, "Max zoom") {
+		t.Fatalf("full-width box zoom at 1x erroneously reported %q", st)
 	}
 }

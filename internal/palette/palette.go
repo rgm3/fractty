@@ -436,14 +436,15 @@ func ParseHexColor(s string) (RGB, error) {
 // ColorForSmoothShaded maps a smooth escape value to a terminal color with a
 // brightness factor shade in [0, 1] (see EdgeShade). Truecolor blends edges
 // toward bg; palette-indexed modes cannot dim a color, so heavily shaded pixels
-// are drawn as ANSI black. In-set pixels (< 0) always stay ANSI black so they
-// follow the terminal theme.
+// fall back to color.Default (the terminal's default background). In-set pixels
+// (< 0) always use color.Default so they follow the terminal theme on both dark
+// and light backgrounds.
 func (p Palette) ColorForSmoothShaded(smooth float32, shade float64, mode ColorMode, colorScale float64, bg RGB) color.Color {
 	if smooth < 0 {
-		return color.Black
+		return color.Default
 	}
 	if mode != ModeTrueColor && shade < indexedEdgeShadeCutoff {
-		return color.Black
+		return color.Default
 	}
 	t := smoothToT(smooth, colorScale)
 
@@ -491,7 +492,7 @@ func dimRGBToward(r, g, b int32, shade float64, bg RGB) (int32, int32, int32) {
 // ColorForSmoothSS averages 4 sub-pixel samples in RGB space for smooth
 // anti-aliased edges on truecolor terminals, applying per-sample edge shading
 // and blending in-set samples toward bg. A pixel whose samples are all in-set
-// is drawn as ANSI black to match the unsupersampled interior.
+// uses color.Default to match the unsupersampled interior.
 func (p Palette) ColorForSmoothSS(samples [4]float32, shades [4]float64, colorScale float64, bg RGB) color.Color {
 	var sr, sg, sb int32
 	inSet := 0
@@ -510,7 +511,7 @@ func (p Palette) ColorForSmoothSS(samples [4]float32, shades [4]float64, colorSc
 		sb += b
 	}
 	if inSet == len(samples) {
-		return color.Black
+		return color.Default
 	}
 	return color.NewRGBColor((sr+2)/4, (sg+2)/4, (sb+2)/4)
 }

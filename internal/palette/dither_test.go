@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2022 Roland G. McIntosh
+// SPDX-FileCopyrightText: 2022-2026 Roland G. McIntosh
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 package palette
@@ -160,14 +160,14 @@ func TestBayerDitherRangeAndStability(t *testing.T) {
 		t.Fatalf("negative coordinate wrap mismatch")
 	}
 	pal := At(IndexByName("Ocean"))
-	if got := pal.ColorForSmoothBayer(-1, 1, 0, 0, Mode16, DefaultColorScale, RGB{}); got != color.Black {
-		t.Fatalf("in-set Bayer = %v, want Black", got)
+	if got := pal.ColorForSmoothBayer(-1, 1, 0, 0, Mode16, DefaultColorScale, RGB{}); got != color.Default {
+		t.Fatalf("in-set Bayer = %v, want Default", got)
 	}
-	// At minimum edge shade (EdgeShadeFloor), normalized shade is 0 so all Bayer cells darken to Black.
+	// At minimum edge shade (EdgeShadeFloor), normalized shade is 0 so all Bayer cells fall back to Default.
 	for y := range 8 {
 		for x := range 8 {
-			if got := pal.ColorForSmoothBayer(10, EdgeShadeFloor, x, y, Mode16, DefaultColorScale, RGB{}); got != color.Black {
-				t.Fatalf("Bayer at EdgeShadeFloor (%d,%d) = %v, want Black", x, y, got)
+			if got := pal.ColorForSmoothBayer(10, EdgeShadeFloor, x, y, Mode16, DefaultColorScale, RGB{}); got != color.Default {
+				t.Fatalf("Bayer at EdgeShadeFloor (%d,%d) = %v, want Default", x, y, got)
 			}
 		}
 	}
@@ -191,6 +191,19 @@ func TestQuadrantBlockCell(t *testing.T) {
 	if sx, sy := GlyphBraille.SubpixelScale(); sx != 2 || sy != 4 {
 		t.Fatalf("GlyphBraille.SubpixelScale() = (%d,%d), want (2,4)", sx, sy)
 	}
+	// color.Default must always be placed in the bg slot (never fg) so it renders as SGR 49.
+	ch, bg, fg = QuadrantBlockCellBG(color.Blue, color.Default, color.Blue, color.Blue, RGB{})
+	if bg != color.Default || fg != color.Blue || ch != "▙" {
+		t.Fatalf("Default-in-UR quadrant = (%q, bg=%v, fg=%v), want (▙, Default, Blue)", ch, bg, fg)
+	}
+	// Light-theme bg resolves color.Default to the light RGB instead of uint8(-1) or black.
+	lightBG := RGB{0xfd, 0xf6, 0xe3}
+	nearLight := color.NewRGBColor(0xf8, 0xf0, 0xdd)
+	darkBlue := color.NewRGBColor(0x09, 0x0c, 0x2e)
+	ch, bg, fg = QuadrantBlockCellBG(color.Default, nearLight, darkBlue, darkBlue, lightBG)
+	if bg != color.Default || fg != darkBlue || ch != "▄" {
+		t.Fatalf("light-bg quadrant = (%q, bg=%v, fg=%v), want (▄, Default, darkBlue)", ch, bg, fg)
+	}
 }
 
 func TestBrailleBlockCell(t *testing.T) {
@@ -209,5 +222,16 @@ func TestBrailleBlockCell(t *testing.T) {
 	want := string(rune(0x2800 | 0x01 | 0x80))
 	if ch != want || bg != color.Black || fg != color.White {
 		t.Fatalf("diag braille = (%q, %v, %v), want (%q, Black, White)", ch, bg, fg, want)
+	}
+	// Even when color.Default is the minority, it must stay in bg (SGR 49), never fg (SGR 39).
+	mostlyBlue := [8]color.Color{
+		color.Default, color.Blue,
+		color.Blue, color.Blue,
+		color.Blue, color.Blue,
+		color.Blue, color.Blue,
+	}
+	ch, bg, fg = BrailleBlockCellBG(mostlyBlue, RGB{})
+	if bg != color.Default || fg != color.Blue || ch != string(rune(0x2800|0xfe)) {
+		t.Fatalf("Default-minority braille = (%q, bg=%v, fg=%v), want (%q, Default, Blue)", ch, bg, fg, string(rune(0x2800|0xfe)))
 	}
 }

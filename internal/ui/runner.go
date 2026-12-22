@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/gdamore/tcell/v3"
-	"github.com/gdamore/tcell/v3/color"
 
 	"github.com/rgm3/fractty/internal/config"
 	"github.com/rgm3/fractty/internal/fractal"
@@ -21,9 +20,7 @@ import (
 // and progressive rendering loops until the user quits.
 func Run(s tcell.Screen, opts config.Options) {
 	s.SetTitle("fractty")
-	s.SetStyle(tcell.StyleDefault.
-		Foreground(color.White).
-		Background(color.Black))
+	s.SetStyle(tcell.StyleDefault)
 	s.EnableMouse()
 	s.Clear()
 
@@ -276,7 +273,7 @@ func (r *renderer) renderAnimFrame(snap RenderSnapshot, w, subH int) bool {
 	if r.curBuf == nil || r.curBuf.W != w || r.curBuf.H != subH || r.curBuf.VP != frameVP {
 		frameIter := fractal.BaseMaxIter(frameVP, w, subH)
 		scaleDiv := 2
-		if frameIter >= halfResIterThreshold || frameVP.NeedsDeepPrecision() {
+		if frameIter >= halfResIterThreshold || frameVP.NeedsDeepPrecisionForSize(w, subH) {
 			scaleDiv = 3
 		}
 		coarseW, coarseH := max(w/scaleDiv, 1), max(subH/scaleDiv, 1)
@@ -412,8 +409,11 @@ func (r *renderer) renderStaticFrame(snap RenderSnapshot, w, subH int) bool {
 	if completed && !isCancelled() {
 		r.app.UpdateAutoColorScale(snap.Generation, r.curBuf)
 	}
-	if completed && !r.curBuf.SSDone && !isCancelled() && r.app.OverlaySnapshot().ColorMode == palette.ModeTrueColor {
-		completed, _ = fractal.SupersampleEdges(r.curBuf, runtime.NumCPU(), presentNow, isCancelled)
+	if completed && !r.curBuf.SSDone && !isCancelled() {
+		ov := r.app.OverlaySnapshot()
+		if ov.ColorMode == palette.ModeTrueColor && !ov.GlyphMode.IsRamp() {
+			completed, _ = fractal.SupersampleEdges(r.curBuf, runtime.NumCPU(), presentNow, isCancelled)
+		}
 	}
 
 	curOverlay := r.app.OverlaySnapshot()
@@ -434,7 +434,7 @@ func shouldHalfResPreview(buf *fractal.FrameBuffer) bool {
 	if buf == nil || buf.W < halfResMinDim || buf.H < halfResMinDim {
 		return false
 	}
-	expensive := buf.VP.NeedsDeepPrecision() ||
+	expensive := buf.VP.NeedsDeepPrecisionForSize(buf.W, buf.H) ||
 		buf.MaxIter >= halfResIterThreshold ||
 		(buf.W*buf.H >= halfResLargePixels && buf.MaxIter >= halfResLargeIter)
 	if !expensive {

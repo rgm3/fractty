@@ -72,7 +72,7 @@ run][ken_shirriff]:
 ./fractty --glyphs "[ ·┈─═╋╬█]" --print 80x23
 ```
 
-## 8-bit ASCII Examples
+## Geometric & Symbol Examples
 
 ```sh
 # Concentric dots / bubbles

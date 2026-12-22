@@ -14,8 +14,8 @@ func TestPalettesAcrossColorModes(t *testing.T) {
 	for i := range Count() {
 		pal := At(i)
 		for _, mode := range modes {
-			if got := pal.ColorForSmooth(-1.0, mode, DefaultColorScale); got != color.Black {
-				t.Fatalf("palette %s (%s): converged color = %v, want Black", pal.Name, mode, got)
+			if got := pal.ColorForSmooth(-1.0, mode, DefaultColorScale); got != color.Default {
+				t.Fatalf("palette %s (%s): converged color = %v, want Default", pal.Name, mode, got)
 			}
 			c := pal.ColorForSmooth(12.5, mode, DefaultColorScale)
 			if c == color.Default {
@@ -90,9 +90,9 @@ func TestEdgeShade(t *testing.T) {
 	if dr > fr || dg > fg || db > fb || dr+dg+db >= fr+fg+fb {
 		t.Fatalf("shaded truecolor %v should be darker than %v", dim, full)
 	}
-	// Indexed modes cannot dim, so heavily shaded pixels go black.
-	if got := pal.ColorForSmoothShaded(10, EdgeShadeFloor, Mode256, DefaultColorScale, RGB{}); got != color.Black {
-		t.Fatalf("256-color near-boundary pixel = %v, want Black", got)
+	// Indexed modes cannot dim, so heavily shaded pixels fall back to terminal default bg.
+	if got := pal.ColorForSmoothShaded(10, EdgeShadeFloor, Mode256, DefaultColorScale, RGB{}); got != color.Default {
+		t.Fatalf("256-color near-boundary pixel = %v, want Default", got)
 	}
 	if got := pal.ColorForSmoothShaded(10, 1, Mode256, DefaultColorScale, RGB{}); got != pal.ColorForSmooth(10, Mode256, DefaultColorScale) {
 		t.Fatalf("unshaded 256-color pixel changed: %v", got)
@@ -129,14 +129,14 @@ func TestEdgeBlendTowardBackground(t *testing.T) {
 	if a, b := pal.ColorForSmoothShaded(10, 1, ModeTrueColor, DefaultColorScale, bg), pal.ColorForSmooth(10, ModeTrueColor, DefaultColorScale); a != b {
 		t.Fatalf("shade 1 changed with bg: %v vs %v", a, b)
 	}
-	// Interior stays ANSI black so it follows the terminal theme.
-	if got := pal.ColorForSmoothShaded(-1, 1, ModeTrueColor, DefaultColorScale, bg); got != color.Black {
-		t.Fatalf("in-set with bg = %v, want Black", got)
+	// Interior stays color.Default so it follows the terminal theme on both dark and light backgrounds.
+	if got := pal.ColorForSmoothShaded(-1, 1, ModeTrueColor, DefaultColorScale, bg); got != color.Default {
+		t.Fatalf("in-set with bg = %v, want Default", got)
 	}
 
-	// Supersampled: all in-set -> ANSI black; half in-set blends toward bg, not black.
-	if got := pal.ColorForSmoothSS([4]float32{-1, -1, -1, -1}, [4]float64{1, 1, 1, 1}, DefaultColorScale, bg); got != color.Black {
-		t.Fatalf("all-in-set SS = %v, want Black", got)
+	// Supersampled: all in-set -> color.Default; half in-set blends toward bg, not black.
+	if got := pal.ColorForSmoothSS([4]float32{-1, -1, -1, -1}, [4]float64{1, 1, 1, 1}, DefaultColorScale, bg); got != color.Default {
+		t.Fatalf("all-in-set SS = %v, want Default", got)
 	}
 	mixed := [4]float32{-1, -1, 10, 10}
 	ones := [4]float64{1, 1, 1, 1}
