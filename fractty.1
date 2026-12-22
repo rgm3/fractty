@@ -34,8 +34,10 @@ Default:
 .TP
 .BI \-\-dither " mode"
 Dithering mode for monochrome, 16-, and 256-color terminals:
-.BR auto ", " none ", or " bayer
-(8x8 pan-stable Bayer ordered dithering).
+.BR auto ", " none ", " bayer
+(8x8 pan-stable Bayer ordered dithering), or
+.B mix
+(in-cell glyph-density blend between adjacent palette stops on indexed ramp glyphs).
 Default:
 .BR auto .
 .TP
@@ -129,7 +131,9 @@ Zoom out at the center.
 Cycle forward or backward through color palettes.
 .TP
 .BR d " / " D
-Toggle 8x8 Bayer dithering in monochrome, 16-, and 256-color modes.
+Cycle dithering modes
+.RB ( none ", " bayer ", and " mix
+on indexed ramp glyphs) in monochrome, 16-, and 256-color modes.
 .TP
 .BR g " / " G
 Cycle through glyph modes

@@ -214,9 +214,8 @@ func RampGlyph(smooth float32, maxIter int, ramp []string, invert bool) string {
 // [0, 1]) so ramps span all stops regardless of auto-tuned maxIter or zoom
 // depth. When hi <= lo, it falls back to [0, log2(maxIter+1)]. For a 2-glyph
 // ramp, it acts as a binary set mask where ramp[0] is exterior and ramp[1] is
-// interior (flipped when invert is true). For longer ramps, invert flips the
-// interior between sparse (t = 0) and dense (t = 1) while keeping the exterior
-// ordered from sparse corners toward the dense boundary.
+// interior (flipped when invert is true). For longer ramps, invert flips both
+// interior and exterior polarity (t = 1 - t).
 func RampGlyphRange(smooth float32, maxIter int, lo, hi float64, ramp []string, invert bool) string {
 	if len(ramp) == 0 {
 		ramp = DefaultASCIIRamp
@@ -251,6 +250,9 @@ func RampGlyphRange(smooth float32, maxIter int, lo, hi float64, ramp []string, 
 		} else if t > 1 {
 			t = 1
 		}
+		if invert {
+			t = 1.0 - t
+		}
 	}
 	idx := min(int(math.Round(t*float64(len(ramp)-1))), len(ramp)-1)
 	return ramp[idx]
@@ -266,6 +268,7 @@ type DitherMode uint8
 const (
 	DitherNone  DitherMode = iota // floor-quantized ramp stop
 	DitherBayer                   // 8x8 world-anchored Bayer ordered dither
+	DitherMix                     // in-cell glyph-density blend between adjacent ramp stops
 	ditherModeCount
 )
 
@@ -276,18 +279,26 @@ func DitherCount() int {
 
 // String returns the canonical CLI/display name for the dither mode.
 func (d DitherMode) String() string {
-	if d == DitherBayer {
+	switch d {
+	case DitherBayer:
 		return "bayer"
+	case DitherMix:
+		return "mix"
+	default:
+		return "none"
 	}
-	return "none"
 }
 
 // Description returns a concise label for status pills.
 func (d DitherMode) Description() string {
-	if d == DitherBayer {
+	switch d {
+	case DitherBayer:
 		return "bayer (8x8 pan-stable)"
+	case DitherMix:
+		return "mix (in-cell ramp blend)"
+	default:
+		return "none"
 	}
-	return "none"
 }
 
 // DefaultDitherForMode returns the recommended dithering mode for mode.
@@ -310,8 +321,10 @@ func ParseDitherMode(val string) (mode DitherMode, isAuto bool, err error) {
 		return DitherNone, false, nil
 	case "bayer", "ordered":
 		return DitherBayer, false, nil
+	case "mix":
+		return DitherMix, false, nil
 	default:
-		return DitherNone, false, fmt.Errorf("unknown --dither %q (available: auto, none, bayer)", val)
+		return DitherNone, false, fmt.Errorf("unknown --dither %q (available: auto, none, bayer, mix)", val)
 	}
 }
 
@@ -374,7 +387,7 @@ func (p Palette) rampLen(mode ColorMode) int {
 // so filament pixels at EdgeShadeFloor (0.55) keep ~55% coverage instead of
 // disappearing to color.Default on dense deep zooms. On ModeTrueColor it falls
 // back to ColorForSmoothShaded (callers with supersampling data should use
-// ColorForSmoothSS directly instead).
+// ColorForSmoothQuincunx directly instead).
 func (p Palette) ColorForSmoothBayer(smooth float32, shade float64, x, y int, mode ColorMode, colorScale float64, bg RGB) color.Color {
 	if mode == ModeTrueColor {
 		return p.ColorForSmoothShaded(smooth, shade, mode, colorScale, bg)
@@ -396,6 +409,22 @@ func (p Palette) ColorForSmoothBayer(smooth float32, shade float64, x, y int, mo
 		i++
 	}
 	return p.rampColorAt(i, mode)
+}
+
+// PairForSmooth returns the adjacent ramp stop pair (bg, fg) bracketing the
+// continuous palette position for smooth in an indexed color mode (16 or 256),
+// along with the interpolation fraction frac in [0, 1). In-set values (< 0)
+// return color.Default.
+func (p Palette) PairForSmooth(smooth float32, mode ColorMode, colorScale float64) (bg, fg color.Color, frac float64) {
+	if smooth < 0 {
+		return color.Default, color.Default, 0
+	}
+	t := smoothToT(smooth, colorScale)
+	n := p.rampLen(mode)
+	pos := t * float64(n)
+	i := int(math.Floor(pos))
+	frac = pos - float64(i)
+	return p.rampColorAt(i, mode), p.rampColorAt(i+1, mode), frac
 }
 
 // QuadrantGlyph returns the Unicode 2x2 block element for a 4-bit corner mask
@@ -514,10 +543,48 @@ func BrailleBlockCell(cs [8]color.Color) (string, color.Color, color.Color) {
 	return BrailleBlockCellBG(cs, RGB{})
 }
 
+// brailleDotArea approximates the fraction of a terminal cell filled by all 8
+// lit braille dots in typical monospace fonts. Because empty background shows
+// around the dots, the perceived cell color weights fg by (lit/8)*brailleDotArea
+// and bg by the remainder.
+const brailleDotArea = 0.30
+
+// linToSRGBTable quantizes linear light [0..1] to 8-bit sRGB across 4096 steps
+// (finer than 1/16 of an 8-bit sRGB step everywhere above ~0.003), eliminating
+// per-cell math.Pow calls during truecolor braille cluster averaging.
+const linToSRGBSteps = 4095
+
+var linToSRGBTable = func() [linToSRGBSteps + 1]int32 {
+	var t [linToSRGBSteps + 1]int32
+	for i := range t {
+		c := float64(i) / float64(linToSRGBSteps)
+		var s float64
+		if c <= 0.0031308 {
+			s = c * 12.92
+		} else {
+			s = 1.055*math.Pow(c, 1.0/2.4) - 0.055
+		}
+		t[i] = int32(math.Round(s * 255.0))
+	}
+	return t
+}()
+
+func linToSRGB(c float64) int32 {
+	if c <= 0 {
+		return 0
+	}
+	if c >= 1 {
+		return 255
+	}
+	return linToSRGBTable[int(c*float64(linToSRGBSteps)+0.5)]
+}
+
 // BrailleBlockCellBG packs 8 subpixel colors in row-major order (2 columns x 4 rows)
-// into one Unicode Braille glyph (U+2800..U+28FF) with a single (bg, fg) pair,
-// using linear-RGB farthest-pair selection (resolving color.Default to termBG)
-// and keeping color.Default in the bg slot so it renders as SGR 49 background.
+// into one Unicode Braille glyph (U+2800..U+28FF) with a single (bg, fg) pair.
+// It seeds two clusters from the farthest-apart pair in linear RGB (resolving
+// color.Default to termBG), replaces outlier endpoints with each cluster's
+// linear-RGB mean, keeps color.Default strictly in the bg slot (SGR 49), and
+// picks the fg/bg orientation that minimizes dot-coverage-weighted cell error.
 func BrailleBlockCellBG(cs [8]color.Color, termBG RGB) (string, color.Color, color.Color) {
 	allSame := true
 	for i := 1; i < 8; i++ {
@@ -530,34 +597,138 @@ func BrailleBlockCellBG(cs [8]color.Color, termBG RGB) (string, color.Color, col
 		return " ", cs[0], cs[0]
 	}
 
-	bg, fg := cs[0], cs[1]
+	// Precompute linear RGB once for all 8 subpixels and accumulate the true mean.
+	var lin [8][3]float64
+	var tr, tg, tb float64
+	for i, c := range cs {
+		r, g, b := colorLinearRGB(c, termBG)
+		lin[i] = [3]float64{r, g, b}
+		tr += r
+		tg += g
+		tb += b
+	}
+	tr *= 0.125
+	tg *= 0.125
+	tb *= 0.125
+
+	bgIdx, fgIdx := 0, 1
 	bestDist := -1.0
 	for i := range 8 {
+		ai := lin[i]
 		for j := i + 1; j < 8; j++ {
-			if d := linearColorDist2(cs[i], cs[j], termBG); d > bestDist {
+			bj := lin[j]
+			dr := ai[0] - bj[0]
+			dg := ai[1] - bj[1]
+			db := ai[2] - bj[2]
+			if d := dr*dr + dg*dg + db*db; d > bestDist {
 				bestDist = d
-				bg, fg = cs[i], cs[j]
+				bgIdx, fgIdx = i, j
 			}
 		}
 	}
 
+	bg, fg := cs[bgIdx], cs[fgIdx]
+	bl, fl := lin[bgIdx], lin[fgIdx]
+
 	var mask rune
+	var bgSum, fgSum [3]float64
+	var bgCount, fgCount int
+	var bgFirst, fgFirst color.Color
+	bgAllSame, fgAllSame := true, true
+
 	for k, c := range cs {
-		if c == fg || linearColorDist2(c, fg, termBG) < linearColorDist2(c, bg, termBG) {
+		lk := lin[k]
+		dfr, dfg, dfb := lk[0]-fl[0], lk[1]-fl[1], lk[2]-fl[2]
+		dbr, dbg, dbb := lk[0]-bl[0], lk[1]-bl[1], lk[2]-bl[2]
+		if c == fg || dfr*dfr+dfg*dfg+dfb*dfb < dbr*dbr+dbg*dbg+dbb*dbb {
 			mask |= brailleDotBits[k]
+			if fgCount == 0 {
+				fgFirst = c
+			} else if c != fgFirst {
+				fgAllSame = false
+			}
+			fgSum[0] += lk[0]
+			fgSum[1] += lk[1]
+			fgSum[2] += lk[2]
+			fgCount++
+		} else {
+			if bgCount == 0 {
+				bgFirst = c
+			} else if c != bgFirst {
+				bgAllSame = false
+			}
+			bgSum[0] += lk[0]
+			bgSum[1] += lk[1]
+			bgSum[2] += lk[2]
+			bgCount++
 		}
 	}
+
+	clusterColor := func(sum [3]float64, count int, first color.Color, same bool) (color.Color, [3]float64) {
+		if count == 0 || same {
+			if first == color.Default {
+				return color.Default, [3]float64{srgbToLin[uint8(termBG.R)], srgbToLin[uint8(termBG.G)], srgbToLin[uint8(termBG.B)]}
+			}
+			r, g, b := colorLinearRGB(first, termBG)
+			return first, [3]float64{r, g, b}
+		}
+		inv := 1.0 / float64(count)
+		mr, mg, mb := sum[0]*inv, sum[1]*inv, sum[2]*inv
+		col := color.NewRGBColor(linToSRGB(mr), linToSRGB(mg), linToSRGB(mb))
+		return col, [3]float64{mr, mg, mb}
+	}
+
 	if mask == 0 {
-		return " ", bg, fg
+		c, _ := clusterColor(bgSum, bgCount, bgFirst, bgAllSame)
+		return " ", c, fg
 	}
 	if mask == 0xff {
-		return " ", fg, bg
+		c, _ := clusterColor(fgSum, fgCount, fgFirst, fgAllSame)
+		return " ", c, bg
 	}
-	// Keep color.Default in the background slot (SGR 49, never SGR 39);
-	// otherwise prefer the minority color as foreground dots.
-	if fg == color.Default || (bg != color.Default && bits.OnesCount8(uint8(mask)) > 4) {
+
+	// Keep color.Default anchored in the background slot (SGR 49, never SGR 39).
+	if fg == color.Default {
 		mask = (^mask) & 0xff
 		bg, fg = fg, bg
+		bgSum, fgSum = fgSum, bgSum
+		bgCount, fgCount = fgCount, bgCount
+		bgFirst, fgFirst = fgFirst, bgFirst
+		bgAllSame, fgAllSame = fgAllSame, bgAllSame
 	}
-	return string(0x2800 | mask), bg, fg
+
+	var bgMean color.Color
+	var bgMeanLin [3]float64
+	if bg == color.Default {
+		bgMean = color.Default
+	} else {
+		bgMean, bgMeanLin = clusterColor(bgSum, bgCount, bgFirst, bgAllSame)
+	}
+	fgMean, fgMeanLin := clusterColor(fgSum, fgCount, fgFirst, fgAllSame)
+
+	// When neither side is color.Default, choose the fg/bg polarity whose
+	// dot-coverage-weighted perceived color matches the true 8-subpixel mean
+	// most closely (which naturally prefers the minority cluster for 2-tone
+	// cells while reducing polarity shimmer on smooth gradients).
+	if bg != color.Default && fgMean != color.Default {
+		lit := bits.OnesCount8(uint8(mask))
+		alphaKeep := (float64(lit) / 8.0) * brailleDotArea
+		alphaSwap := (float64(8-lit) / 8.0) * brailleDotArea
+
+		pr := alphaKeep*fgMeanLin[0] + (1.0-alphaKeep)*bgMeanLin[0] - tr
+		pg := alphaKeep*fgMeanLin[1] + (1.0-alphaKeep)*bgMeanLin[1] - tg
+		pb := alphaKeep*fgMeanLin[2] + (1.0-alphaKeep)*bgMeanLin[2] - tb
+		errKeep := pr*pr + pg*pg + pb*pb
+
+		sr := alphaSwap*bgMeanLin[0] + (1.0-alphaSwap)*fgMeanLin[0] - tr
+		sg := alphaSwap*bgMeanLin[1] + (1.0-alphaSwap)*fgMeanLin[1] - tg
+		sb := alphaSwap*bgMeanLin[2] + (1.0-alphaSwap)*fgMeanLin[2] - tb
+		errSwap := sr*sr + sg*sg + sb*sb
+
+		if errSwap < errKeep {
+			mask = (^mask) & 0xff
+			bgMean, fgMean = fgMean, bgMean
+		}
+	}
+	return string(0x2800 | mask), bgMean, fgMean
 }

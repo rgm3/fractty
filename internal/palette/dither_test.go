@@ -22,6 +22,7 @@ func TestParseDitherAndGlyphModes(t *testing.T) {
 		{"off", DitherNone, false},
 		{"bayer", DitherBayer, false},
 		{"ordered", DitherBayer, false},
+		{"mix", DitherMix, false},
 	}
 	for _, tc := range ditherCases {
 		got, isAuto, err := ParseDitherMode(tc.in)
@@ -102,13 +103,13 @@ func TestRampGlyphAndInvert(t *testing.T) {
 	if got := RampGlyph(-1, 500, ramp, true); got != "*" {
 		t.Fatalf("inverted in-set RampGlyph = %q, want '*'", got)
 	}
-	// Very fast escape stays sparse regardless of invert so corners remain clean
-	// while invert fills the interior bulb.
+	// Exterior flips polarity when inverted so invert has a visible effect even
+	// on zoomed views with no interior bulb.
 	if got := RampGlyph(0, 500, ramp, false); got != " " {
 		t.Fatalf("fast-escape RampGlyph = %q, want ' '", got)
 	}
-	if got := RampGlyph(0, 500, ramp, true); got != " " {
-		t.Fatalf("inverted fast-escape RampGlyph = %q, want ' '", got)
+	if got := RampGlyph(0, 500, ramp, true); got != "*" {
+		t.Fatalf("inverted fast-escape RampGlyph = %q, want '*'", got)
 	}
 	// Frame-range normalization spans the full ramp regardless of high maxIter.
 	if got := RampGlyphRange(3, 10000, 1.0, 5.0, ramp, false); got != "." {
@@ -178,6 +179,16 @@ func TestBayerDitherRangeAndStability(t *testing.T) {
 	if lit == 0 || blank == 0 {
 		t.Fatalf("Bayer at EdgeShadeFloor should dither to a mix of lit and Default, got lit=%d blank=%d", lit, blank)
 	}
+
+	// PairForSmooth returns adjacent stops and frac in [0, 1); in-set returns Default.
+	bgIn, fgIn, fracIn := pal.PairForSmooth(-1, Mode256, DefaultColorScale)
+	if bgIn != color.Default || fgIn != color.Default || fracIn != 0 {
+		t.Fatalf("in-set PairForSmooth = (%v, %v, %v), want (Default, Default, 0)", bgIn, fgIn, fracIn)
+	}
+	bg, fg, frac := pal.PairForSmooth(12.5, Mode256, DefaultColorScale)
+	if bg == color.Default || fg == color.Default || bg == fg || frac < 0 || frac >= 1 {
+		t.Fatalf("escaped PairForSmooth = (%v, %v, %v), want distinct indexed pair and frac in [0,1)", bg, fg, frac)
+	}
 }
 
 func TestQuadrantBlockCell(t *testing.T) {
@@ -240,5 +251,18 @@ func TestBrailleBlockCell(t *testing.T) {
 	ch, bg, fg = BrailleBlockCellBG(mostlyBlue, RGB{})
 	if bg != color.Default || fg != color.Blue || ch != string(rune(0x2800|0xfe)) {
 		t.Fatalf("Default-minority braille = (%q, bg=%v, fg=%v), want (%q, Default, Blue)", ch, bg, fg, string(rune(0x2800|0xfe)))
+	}
+	// Multi-color gradient cell: linear-RGB clustering isolates the single bright
+	// highlight as the minority dot while averaging the 7 remaining pixels into a
+	// smooth intermediate background instead of snapping them to cDark.
+	cDark := color.NewRGBColor(20, 20, 80)
+	cMid1 := color.NewRGBColor(80, 90, 140)
+	cMid2 := color.NewRGBColor(140, 160, 200)
+	cBright := color.NewRGBColor(240, 245, 255)
+	grad := [8]color.Color{cDark, cMid1, cMid1, cMid1, cMid2, cMid2, cMid2, cBright}
+	_, bgMean, fgMean := BrailleBlockCellBG(grad, RGB{})
+	if bgMean == cDark || bgMean == cMid1 || fgMean != cBright {
+		t.Fatalf("unexpected gradient braille colors: got bg=%v fg=%v (want bg averaged away from %v/%v, fg=%v)",
+			bgMean, fgMean, cDark, cMid1, cBright)
 	}
 }

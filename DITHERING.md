@@ -17,7 +17,7 @@ resolution across `16-color`, `256-color`, and `truecolor` terminals.
 | Color mode | Default glyphs | Default dither | Default palette | Why |
 | --- | --- | --- | --- | --- |
 | `truecolor` (24-bit) | `quad` (`▟`, 2×2) | `none` | random non-grayscale | Full 24-bit gradients need no dithering; 2×2 blocks double horizontal sharpness for filaments and boundaries. |
-| `256-color` | `quad` (`▟`, 2×2) | `bayer` | random non-grayscale | 15–24 stop ramps + Bayer smooth gradients while quadrants sharpen curves. |
+| `256-color` | `quad` (`▟`, 2×2) | `bayer` | random non-grayscale | 22–50 stop ramps (auto-quantized from truecolor stops, except 15-stop `ANSI16`) + Bayer smooth gradients while quadrants sharpen curves. |
 | `16-color` | `half` (`▄`, 1×2) | `bayer` | `ANSI16` | 16-color palettes have coarse transitions; half-blocks avoid harsh quantized quadrant cutoffs while Bayer maximizes tonal density. |
 | `mono` | `ascii` (density ramp) | `bayer` | n/a (plain text) | Teletype style output with no ANSI color escapes; Bayer dithers `half`/`quad`/`braille` escape gradients (`none` for a binary silhouette mask). |
 
@@ -27,8 +27,11 @@ Both flags default to `auto` and resolve from the active `palette.ColorMode`:
 - `--glyphs auto|half|quad|braille|ascii|ascii-fine|"[...]"` (keys `g` / `G`)
   - `ascii`: classic 10-char ramp (` .:-=+*#%@`) with black `bg`.
   - `ascii-fine`: 70-char Paul Bourke ramp with a subtly dimmed `bg` (20% of `fg`) in truecolor for a soft glow.
-- `--dither auto|none|bayer` (keys `d` / `D`)
-- `--invert` (keys `i` / `I`) — reverses density ramp direction (e.g. cardioid as sparse or dense) or swaps cell `fg`/`bg` polarity.
+- `--dither auto|none|bayer|mix` (keys `d` / `D`)
+  - `none`: nearest ramp stop (keeps palette stops at dense deep-zoom edges without erasing filaments).
+  - `bayer`: 8×8 world-anchored ordered dither (edge-shade dropout is skipped on ramp glyphs so text ramps keep 100% character coverage).
+  - `mix`: in-cell glyph-density blend between adjacent ramp stops (available for `ascii`, `ascii-fine`, and custom ramps in 16- and 256-color modes).
+- `--invert` (keys `i` / `I`) — flips polarity: reverses both interior and exterior density on ramps (`t = 1 - t`), swaps `fg`/`bg` with `1 - frac` (and white interior) in `mix` mode, or flips cell `fg`/`bg` polarity on block glyphs.
 
 Bracketed custom ramps (e.g., `--glyphs "[ .:*]"` or `--glyphs "[.oO*0]"`)
 map clamped `log₂(smooth+1) / log₂(maxIter+1)` from sparse/exterior to
@@ -53,11 +56,11 @@ against a tiling 8×8 threshold matrix `bayer8x8[y&7][x&7]`:
   rounds up and `frac == 1` never stays down.
 - **8×8 vs 4×4:** An 8×8 matrix provides 64 tonal steps (4× more than 4×4) while
   staying compact enough to resolve cleanly at terminal cell counts.
-- **Edge-shade dithering first:** Distance-estimator shading (`EdgeShade`) is
-  rescaled from `[EdgeShadeFloor, 1]` to `[0, 1]` and thresholded against the
-  same matrix toward `color.Black` *before* picking a ramp stop. Sub-pixel
-  filaments fade smoothly into the interior color instead of snapping abruptly
-  or shifting hue.
+- **Edge-shade dithering first (block glyphs only):** On `half`/`quad`/`braille`,
+  distance-estimator shading (`EdgeShade`) is thresholded against an uncorrelated
+  Bayer threshold toward `color.Default` *before* picking a ramp stop. On ramp
+  glyphs (`ascii`, `ascii-fine`, `custom`), edge-shade dropout is skipped so
+  dense deep zooms do not drop ~45% of character cells to blanks.
 
 ### 2. World-Space Anchoring for Pan Stability (`internal/ui/present.go`)
 
@@ -115,6 +118,25 @@ because ANSI-16 only has three non-black grays). A dedicated **`ANSI16`**
 palette arranges all 15 non-black ANSI colors in a continuous loop while
 reserving `color.Black` for the Mandelbrot interior and edge shading, so all 16
 colors can appear together on screen.
+
+### 5. Auto-Generated `Mode256` Ramps (`internal/palette/palette.go`)
+
+All built-in palettes except `ANSI16` generate their `ramp256` table at init
+time by sampling 512 points along their truecolor `stopsRGB`/`stopsHSV` curve,
+quantizing each sample to the nearest xterm-256 index (`16..231` 6×6×6 cube or
+`232..255` 24-step gray ramp) in linear RGB, and deduplicating consecutive
+repeats (including the wrap-around duplicate). Every adjacent pair in `ramp256`
+is therefore a distinct transition for both `bayer` and `mix` dithering.
+`ANSI16` retains its hand-picked 15-stop `ramp256`.
+
+### 6. In-Cell Ramp Mixing (`--dither mix`)
+
+On indexed (`16`- and `256`-color) ramp glyphs (`ascii`, `ascii-fine`, `custom`),
+`DitherMix` calls `Palette.PairForSmooth` to bracket the smooth palette position
+`pos = t * len(ramp)` with adjacent stops `(bg = ramp[i], fg = ramp[i+1])` and
+picks the character from the density ramp according to `frac = pos - i`. In-set
+pixels (`v < 0`) draw a blank space on `color.Default` (or `color.White` when
+inverted); when inverted, exterior cells swap `bg`/`fg` and flip `frac = 1 - frac`.
 
 ## Trade-offs & Design Decisions
 

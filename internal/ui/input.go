@@ -145,6 +145,9 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 				return DirtyChrome, false
 			}
 			n := palette.DitherMode(palette.DitherCount())
+			if s.caps.ColorMode == palette.ModeMono || !s.glyphMode.IsRamp() {
+				n = palette.DitherMix // mix only applies to indexed ramp glyphs
+			}
 			if str == "d" {
 				s.ditherMode = (s.ditherMode + 1) % n
 			} else {
@@ -163,6 +166,9 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 				s.setGlyphModeLocked((s.glyphMode + 1) % n)
 			} else {
 				s.setGlyphModeLocked((s.glyphMode - 1 + n) % n)
+			}
+			if !s.glyphMode.IsRamp() && s.ditherMode == palette.DitherMix {
+				s.ditherMode = palette.DefaultDitherForMode(s.caps.ColorMode)
 			}
 			s.setStatusLocked(fmt.Sprintf("Glyphs: %s", s.glyphMode.Description()))
 			dirty := DirtyShading | DirtyChrome

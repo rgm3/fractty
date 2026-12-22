@@ -129,8 +129,7 @@ var allPalettes = []Palette{
 			{180, 96, 36},
 			{9, 12, 46},
 		},
-		ramp256: []int{17, 18, 19, 20, 26, 32, 38, 44, 51, 87, 123, 159, 195, 230, 222, 179, 136, 94, 52, 18},
-		ramp16:  []color.Color{color.Navy, color.Blue, color.Teal, color.Aqua, color.Silver, color.White, color.Yellow, color.Olive, color.Gray, color.Navy},
+		ramp16: []color.Color{color.Navy, color.Blue, color.Teal, color.Aqua, color.Silver, color.White, color.Yellow, color.Olive, color.Gray, color.Navy},
 	},
 	{
 		Name: "Fire",
@@ -145,8 +144,7 @@ var allPalettes = []Palette{
 			{84, 18, 22},
 			{20, 4, 8},
 		},
-		ramp256: []int{52, 88, 124, 160, 196, 202, 208, 214, 220, 226, 229, 231, 222, 215, 203, 167, 131, 95, 52},
-		ramp16:  []color.Color{color.Maroon, color.Red, color.Olive, color.Yellow, color.White, color.Silver, color.Yellow, color.Olive, color.Red, color.Gray},
+		ramp16: []color.Color{color.Maroon, color.Red, color.Olive, color.Yellow, color.White, color.Silver, color.Yellow, color.Olive, color.Red, color.Gray},
 	},
 	{
 		Name: "Twilight",
@@ -161,8 +159,7 @@ var allPalettes = []Palette{
 			{58, 48, 118},
 			{18, 12, 44},
 		},
-		ramp256: []int{17, 53, 54, 55, 91, 127, 163, 199, 205, 211, 217, 223, 229, 187, 145, 103, 61, 19},
-		ramp16:  []color.Color{color.Navy, color.Blue, color.Purple, color.Fuchsia, color.Red, color.Olive, color.Yellow, color.White, color.Silver, color.Gray, color.Purple},
+		ramp16: []color.Color{color.Navy, color.Blue, color.Purple, color.Fuchsia, color.Red, color.Olive, color.Yellow, color.White, color.Silver, color.Gray, color.Purple},
 	},
 	{
 		Name: "Emerald",
@@ -177,8 +174,7 @@ var allPalettes = []Palette{
 			{24, 82, 72},
 			{6, 24, 18},
 		},
-		ramp256: []int{22, 23, 29, 30, 36, 42, 48, 84, 120, 156, 193, 230, 151, 109, 66, 29, 23},
-		ramp16:  []color.Color{color.Navy, color.Green, color.Teal, color.Aqua, color.Lime, color.Yellow, color.White, color.Silver, color.Teal, color.Green},
+		ramp16: []color.Color{color.Navy, color.Green, color.Teal, color.Aqua, color.Lime, color.Yellow, color.White, color.Silver, color.Teal, color.Green},
 	},
 	{
 		Name: "Spectrum",
@@ -192,8 +188,7 @@ var allPalettes = []Palette{
 			{120, 56, 216},
 			{48, 64, 210},
 		},
-		ramp256: []int{21, 27, 33, 39, 45, 50, 49, 48, 83, 118, 154, 190, 226, 220, 214, 208, 202, 196, 198, 200, 165, 129, 93, 57},
-		ramp16:  []color.Color{color.Navy, color.Blue, color.Teal, color.Aqua, color.Lime, color.Yellow, color.Olive, color.Red, color.Maroon, color.Fuchsia, color.Purple},
+		ramp16: []color.Color{color.Navy, color.Blue, color.Teal, color.Aqua, color.Lime, color.Yellow, color.Olive, color.Red, color.Maroon, color.Fuchsia, color.Purple},
 	},
 	{
 		Name: "Grayscale",
@@ -206,8 +201,7 @@ var allPalettes = []Palette{
 			{68, 70, 76},
 			{24, 24, 28},
 		},
-		ramp256: []int{234, 236, 238, 240, 242, 244, 246, 248, 250, 252, 254, 255, 253, 251, 249, 247, 245, 243, 241, 239, 237, 235},
-		ramp16:  []color.Color{color.Gray, color.Silver, color.White, color.Silver},
+		ramp16: []color.Color{color.Gray, color.Silver, color.White, color.Silver},
 	},
 	{
 		Name: "Aurora",
@@ -219,8 +213,7 @@ var allPalettes = []Palette{
 			{312, 0.82, 0.48}, // deep magenta
 			{235, 0.88, 0.36}, // wrap to midnight indigo
 		},
-		ramp256: []int{17, 18, 24, 30, 36, 43, 49, 85, 121, 141, 135, 98, 61, 25, 18},
-		ramp16:  []color.Color{color.Navy, color.Teal, color.Green, color.Lime, color.Aqua, color.White, color.Silver, color.Fuchsia, color.Purple, color.Blue, color.Navy},
+		ramp16: []color.Color{color.Navy, color.Teal, color.Green, color.Lime, color.Aqua, color.White, color.Silver, color.Fuchsia, color.Purple, color.Blue, color.Navy},
 	},
 	{
 		Name: "Sunset",
@@ -232,8 +225,7 @@ var allPalettes = []Palette{
 			{215, 0.65, 0.70}, // dusk cobalt
 			{275, 0.82, 0.28}, // wrap to twilight plum
 		},
-		ramp256: []int{53, 89, 125, 161, 197, 203, 209, 215, 221, 229, 188, 146, 104, 62, 54},
-		ramp16:  []color.Color{color.Maroon, color.Purple, color.Fuchsia, color.Red, color.Olive, color.Yellow, color.White, color.Silver, color.Aqua, color.Blue, color.Navy},
+		ramp16: []color.Color{color.Maroon, color.Purple, color.Fuchsia, color.Red, color.Olive, color.Yellow, color.White, color.Silver, color.Aqua, color.Blue, color.Navy},
 	},
 	{
 		Name: "ANSI16",
@@ -265,6 +257,78 @@ var allPalettes = []Palette{
 			color.Maroon, color.Fuchsia, color.Purple,
 		},
 	},
+}
+
+// xtermCubeLevels holds the 6 intensity stops of the xterm-256 6x6x6 color cube (indices 16..231).
+var xtermCubeLevels = [6]int32{0, 95, 135, 175, 215, 255}
+
+// nearestXTerm256Index maps an 8-bit RGB triple to the closest xterm-256 palette
+// index in the 6x6x6 color cube (16..231) or 24-step grayscale ramp (232..255),
+// minimizing squared distance in linear RGB.
+func nearestXTerm256Index(r, g, b int32) int {
+	clamp := func(v int32) uint8 {
+		if v < 0 {
+			return 0
+		}
+		if v > 255 {
+			return 255
+		}
+		return uint8(v)
+	}
+	lr, lg, lb := srgbToLin[clamp(r)], srgbToLin[clamp(g)], srgbToLin[clamp(b)]
+
+	bestIdx := 16
+	bestDist := math.MaxFloat64
+
+	check := func(idx int, cr, cg, cb int32) {
+		dr := lr - srgbToLin[uint8(cr)]
+		dg := lg - srgbToLin[uint8(cg)]
+		db := lb - srgbToLin[uint8(cb)]
+		if d := dr*dr + dg*dg + db*db; d < bestDist {
+			bestDist = d
+			bestIdx = idx
+		}
+	}
+
+	for ri, rv := range xtermCubeLevels {
+		for gi, gv := range xtermCubeLevels {
+			for bi, bv := range xtermCubeLevels {
+				check(16+ri*36+gi*6+bi, rv, gv, bv)
+			}
+		}
+	}
+	for i := range 24 {
+		v := int32(8 + 10*i)
+		check(232+i, v, v, v)
+	}
+	return bestIdx
+}
+
+// buildRamp256 samples p's truecolor curve across [0, 1) and quantizes each
+// stop to its nearest xterm-256 index, deduplicating consecutive repeats so
+// every adjacent pair produces a distinct transition for Bayer and mix dithering.
+func buildRamp256(p Palette) []int {
+	const samples = 512
+	ramp := make([]int, 0, 64)
+	for i := range samples {
+		r, g, b := p.sampleTrueColor(float64(i) / float64(samples))
+		idx := nearestXTerm256Index(r, g, b)
+		if len(ramp) == 0 || ramp[len(ramp)-1] != idx {
+			ramp = append(ramp, idx)
+		}
+	}
+	if len(ramp) > 1 && ramp[len(ramp)-1] == ramp[0] {
+		ramp = ramp[:len(ramp)-1]
+	}
+	return ramp
+}
+
+func init() {
+	for i := range allPalettes {
+		if allPalettes[i].Name != "ANSI16" {
+			allPalettes[i].ramp256 = buildRamp256(allPalettes[i])
+		}
+	}
 }
 
 // Count returns the number of built-in palettes.
@@ -393,9 +457,8 @@ func (p Palette) ColorForSmooth(smooth float32, mode ColorMode, colorScale float
 // Keeping the width tight (0.25 px) and the floor at 0.55 (~30% linear light in
 // sRGB) draws thin filaments clearly without darkening whole deep-zoom spirals.
 const (
-	EdgeShadeWidthPx       = 0.25
-	EdgeShadeFloor         = 0.55
-	indexedEdgeShadeCutoff = EdgeShadeFloor + (1-EdgeShadeFloor)*0.25
+	EdgeShadeWidthPx = 0.25
+	EdgeShadeFloor   = 0.55
 )
 
 // EdgeShade maps a distance estimate to the set boundary, in pixels, to a
@@ -435,15 +498,13 @@ func ParseHexColor(s string) (RGB, error) {
 
 // ColorForSmoothShaded maps a smooth escape value to a terminal color with a
 // brightness factor shade in [0, 1] (see EdgeShade). Truecolor blends edges
-// toward bg; palette-indexed modes cannot dim a color, so heavily shaded pixels
-// fall back to color.Default (the terminal's default background). In-set pixels
-// (< 0) always use color.Default so they follow the terminal theme on both dark
-// and light backgrounds.
+// toward bg; palette-indexed modes without dithering cannot dim a color, so
+// they keep the palette stop instead of erasing dense deep-zoom filaments to
+// color.Default (see ColorForSmoothBayer for edge-shade dithering). In-set
+// pixels (< 0) always use color.Default so they follow the terminal theme on
+// both dark and light backgrounds.
 func (p Palette) ColorForSmoothShaded(smooth float32, shade float64, mode ColorMode, colorScale float64, bg RGB) color.Color {
 	if smooth < 0 {
-		return color.Default
-	}
-	if mode != ModeTrueColor && shade < indexedEdgeShadeCutoff {
 		return color.Default
 	}
 	t := smoothToT(smooth, colorScale)

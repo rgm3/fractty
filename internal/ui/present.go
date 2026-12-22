@@ -129,7 +129,11 @@ func pixelColor(buf *fractal.FrameBuffer, i, x, y, offX, offY int, monoLo, monoH
 	case buf.States[i] == fractal.PixelEmpty:
 		c = color.Default
 	case shading.DitherMode == palette.DitherBayer:
-		c = pal.ColorForSmoothBayer(buf.Vals[i], palette.EdgeShade(buf.Dists[i]), x+offX, y+offY, shading.ColorMode, scale, shading.Background)
+		shade := palette.EdgeShade(buf.Dists[i])
+		if shading.GlyphMode.IsRamp() {
+			shade = 1.0
+		}
+		c = pal.ColorForSmoothBayer(buf.Vals[i], shade, x+offX, y+offY, shading.ColorMode, scale, shading.Background)
 	default:
 		c = shadedPixelColor(buf.Vals[i], buf.Dists[i], buf.States[i], pal, shading.ColorMode, scale, shading.Background)
 	}
@@ -637,6 +641,26 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 					putRampCell(x, row, ch, st)
 					continue
 				}
+				isIndexed := shading.ColorMode == palette.Mode256 || shading.ColorMode == palette.Mode16
+				if isIndexed && shading.DitherMode == palette.DitherMix {
+					if v < 0 {
+						inBG := color.Default
+						if shading.Invert {
+							inBG = color.White
+						}
+						putRampCell(x, row, " ", st.Background(inBG))
+						continue
+					}
+					bg, fg, frac := pal.PairForSmooth(v, shading.ColorMode, effScale)
+					if shading.Invert {
+						bg, fg = fg, bg
+						frac = 1.0 - frac
+					}
+					mixIdx := min(int(math.Round(frac*float64(len(ramp)-1))), len(ramp)-1)
+					mixCh := ramp[mixIdx]
+					putRampCell(x, row, mixCh, st.Background(bg).Foreground(fg))
+					continue
+				}
 				isFineTrueColor := shading.GlyphMode == palette.GlyphASCIIFine && shading.ColorMode == palette.ModeTrueColor
 				isDimBG := isFineTrueColor || (shading.GlyphMode == palette.GlyphCustom && cellWidth > 1 && shading.ColorMode == palette.ModeTrueColor)
 				if ch == " " && !isDimBG {
@@ -650,6 +674,12 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 					// foreground on its default background so they stay
 					// readable on both dark and light themes.
 					fg = color.Default
+				} else if fg == color.Default {
+					// Edge-shaded indexed pixels fade to the terminal background;
+					// never draw a dense glyph in SGR 39 default foreground, which
+					// leaves bright white fringes around the boundary.
+					putRampCell(x, row, " ", st)
+					continue
 				} else if isDimBG {
 					r, g, b := fg.RGB()
 					bg = color.NewRGBColor(
@@ -920,7 +950,7 @@ var helpEntries = []helpEntry{
 	{key: "Pan", desc: "Arrows (Shift: faster)"},
 	{key: "Zoom in/out", desc: "+ / -"},
 	{key: "Palette", desc: "c / C (cycle)  , / . (density)"},
-	{key: "Dither", desc: "d / D (toggle mono/16/256 Bayer)"},
+	{key: "Dither", desc: "d / D (none / bayer / mix on ramps)"},
 	{key: "Glyphs", desc: "g / G (half / quad / braille / ascii*)"},
 	{key: "Color mode", desc: "m / M (mono / 16 / 256 / truecolor)"},
 	{key: "Invert", desc: "i / I (flip interior or cell polarity)"},

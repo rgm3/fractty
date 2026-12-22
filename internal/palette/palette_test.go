@@ -90,9 +90,10 @@ func TestEdgeShade(t *testing.T) {
 	if dr > fr || dg > fg || db > fb || dr+dg+db >= fr+fg+fb {
 		t.Fatalf("shaded truecolor %v should be darker than %v", dim, full)
 	}
-	// Indexed modes cannot dim, so heavily shaded pixels fall back to terminal default bg.
-	if got := pal.ColorForSmoothShaded(10, EdgeShadeFloor, Mode256, DefaultColorScale, RGB{}); got != color.Default {
-		t.Fatalf("256-color near-boundary pixel = %v, want Default", got)
+	// Undithered indexed modes keep their palette stop at EdgeShadeFloor so dense
+	// deep-zoom filaments stay visible instead of erasing to color.Default.
+	if got := pal.ColorForSmoothShaded(10, EdgeShadeFloor, Mode256, DefaultColorScale, RGB{}); got != pal.ColorForSmooth(10, Mode256, DefaultColorScale) {
+		t.Fatalf("256-color near-boundary pixel = %v, want palette stop %v", got, pal.ColorForSmooth(10, Mode256, DefaultColorScale))
 	}
 	if got := pal.ColorForSmoothShaded(10, 1, Mode256, DefaultColorScale, RGB{}); got != pal.ColorForSmooth(10, Mode256, DefaultColorScale) {
 		t.Fatalf("unshaded 256-color pixel changed: %v", got)
@@ -191,5 +192,24 @@ func TestANSI16UsesAllColors(t *testing.T) {
 	}
 	if len(seen) != 15 {
 		t.Fatalf("ANSI16 ramp16 has %d unique non-black colors, want 15", len(seen))
+	}
+}
+
+func TestGeneratedRamp256(t *testing.T) {
+	for i := range Count() {
+		p := At(i)
+		if len(p.ramp256) < 15 {
+			t.Fatalf("palette %s: ramp256 too short (%d)", p.Name, len(p.ramp256))
+		}
+		if p.Name == "ANSI16" {
+			continue
+		}
+		for j := range p.ramp256 {
+			next := p.ramp256[(j+1)%len(p.ramp256)]
+			if p.ramp256[j] == next {
+				t.Fatalf("palette %s: duplicate adjacent ramp256 entry %d at %d", p.Name, next, j)
+			}
+		}
+		t.Logf("%-10s ramp256 len=%d", p.Name, len(p.ramp256))
 	}
 }

@@ -193,7 +193,7 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 	var colorVal string
 	fs.StringVar(&colorVal, "color", "auto", "Color mode override: auto, mono, 16, 256, or truecolor")
 	fs.StringVar(&colorVal, "colors", "auto", "Alias for --color")
-	ditherFlag := fs.String("dither", "auto", "Dithering mode for mono/16/256-color: auto, none, or bayer")
+	ditherFlag := fs.String("dither", "auto", "Dithering mode for mono/16/256-color: auto, none, bayer, or mix (indexed ramps)")
 	glyphsFlag := fs.String("glyphs", "auto", "Glyph mode: auto, half, quad, braille, ascii, ascii-fine, or \"[...]\"")
 	invertFlag := fs.Bool("invert", false, "Invert set interior glyph or cell foreground/background polarity")
 	paletteFlag := fs.String("palette", "", "Initial color palette name")
@@ -212,7 +212,7 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 		fmt.Fprintf(stderr, "Usage: fractty [options]\n\n")
 		fmt.Fprintf(stderr, "Options:\n")
 		fmt.Fprintf(stderr, "  --color <mode>       Color mode: auto, mono, 16, 256, or truecolor (default \"auto\")\n")
-		fmt.Fprintf(stderr, "  --dither <mode>      Dithering for mono/16/256-color: auto, none, bayer (default \"auto\")\n")
+		fmt.Fprintf(stderr, "  --dither <mode>      Dithering for mono/16/256-color: auto, none, bayer, mix (default \"auto\")\n")
 		fmt.Fprintf(stderr, "  --glyphs <mode>      Glyphs: auto, half, quad, braille, ascii, ascii-fine, or \"[...]\" (default \"auto\")\n")
 		fmt.Fprintf(stderr, "  --invert             Invert set interior glyph or cell foreground/background\n")
 		fmt.Fprintf(stderr, "  --palette <name>     Initial palette (%s)\n", strings.Join(palette.Names(), ", "))
