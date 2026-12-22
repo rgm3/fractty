@@ -163,13 +163,20 @@ func TestBayerDitherRangeAndStability(t *testing.T) {
 	if got := pal.ColorForSmoothBayer(-1, 1, 0, 0, Mode16, DefaultColorScale, RGB{}); got != color.Default {
 		t.Fatalf("in-set Bayer = %v, want Default", got)
 	}
-	// At minimum edge shade (EdgeShadeFloor), normalized shade is 0 so all Bayer cells fall back to Default.
+	// At minimum edge shade (EdgeShadeFloor = 0.55), Bayer dithering preserves
+	// roughly half the pixels instead of erasing dense deep-zoom filaments to Default.
+	lit, blank := 0, 0
 	for y := range 8 {
 		for x := range 8 {
-			if got := pal.ColorForSmoothBayer(10, EdgeShadeFloor, x, y, Mode16, DefaultColorScale, RGB{}); got != color.Default {
-				t.Fatalf("Bayer at EdgeShadeFloor (%d,%d) = %v, want Default", x, y, got)
+			if pal.ColorForSmoothBayer(10, EdgeShadeFloor, x, y, Mode16, DefaultColorScale, RGB{}) == color.Default {
+				blank++
+			} else {
+				lit++
 			}
 		}
+	}
+	if lit == 0 || blank == 0 {
+		t.Fatalf("Bayer at EdgeShadeFloor should dither to a mix of lit and Default, got lit=%d blank=%d", lit, blank)
 	}
 }
 

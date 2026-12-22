@@ -305,18 +305,37 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 					sampleAt(x0, y2), sampleAt(x1, y2),
 					sampleAt(x0, y3), sampleAt(x1, y3),
 				}
-				if overlay.ColorMode == palette.ModeMono {
+				if overlay.ColorMode != palette.ModeTrueColor {
 					var mask rune
+					fg := color.Default
+					bestCount := 0
 					for k, c := range cs {
-						if c == color.White {
-							mask |= dotBits[k]
+						if overlay.ColorMode == palette.ModeMono {
+							if c == color.White {
+								mask |= dotBits[k]
+							}
+							continue
+						}
+						if c == color.Default {
+							continue
+						}
+						mask |= dotBits[k]
+						count := 0
+						for _, other := range cs {
+							if other == c {
+								count++
+							}
+						}
+						if count > bestCount {
+							bestCount = count
+							fg = c
 						}
 					}
 					ch := " "
 					if mask != 0 {
 						ch = string(0x2800 | mask)
 					}
-					s.Put(x, row, ch, st)
+					putStyled(x, row, ch, color.Default, fg)
 					continue
 				}
 				ch, bg, fg := palette.BrailleBlockCellBG(cs, overlay.Background)

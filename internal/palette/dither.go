@@ -368,24 +368,13 @@ func (p Palette) rampLen(mode ColorMode) int {
 	return len(p.ramp16)
 }
 
-// edgeShadeNorm rescales EdgeShade output from [EdgeShadeFloor, 1] to [0, 1]
-// so Bayer thresholding spans the full fade toward black on sub-pixel filaments.
-func edgeShadeNorm(shade float64) float64 {
-	if shade >= 1 {
-		return 1
-	}
-	if shade <= EdgeShadeFloor {
-		return 0
-	}
-	return (shade - EdgeShadeFloor) / (1 - EdgeShadeFloor)
-}
-
 // ColorForSmoothBayer maps a smooth escape value to an indexed terminal color
 // using 8x8 Bayer ordered dithering at world-anchored subpixel coordinate (x, y).
-// Edge shading is thresholded toward color.Default (terminal background) before
-// ramp interpolation so thin filaments fade smoothly without hue shifts. On
-// ModeTrueColor it falls back to ColorForSmoothShaded (callers with
-// supersampling data should use ColorForSmoothSS directly instead).
+// Edge shading is thresholded directly against an uncorrelated Bayer threshold
+// so filament pixels at EdgeShadeFloor (0.55) keep ~55% coverage instead of
+// disappearing to color.Default on dense deep zooms. On ModeTrueColor it falls
+// back to ColorForSmoothShaded (callers with supersampling data should use
+// ColorForSmoothSS directly instead).
 func (p Palette) ColorForSmoothBayer(smooth float32, shade float64, x, y int, mode ColorMode, colorScale float64, bg RGB) color.Color {
 	if mode == ModeTrueColor {
 		return p.ColorForSmoothShaded(smooth, shade, mode, colorScale, bg)
@@ -393,10 +382,11 @@ func (p Palette) ColorForSmoothBayer(smooth float32, shade float64, x, y int, mo
 	if smooth < 0 {
 		return color.Default
 	}
-	threshold := BayerThreshold(x, y)
-	if edgeShadeNorm(shade) < threshold {
+	edgeThreshold := BayerThreshold(x+4, y+4)
+	if shade < edgeThreshold {
 		return color.Default
 	}
+	threshold := BayerThreshold(x, y)
 	t := smoothToT(smooth, colorScale)
 	n := p.rampLen(mode)
 	pos := t * float64(n)
