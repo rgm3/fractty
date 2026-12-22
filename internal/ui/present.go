@@ -78,17 +78,42 @@ func worldBayerOffset(vp fractal.Viewport, w, h int) (int, int) {
 		bayerAxisOffset(vp.SubpixelFracYToImagDD(0, h), dy)
 }
 
+// monoPixelOn decides whether a monochrome subpixel at (x, y) is lit.
+// With DitherBayer, escaped pixels are normalized against the frame's
+// [lo, hi] log2(smooth+1) range and compared against the world-anchored 8x8
+// Bayer matrix so deep zooms with no visible interior still render full detail.
+// With DitherNone, it falls back to a crisp binary escaped-vs-interior mask.
+func monoPixelOn(buf *fractal.FrameBuffer, i, x, y, offX, offY int, lo, hi float64, overlay OverlayState) bool {
+	var on bool
+	if buf.States[i] != fractal.PixelEmpty && buf.Vals[i] >= 0 {
+		if overlay.DitherMode == palette.DitherBayer {
+			lv := math.Log2(float64(buf.Vals[i]) + 1.0)
+			var t float64
+			if hi > lo {
+				t = (lv - lo) / (hi - lo)
+			} else {
+				denom := math.Log2(float64(max(buf.MaxIter, 2)) + 1.0)
+				t = lv / denom
+			}
+			t = min(max(t, 0.0), 1.0)
+			on = t > palette.BayerThreshold(x+offX, y+offY)
+		} else {
+			on = true
+		}
+	}
+	if overlay.Invert {
+		on = !on
+	}
+	return on
+}
+
 // pixelColor returns the display color for subpixel (x, y) at linear index i.
 // Truecolor always routes through bufferPixelColor so 2x2 edge supersampling is
-// preserved regardless of DitherMode; indexed modes apply 8x8 world-anchored
-// Bayer dithering when DitherBayer is active.
-func pixelColor(buf *fractal.FrameBuffer, i, x, y, offX, offY int, pal palette.Palette, overlay OverlayState, scale float64) color.Color {
+// preserved regardless of DitherMode; indexed and monochrome modes apply 8x8
+// world-anchored Bayer dithering when DitherBayer is active.
+func pixelColor(buf *fractal.FrameBuffer, i, x, y, offX, offY int, monoLo, monoHi float64, pal palette.Palette, overlay OverlayState, scale float64) color.Color {
 	if overlay.ColorMode == palette.ModeMono {
-		on := buf.States[i] != fractal.PixelEmpty && buf.Vals[i] >= 0
-		if overlay.Invert {
-			on = !on
-		}
-		if on {
+		if monoPixelOn(buf, i, x, y, offX, offY, monoLo, monoHi, overlay) {
 			return color.White
 		}
 		return color.Black
@@ -158,8 +183,12 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 	effScale := palette.EffectiveColorScale(buf.VP.SpanX, buf.VP.SpanY, userScale)
 
 	var offX, offY int
-	if overlay.ColorMode != palette.ModeTrueColor && overlay.ColorMode != palette.ModeMono && overlay.DitherMode == palette.DitherBayer {
+	if overlay.ColorMode != palette.ModeTrueColor && overlay.DitherMode == palette.DitherBayer {
 		offX, offY = worldBayerOffset(buf.VP, buf.W, buf.H)
+	}
+	var monoLo, monoHi float64
+	if overlay.ColorMode == palette.ModeMono && !overlay.GlyphMode.IsRamp() && overlay.DitherMode == palette.DitherBayer {
+		monoLo, monoHi, _ = buf.LogEscapeRange()
 	}
 
 	putStyled := func(x, row int, ch string, bg, fg color.Color) {
@@ -171,7 +200,7 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 	}
 
 	sampleAt := func(bx, by int) color.Color {
-		return pixelColor(buf, by*buf.W+bx, bx, by, offX, offY, pal, overlay, effScale)
+		return pixelColor(buf, by*buf.W+bx, bx, by, offX, offY, monoLo, monoHi, pal, overlay, effScale)
 	}
 
 	wideRamp := 1
@@ -237,7 +266,7 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 					putRampCell(x, row, ch, st)
 					continue
 				}
-				fg := pixelColor(buf, i, sx, sy, offX, offY, pal, overlay, effScale)
+				fg := pixelColor(buf, i, sx, sy, offX, offY, monoLo, monoHi, pal, overlay, effScale)
 				bg := color.Default
 				if v < 0 {
 					// Interior non-space glyphs use the terminal's default
@@ -509,7 +538,7 @@ var helpEntries = []helpEntry{
 	{key: "Pan", desc: "Arrows (Shift: faster)"},
 	{key: "Zoom in/out", desc: "+ / -"},
 	{key: "Palette", desc: "c / C (cycle)  , / . (density)"},
-	{key: "Dither", desc: "d / D (toggle 16/256 Bayer)"},
+	{key: "Dither", desc: "d / D (toggle mono/16/256 Bayer)"},
 	{key: "Glyphs", desc: "g / G (half / quad / braille / ascii*)"},
 	{key: "Color mode", desc: "m / M (mono / 16 / 256 / truecolor)"},
 	{key: "Invert", desc: "i / I (flip interior or cell polarity)"},

@@ -19,7 +19,7 @@ resolution across `16-color`, `256-color`, and `truecolor` terminals.
 | `truecolor` (24-bit) | `quad` (`▟`, 2×2) | `none` | random non-grayscale | Full 24-bit gradients need no dithering; 2×2 blocks double horizontal sharpness for filaments and boundaries. |
 | `256-color` | `quad` (`▟`, 2×2) | `bayer` | random non-grayscale | 15–24 stop ramps + Bayer smooth gradients while quadrants sharpen curves. |
 | `16-color` | `half` (`▄`, 1×2) | `bayer` | `ANSI16` | 16-color palettes have coarse transitions; half-blocks avoid harsh quantized quadrant cutoffs while Bayer maximizes tonal density. |
-| `mono` | `ascii` (density ramp) | `none` | n/a (plain text) | Teletype style output with no ANSI color escapes. |
+| `mono` | `ascii` (density ramp) | `bayer` | n/a (plain text) | Teletype style output with no ANSI color escapes; Bayer dithers `half`/`quad`/`braille` escape gradients (`none` for a binary silhouette mask). |
 
 Both flags default to `auto` and resolve from the active `palette.ColorMode`:
 

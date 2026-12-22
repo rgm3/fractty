@@ -141,7 +141,7 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (bool, bool) {
 			s.setStatusLocked(fmt.Sprintf("Palette: %s", palette.At(s.paletteIdx).Name))
 			uiChanged = true
 		case "d", "D":
-			if s.caps.ColorMode == palette.ModeTrueColor || s.caps.ColorMode == palette.ModeMono {
+			if s.caps.ColorMode == palette.ModeTrueColor {
 				s.setStatusLocked(fmt.Sprintf("Dither: not used in %s", s.caps.ColorMode))
 				uiChanged = true
 				break

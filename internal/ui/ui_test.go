@@ -1769,3 +1769,49 @@ func TestFullAxisBoxZoomDoesNotReportMaxZoom(t *testing.T) {
 		t.Fatalf("full-width box zoom at 1x erroneously reported %q", st)
 	}
 }
+
+func TestMonoBayerDitheringRendersAllEscapedDeepZoom(t *testing.T) {
+	bm, ok := config.FindBookmark("seahorse-deep")
+	if !ok {
+		t.Fatal("seahorse-deep bookmark missing")
+	}
+	const sw, sh = 24, 10
+	vp := fractal.ViewportFromCenterZoom(bm.Re, bm.Im, bm.Zoom, sw, sh, fractal.DefaultCharAspect)
+
+	for _, gm := range []palette.GlyphMode{palette.GlyphHalf, palette.GlyphQuad, palette.GlyphBraille} {
+		sx, sy := gm.SubpixelScale()
+		buf := fractal.NewFrameBuffer(sw*sx, sh*sy, vp)
+		fractal.RefineBuffer(buf, nil, nil)
+
+		scr := newMockScreen(sw, sh, 1)
+		PresentBuffer(scr, buf, OverlayState{
+			ColorMode:  palette.ModeMono,
+			DitherMode: palette.DitherBayer,
+			GlyphMode:  gm,
+		})
+		seen := map[string]bool{}
+		for y := range sh {
+			for x := range sw {
+				ch, style, _ := scr.Get(x, y)
+				if style != tcell.StyleDefault {
+					t.Fatalf("%s mono cell (%d,%d) had non-default style %v", gm, x, y, style)
+				}
+				seen[ch] = true
+			}
+		}
+		if len(seen) < 3 {
+			t.Fatalf("%s mono Bayer on seahorse-deep should show tonal detail, saw only %v", gm, seen)
+		}
+	}
+
+	// Verify d/D toggles dithering in ModeMono (defaulting to DitherBayer).
+	app := NewState()
+	app.SetCaps(palette.TerminalCaps{Colors: 1, ColorMode: palette.ModeMono})
+	if got := app.OverlaySnapshot().DitherMode; got != palette.DitherBayer {
+		t.Fatalf("mono default dither = %v, want DitherBayer", got)
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "d", tcell.ModNone), sw, sh)
+	if got := app.OverlaySnapshot().DitherMode; got != palette.DitherNone {
+		t.Fatalf("mono dither after 'd' = %v, want DitherNone", got)
+	}
+}

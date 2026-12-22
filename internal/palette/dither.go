@@ -291,10 +291,10 @@ func (d DitherMode) Description() string {
 }
 
 // DefaultDitherForMode returns the recommended dithering mode for mode.
-// Indexed terminals use 8x8 Bayer to expand tonal density; truecolor and
-// mono need no dithering.
+// Indexed and monochrome terminals use 8x8 Bayer to expand tonal density;
+// truecolor needs no dithering.
 func DefaultDitherForMode(mode ColorMode) DitherMode {
-	if mode == ModeTrueColor || mode == ModeMono {
+	if mode == ModeTrueColor {
 		return DitherNone
 	}
 	return DitherBayer

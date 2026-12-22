@@ -76,7 +76,7 @@ func TestParseDitherAndGlyphModes(t *testing.T) {
 		}
 	}
 
-	if DefaultDitherForMode(ModeTrueColor) != DitherNone || DefaultDitherForMode(ModeMono) != DitherNone || DefaultDitherForMode(Mode256) != DitherBayer || DefaultDitherForMode(Mode16) != DitherBayer {
+	if DefaultDitherForMode(ModeTrueColor) != DitherNone || DefaultDitherForMode(ModeMono) != DitherBayer || DefaultDitherForMode(Mode256) != DitherBayer || DefaultDitherForMode(Mode16) != DitherBayer {
 		t.Fatalf("unexpected DefaultDitherForMode values")
 	}
 	if DefaultGlyphForMode(ModeTrueColor) != GlyphQuad || DefaultGlyphForMode(Mode256) != GlyphQuad || DefaultGlyphForMode(Mode16) != GlyphHalf || DefaultGlyphForMode(ModeMono) != GlyphASCII {

@@ -329,7 +329,7 @@ func (s *State) ApplyStartupOptions(w, h int, opts config.Options) {
 		s.setManualMaxIterLocked(fractal.ClampManualMaxIter(opts.IterOverride))
 	}
 	s.background = opts.Background
-	if opts.HasDitherMode && s.caps.ColorMode != palette.ModeTrueColor && s.caps.ColorMode != palette.ModeMono {
+	if opts.HasDitherMode && s.caps.ColorMode != palette.ModeTrueColor {
 		s.ditherMode = opts.DitherMode
 	}
 	if opts.HasGlyphMode {
