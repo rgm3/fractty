@@ -64,7 +64,7 @@ func TestPalettesAcrossColorModes(t *testing.T) {
 	// RGB averaging of mixed converged + escaped sub-samples produces a blended intermediate color.
 	mixed := [4]float32{-1.0, -1.0, 10.0, 10.0}
 	ones := [4]float64{1, 1, 1, 1}
-	cMixed := At(0).ColorForSmoothSS(mixed, ones, DefaultColorScale, RGB{})
+	cMixed := At(0).ColorForSmoothQuincunx(10.0, 1.0, mixed, ones, DefaultColorScale, RGB{})
 	cFull := At(0).ColorForSmooth(10.0, ModeTrueColor, DefaultColorScale)
 	if cMixed == color.Black || cMixed == cFull {
 		t.Fatalf("expected blended intermediate RGB color, got %v (full=%v)", cMixed, cFull)
@@ -134,14 +134,14 @@ func TestEdgeBlendTowardBackground(t *testing.T) {
 		t.Fatalf("in-set with bg = %v, want Default", got)
 	}
 
-	// Supersampled: all in-set -> color.Default; half in-set blends toward bg, not black.
-	if got := pal.ColorForSmoothSS([4]float32{-1, -1, -1, -1}, [4]float64{1, 1, 1, 1}, DefaultColorScale, bg); got != color.Default {
+	// Supersampled: all in-set -> color.Default; mixed blends toward bg, not black.
+	if got := pal.ColorForSmoothQuincunx(-1, 1, [4]float32{-1, -1, -1, -1}, [4]float64{1, 1, 1, 1}, DefaultColorScale, bg); got != color.Default {
 		t.Fatalf("all-in-set SS = %v, want Default", got)
 	}
 	mixed := [4]float32{-1, -1, 10, 10}
 	ones := [4]float64{1, 1, 1, 1}
-	withBG := pal.ColorForSmoothSS(mixed, ones, DefaultColorScale, bg)
-	noBG := pal.ColorForSmoothSS(mixed, ones, DefaultColorScale, RGB{})
+	withBG := pal.ColorForSmoothQuincunx(10, 1, mixed, ones, DefaultColorScale, bg)
+	noBG := pal.ColorForSmoothQuincunx(10, 1, mixed, ones, DefaultColorScale, RGB{})
 	br, bgc, bb := withBG.RGB()
 	nr, ng, nb := noBG.RGB()
 	if br+bgc+bb <= nr+ng+nb {

@@ -57,9 +57,10 @@ Pixels within a quarter pixel of the boundary are shaded toward the terminal's
 background color (detected via OSC 11 at startup or set with `--bg`, down to
 55% channel contrast on truecolor, or ANSI black on 16/256-color terminals), so
 filaments are drawn as connected dark lines without dulling deep-zoom colors. On
-truecolor terminals the same estimate also selects which pixels get 2x2
-supersampling, and each sample is shaded before averaging. Tracking the
-derivative costs about 10% more time per pixel.
+truecolor terminals the same estimate also selects which pixels get Quincunx
+anti-aliasing (blending the already-computed pixel center at weight 1/2 with 4
+shared pixel corners at weight 1/8 each), and each sample is shaded before
+averaging. Tracking the derivative costs about 10% more time per pixel.
 
 ## Iteration limits
 
@@ -104,9 +105,10 @@ return to automatic mode.
 * **[Double-double arithmetic](https://en.wikipedia.org/wiki/Quadruple-precision_floating-point_format#Double-double_arithmetic)** [[7]](#references)
   (~106-bit) takes over below a 10⁻¹² view span, where float64 coordinates can
   no longer tell neighboring pixels apart. It allows zooms to about 10²⁸×.
-* **Progressive reuse**: pans keep already computed pixels, zooms show an
-  upscaled preview right away, and truecolor terminals get 2x2 supersampling
-  on edge pixels (by distance estimate or sharp color change).
+* **Progressive reuse**: pans keep already computed pixels and cached AA
+  corners, zooms show an upscaled preview right away, and truecolor terminals
+  get Quincunx shared-corner anti-aliasing on edge pixels (by distance estimate
+  or sharp color change).
 
 ## References
 

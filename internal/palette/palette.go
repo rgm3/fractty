@@ -489,31 +489,36 @@ func dimRGBToward(r, g, b int32, shade float64, bg RGB) (int32, int32, int32) {
 	return mix(r, bg.R), mix(g, bg.G), mix(b, bg.B)
 }
 
-// ColorForSmoothSS averages 4 sub-pixel samples in RGB space for smooth
-// anti-aliased edges on truecolor terminals, applying per-sample edge shading
-// and blending in-set samples toward bg. A pixel whose samples are all in-set
-// uses color.Default to match the unsupersampled interior.
-func (p Palette) ColorForSmoothSS(samples [4]float32, shades [4]float64, colorScale float64, bg RGB) color.Color {
+// ColorForSmoothQuincunx blends a pixel's center sample (weight 4/8) with its
+// 4 shared corner samples (weight 1/8 each) in RGB space for smooth anti-aliased
+// edges on truecolor terminals, applying per-sample edge shading and blending
+// in-set samples toward bg. A pixel whose 5 samples are all in-set uses
+// color.Default to match the unsupersampled interior.
+func (p Palette) ColorForSmoothQuincunx(center float32, centerShade float64, corners [4]float32, cornerShades [4]float64, colorScale float64, bg RGB) color.Color {
 	var sr, sg, sb int32
 	inSet := 0
-	for i, v := range samples {
+	addSample := func(v float32, shade float64, weight int32) {
 		if v < 0 {
 			inSet++
-			sr += bg.R
-			sg += bg.G
-			sb += bg.B
-			continue
+			sr += bg.R * weight
+			sg += bg.G * weight
+			sb += bg.B * weight
+			return
 		}
 		r, g, b := p.rgbForSmooth(v, colorScale)
-		r, g, b = dimRGBToward(r, g, b, shades[i], bg)
-		sr += r
-		sg += g
-		sb += b
+		r, g, b = dimRGBToward(r, g, b, shade, bg)
+		sr += r * weight
+		sg += g * weight
+		sb += b * weight
 	}
-	if inSet == len(samples) {
+	addSample(center, centerShade, 4)
+	for i, v := range corners {
+		addSample(v, cornerShades[i], 1)
+	}
+	if inSet == 5 {
 		return color.Default
 	}
-	return color.NewRGBColor((sr+2)/4, (sg+2)/4, (sb+2)/4)
+	return color.NewRGBColor((sr+4)/8, (sg+4)/8, (sb+4)/8)
 }
 
 func sampleRGBValues(stops []rgbStop, t float64) (int32, int32, int32) {

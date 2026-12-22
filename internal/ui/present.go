@@ -22,17 +22,21 @@ func shadedPixelColor(val, distPx float32, state fractal.PixelState, pal palette
 	return pal.ColorForSmoothShaded(val, palette.EdgeShade(distPx), mode, colorScale, bg)
 }
 
-// bufferPixelColor colors subpixel i of buf, preferring supersampled values on
-// truecolor terminals.
-func bufferPixelColor(buf *fractal.FrameBuffer, i int, pal palette.Palette, overlay OverlayState, scale float64) color.Color {
-	if overlay.ColorMode == palette.ModeTrueColor && buf.HasSS[i] {
-		var shades [4]float64
-		for k, d := range buf.SSDists[i] {
-			shades[k] = palette.EdgeShade(d)
+// bufferPixelColor colors subpixel (x, y) at linear index i of buf, preferring
+// Quincunx supersampled values on truecolor terminals.
+func bufferPixelColor(buf *fractal.FrameBuffer, i, x, y int, pal palette.Palette, shading ShadingState, scale float64) color.Color {
+	if shading.ColorMode == palette.ModeTrueColor && len(buf.HasSS) > 0 && buf.HasSS[i] {
+		cVals, cDists := buf.PixelCorners(x, y)
+		var cShades [4]float64
+		for k, d := range cDists {
+			cShades[k] = palette.EdgeShade(d)
 		}
-		return pal.ColorForSmoothSS(buf.SSVals[i], shades, scale, overlay.Background)
+		return pal.ColorForSmoothQuincunx(
+			buf.Vals[i], palette.EdgeShade(buf.Dists[i]),
+			cVals, cShades, scale, shading.Background,
+		)
 	}
-	return shadedPixelColor(buf.Vals[i], buf.Dists[i], buf.States[i], pal, overlay.ColorMode, scale, overlay.Background)
+	return shadedPixelColor(buf.Vals[i], buf.Dists[i], buf.States[i], pal, shading.ColorMode, scale, shading.Background)
 }
 
 // bayerAxisOffset computes floor(coord/step + 0.5) mod 8 in double-double
@@ -83,10 +87,10 @@ func worldBayerOffset(vp fractal.Viewport, w, h int) (int, int) {
 // [lo, hi] log2(smooth+1) range and compared against the world-anchored 8x8
 // Bayer matrix so deep zooms with no visible interior still render full detail.
 // With DitherNone, it falls back to a crisp binary escaped-vs-interior mask.
-func monoPixelOn(buf *fractal.FrameBuffer, i, x, y, offX, offY int, lo, hi float64, overlay OverlayState) bool {
+func monoPixelOn(buf *fractal.FrameBuffer, i, x, y, offX, offY int, lo, hi float64, shading ShadingState) bool {
 	var on bool
 	if buf.States[i] != fractal.PixelEmpty && buf.Vals[i] >= 0 {
-		if overlay.DitherMode == palette.DitherBayer {
+		if shading.DitherMode == palette.DitherBayer {
 			lv := math.Log2(float64(buf.Vals[i]) + 1.0)
 			var t float64
 			if hi > lo {
@@ -101,7 +105,7 @@ func monoPixelOn(buf *fractal.FrameBuffer, i, x, y, offX, offY int, lo, hi float
 			on = true
 		}
 	}
-	if overlay.Invert {
+	if shading.Invert {
 		on = !on
 	}
 	return on
@@ -111,26 +115,26 @@ func monoPixelOn(buf *fractal.FrameBuffer, i, x, y, offX, offY int, lo, hi float
 // Truecolor always routes through bufferPixelColor so 2x2 edge supersampling is
 // preserved regardless of DitherMode; indexed and monochrome modes apply 8x8
 // world-anchored Bayer dithering when DitherBayer is active.
-func pixelColor(buf *fractal.FrameBuffer, i, x, y, offX, offY int, monoLo, monoHi float64, pal palette.Palette, overlay OverlayState, scale float64) color.Color {
-	if overlay.ColorMode == palette.ModeMono {
-		if monoPixelOn(buf, i, x, y, offX, offY, monoLo, monoHi, overlay) {
+func pixelColor(buf *fractal.FrameBuffer, i, x, y, offX, offY int, monoLo, monoHi float64, pal palette.Palette, shading ShadingState, scale float64) color.Color {
+	if shading.ColorMode == palette.ModeMono {
+		if monoPixelOn(buf, i, x, y, offX, offY, monoLo, monoHi, shading) {
 			return color.White
 		}
 		return color.Black
 	}
 	var c color.Color
 	switch {
-	case overlay.ColorMode == palette.ModeTrueColor:
-		c = bufferPixelColor(buf, i, pal, overlay, scale)
+	case shading.ColorMode == palette.ModeTrueColor:
+		c = bufferPixelColor(buf, i, x, y, pal, shading, scale)
 	case buf.States[i] == fractal.PixelEmpty:
 		c = color.Default
-	case overlay.DitherMode == palette.DitherBayer:
-		c = pal.ColorForSmoothBayer(buf.Vals[i], palette.EdgeShade(buf.Dists[i]), x+offX, y+offY, overlay.ColorMode, scale, overlay.Background)
+	case shading.DitherMode == palette.DitherBayer:
+		c = pal.ColorForSmoothBayer(buf.Vals[i], palette.EdgeShade(buf.Dists[i]), x+offX, y+offY, shading.ColorMode, scale, shading.Background)
 	default:
-		c = shadedPixelColor(buf.Vals[i], buf.Dists[i], buf.States[i], pal, overlay.ColorMode, scale, overlay.Background)
+		c = shadedPixelColor(buf.Vals[i], buf.Dists[i], buf.States[i], pal, shading.ColorMode, scale, shading.Background)
 	}
-	if overlay.Invert && !overlay.GlyphMode.IsRamp() {
-		return invertColor(c, overlay.ColorMode, overlay.Background)
+	if shading.Invert && !shading.GlyphMode.IsRamp() {
+		return invertColor(c, shading.ColorMode, shading.Background)
 	}
 	return c
 }
@@ -158,14 +162,387 @@ func invertColor(c color.Color, mode palette.ColorMode, bg palette.RGB) color.Co
 	return c
 }
 
-// PresentBuffer renders buf and any active UI overlays onto s using tcell/v3 Put APIs.
-func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayState) {
-	if buf == nil || buf.W <= 0 || buf.H <= 0 {
+func (s ShadingState) wideRamp() int {
+	if s.GlyphMode == palette.GlyphCustom && s.CustomGlyphs != "" {
+		_, wideRamp := palette.SplitRamp(s.CustomGlyphs)
+		return wideRamp
+	}
+	return 1
+}
+
+type cachedCell struct {
+	ch   string
+	st   tcell.Style
+	lock bool
+}
+
+// fractalLayer caches the rendered terminal cells of the fractal pass so
+// overlay-only updates (help, bookmarks, HUD, status pills, box-zoom marquee)
+// can blit and composite overlays with zero subpixel resampling.
+type fractalLayer struct {
+	w, h     int
+	wideRamp int
+	cells    []cachedCell
+	valid    bool
+	lastSel  SelectionBox
+}
+
+func (l *fractalLayer) resize(w, h int) {
+	if l.w == w && l.h == h && len(l.cells) == w*h {
 		return
 	}
+	l.w = w
+	l.h = h
+	l.cells = make([]cachedCell, w*h)
+	l.valid = false
+}
+
+func (l *fractalLayer) set(x, y int, ch string, st tcell.Style, lock bool) {
+	if x < 0 || x >= l.w || y < 0 || y >= l.h {
+		return
+	}
+	l.cells[y*l.w+x] = cachedCell{ch: ch, st: st, lock: lock}
+}
+
+func (l *fractalLayer) setLock(x, y int, lock bool) {
+	if x < 0 || x >= l.w || y < 0 || y >= l.h {
+		return
+	}
+	l.cells[y*l.w+x].lock = lock
+}
+
+func (l *fractalLayer) restoreCell(s tcell.Screen, x, y int) {
+	if x < 0 || x >= l.w || y < 0 || y >= l.h {
+		return
+	}
+	c := l.cells[y*l.w+x]
+	s.Put(x, y, c.ch, c.st)
+	if c.lock {
+		s.LockRegion(x, y, 1, 1, true)
+	}
+}
+
+// restoreSelectionBorder restores only the cells touched by sel's border (plus
+// wide-glyph edge margins) from the cached fractal layer, avoiding a full-screen
+// blit when moving or clearing the box-zoom marquee on large terminals.
+func (l *fractalLayer) restoreSelectionBorder(s tcell.Screen, sel SelectionBox) {
+	if !sel.Active || !l.valid || l.w <= 0 || l.h <= 0 {
+		return
+	}
+	x0, x1 := sel.X0, sel.X1
+	y0, y1 := sel.Y0, sel.Y1
+	if x0 > x1 {
+		x0, x1 = x1, x0
+	}
+	if y0 > y1 {
+		y0, y1 = y1, y0
+	}
+	x0 = max(x0, 0)
+	y0 = max(y0, 0)
+	x1 = min(x1, l.w-1)
+	y1 = min(y1, l.h-1)
+	if x0 > x1 || y0 > y1 {
+		return
+	}
+	// Include wide-glyph edge margins cleared by clearWideEdges.
+	leftStart := x0
+	leftEnd := x0
+	rightStart := x1
+	rightEnd := x1
+	if l.wideRamp > 1 {
+		leftStart = max((x0/l.wideRamp)*l.wideRamp, 0)
+		leftEnd = min(leftStart+l.wideRamp-1, l.w-1)
+		rightStart = max((x1/l.wideRamp)*l.wideRamp, 0)
+		rightEnd = min(rightStart+l.wideRamp-1, l.w-1)
+	}
+	s.LockRegion(leftStart, y0, leftEnd-leftStart+1, y1-y0+1, false)
+	s.LockRegion(rightStart, y0, rightEnd-rightStart+1, y1-y0+1, false)
+	s.LockRegion(x0, y0, x1-x0+1, 1, false)
+	s.LockRegion(x0, y1, x1-x0+1, 1, false)
+
+	for x := x0; x <= x1; x++ {
+		l.restoreCell(s, x, y0)
+		if y1 != y0 {
+			l.restoreCell(s, x, y1)
+		}
+	}
+	for y := y0 + 1; y < y1; y++ {
+		for x := leftStart; x <= leftEnd; x++ {
+			l.restoreCell(s, x, y)
+		}
+		if rightStart > leftEnd {
+			for x := rightStart; x <= rightEnd; x++ {
+				l.restoreCell(s, x, y)
+			}
+		} else {
+			for x := leftEnd + 1; x <= rightEnd; x++ {
+				l.restoreCell(s, x, y)
+			}
+		}
+	}
+}
+
+// presentSelectionDelta updates only the box-zoom marquee borders against the
+// cached fractal layer (O(perimeter) cell writes instead of O(W*H)). Returns
+// false if the layer is unavailable and a full blit/draw is needed.
+func presentSelectionDelta(s tcell.Screen, layer *fractalLayer, chrome ChromeState) bool {
+	if layer == nil || !layer.valid || chrome.ShowHelp || chrome.ShowBookmarks {
+		return false
+	}
+	sw, sh := s.Size()
+	if sw != layer.w || sh != layer.h || len(layer.cells) != sw*sh {
+		return false
+	}
+	layer.restoreSelectionBorder(s, layer.lastSel)
+	if chrome.Selection.Active {
+		drawSelectionBox(s, chrome.Selection, layer.wideRamp)
+	}
+	if chrome.Status != "" {
+		drawStatusPill(s, chrome.Status, layer.wideRamp)
+	} else if chrome.HUD != "" {
+		drawStatusPill(s, chrome.HUD, layer.wideRamp)
+	}
+	layer.lastSel = chrome.Selection
+	s.Show()
+	return true
+}
+
+func (l *fractalLayer) blit(s tcell.Screen) bool {
+	sw, sh := s.Size()
+	if !l.valid || sw != l.w || sh != l.h || len(l.cells) != sw*sh {
+		return false
+	}
+	s.LockRegion(0, 0, sw, sh, false)
+	for y := range sh {
+		row := y * sw
+		for x := range sw {
+			c := l.cells[row+x]
+			s.Put(x, y, c.ch, c.st)
+			if c.lock {
+				s.LockRegion(x, y, 1, 1, true)
+			}
+		}
+	}
+	return true
+}
+
+type cellSink interface {
+	Size() (int, int)
+	Put(x, y int, ch string, st tcell.Style) (string, int)
+	LockRegion(x, y, w, h int, lock bool)
+}
+
+type captureSink struct {
+	s     tcell.Screen
+	layer *fractalLayer
+}
+
+func (c captureSink) Size() (int, int) {
+	return c.s.Size()
+}
+
+func (c captureSink) Put(x, y int, ch string, st tcell.Style) (string, int) {
+	rem, pw := c.s.Put(x, y, ch, st)
+	c.layer.set(x, y, ch, st, false)
+	return rem, pw
+}
+
+func (c captureSink) LockRegion(x, y, w, h int, lock bool) {
+	c.s.LockRegion(x, y, w, h, lock)
+	if lock {
+		for dy := range h {
+			for dx := range w {
+				c.layer.setLock(x+dx, y+dy, true)
+			}
+		}
+	}
+}
+
+func drawOverlays(s tcell.Screen, chrome ChromeState, wideRamp int, includeSelection bool) {
+	if includeSelection && chrome.Selection.Active {
+		drawSelectionBox(s, chrome.Selection, wideRamp)
+	}
+	if chrome.Status != "" {
+		drawStatusPill(s, chrome.Status, wideRamp)
+	} else if chrome.HUD != "" {
+		drawStatusPill(s, chrome.HUD, wideRamp)
+	}
+	if chrome.ShowBookmarks {
+		drawBookmarksOverlay(s, chrome.BookmarkIdx, wideRamp)
+	}
+	if chrome.ShowHelp {
+		drawHelpOverlay(s, wideRamp)
+	}
+}
+
+// PresentOverlays draws fixed-position UI overlays (status/HUD, bookmarks, help)
+// directly onto the existing screen buffer and flushes them immediately without
+// re-evaluating the underlying fractal framebuffer.
+func PresentOverlays(s tcell.Screen, overlay OverlayState) {
 	sw, sh := s.Size()
 	if sw <= 0 || sh <= 0 {
 		return
+	}
+	drawOverlays(s, overlay.ChromeState, overlay.ShadingState.wideRamp(), false)
+	s.Show()
+}
+
+// PresentBuffer renders buf and any active UI overlays onto s using tcell/v3 Put APIs.
+func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayState) {
+	wideRamp := renderFractalCells(s, buf, overlay.ShadingState)
+	if wideRamp == 0 {
+		return
+	}
+	drawOverlays(s, overlay.ChromeState, wideRamp, true)
+	s.Show()
+}
+
+// renderFractalLayerCells writes buf's fractal pass onto both s and layer
+// without compositing overlays or flushing s. Returns the active cell width
+// (0 if nothing was drawn).
+func renderFractalLayerCells(s tcell.Screen, layer *fractalLayer, buf *fractal.FrameBuffer, shading ShadingState) int {
+	sw, sh := s.Size()
+	if buf == nil || buf.W <= 0 || buf.H <= 0 || sw <= 0 || sh <= 0 {
+		return 0
+	}
+	layer.resize(sw, sh)
+	wideRamp := renderFractalCells(captureSink{s: s, layer: layer}, buf, shading)
+	if wideRamp == 0 {
+		return 0
+	}
+	layer.wideRamp = wideRamp
+	layer.valid = true
+	return wideRamp
+}
+
+// renderFractalLayerCellsDirty re-shades only the terminal cells overlapping
+// set entries in dirtyBlocks (each representing a DirtyBlockSize x DirtyBlockSize
+// subpixel tile). Falls back to a full render if the layer is invalid or the
+// framebuffer dimensions do not match the active glyph subpixel grid.
+func renderFractalLayerCellsDirty(s tcell.Screen, layer *fractalLayer, buf *fractal.FrameBuffer, shading ShadingState, dirtyBlocks []bool, dirtyW, dirtyH int) int {
+	sw, sh := s.Size()
+	if buf == nil || buf.W <= 0 || buf.H <= 0 || sw <= 0 || sh <= 0 {
+		return 0
+	}
+	sx, sy := shading.GlyphMode.SubpixelScale()
+	if !layer.valid || layer.w != sw || layer.h != sh ||
+		buf.W != sw*sx || buf.H != sh*sy ||
+		shading.ColorMode != palette.ModeTrueColor || shading.GlyphMode.IsRamp() ||
+		len(dirtyBlocks) != dirtyW*dirtyH {
+		return renderFractalLayerCells(s, layer, buf, shading)
+	}
+	return renderFractalCellsDirty(captureSink{s: s, layer: layer}, buf, shading, dirtyBlocks, dirtyW, dirtyH)
+}
+
+func renderFractalCellsDirty(s cellSink, buf *fractal.FrameBuffer, shading ShadingState, dirtyBlocks []bool, dirtyW, dirtyH int) int {
+	sw, sh := s.Size()
+	if sw <= 0 || sh <= 0 {
+		return 0
+	}
+	sx, sy := shading.GlyphMode.SubpixelScale()
+
+	const (
+		lowerHalfBlock = "▄"
+		upperHalfBlock = "▀"
+	)
+	st := tcell.StyleDefault
+	pal := palette.At(shading.PaletteIdx)
+	userScale := shading.ColorScale
+	if shading.AutoColorScale > 0 {
+		userScale *= shading.AutoColorScale
+	}
+	effScale := palette.EffectiveColorScale(buf.VP.SpanX, buf.VP.SpanY, userScale)
+
+	sampleAt := func(bx, by int) color.Color {
+		return pixelColor(buf, by*buf.W+bx, bx, by, 0, 0, 0, 0, pal, shading, effScale)
+	}
+
+	for by := range dirtyH {
+		dRow := by * dirtyW
+		py0 := by * fractal.DirtyBlockSize
+		py1 := min(py0+fractal.DirtyBlockSize, buf.H)
+		cy0 := py0 / sy
+		cy1 := min((py1-1)/sy, sh-1)
+		for bx := range dirtyW {
+			if !dirtyBlocks[dRow+bx] {
+				continue
+			}
+			px0 := bx * fractal.DirtyBlockSize
+			px1 := min(px0+fractal.DirtyBlockSize, buf.W)
+			cx0 := px0 / sx
+			cx1 := min((px1-1)/sx, sw-1)
+
+			switch shading.GlyphMode {
+			case palette.GlyphBraille:
+				for row := cy0; row <= cy1; row++ {
+					y0, y1, y2, y3 := row*4, row*4+1, row*4+2, row*4+3
+					for x := cx0; x <= cx1; x++ {
+						x0, x1 := x*2, x*2+1
+						cs := [8]color.Color{
+							sampleAt(x0, y0), sampleAt(x1, y0),
+							sampleAt(x0, y1), sampleAt(x1, y1),
+							sampleAt(x0, y2), sampleAt(x1, y2),
+							sampleAt(x0, y3), sampleAt(x1, y3),
+						}
+						ch, bg, fg := palette.BrailleBlockCellBG(cs, shading.Background)
+						s.Put(x, row, ch, st.Background(bg).Foreground(fg))
+					}
+				}
+			case palette.GlyphQuad:
+				for row := cy0; row <= cy1; row++ {
+					topY, botY := row*2, row*2+1
+					for x := cx0; x <= cx1; x++ {
+						leftX, rightX := x*2, x*2+1
+						ul := sampleAt(leftX, topY)
+						ur := sampleAt(rightX, topY)
+						ll := sampleAt(leftX, botY)
+						lr := sampleAt(rightX, botY)
+						ch, bg, fg := palette.QuadrantBlockCellBG(ul, ur, ll, lr, shading.Background)
+						s.Put(x, row, ch, st.Background(bg).Foreground(fg))
+					}
+				}
+			default:
+				for row := cy0; row <= cy1; row++ {
+					topY, botY := row*2, row*2+1
+					for x := cx0; x <= cx1; x++ {
+						bg := sampleAt(x, topY)
+						fg := sampleAt(x, botY)
+						if bg == color.Default && fg == color.Default {
+							s.Put(x, row, " ", st.Background(color.Default).Foreground(color.Default))
+						} else if fg == color.Default {
+							s.Put(x, row, upperHalfBlock, st.Background(color.Default).Foreground(bg))
+						} else {
+							s.Put(x, row, lowerHalfBlock, st.Background(bg).Foreground(fg))
+						}
+					}
+				}
+			}
+		}
+	}
+	return 1
+}
+
+// renderFractalLayer renders buf's fractal pass onto both s and layer, then
+// composites active overlays and flushes s.
+func renderFractalLayer(s tcell.Screen, layer *fractalLayer, buf *fractal.FrameBuffer, overlay OverlayState) {
+	wideRamp := renderFractalLayerCells(s, layer, buf, overlay.ShadingState)
+	if wideRamp == 0 {
+		return
+	}
+	layer.lastSel = overlay.Selection
+	drawOverlays(s, overlay.ChromeState, wideRamp, true)
+	s.Show()
+}
+
+// renderFractalCells writes the fractal pass of buf onto s and returns the
+// active cell width (0 if nothing was drawn).
+func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingState) int {
+	if buf == nil || buf.W <= 0 || buf.H <= 0 {
+		return 0
+	}
+	sw, sh := s.Size()
+	if sw <= 0 || sh <= 0 {
+		return 0
 	}
 	// Clear any cell locks left over from a previous wide-glyph frame.
 	s.LockRegion(0, 0, sw, sh, false)
@@ -175,24 +552,24 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 		upperHalfBlock = "▀" // U+2580 Upper half block
 	)
 	st := tcell.StyleDefault
-	pal := palette.At(overlay.PaletteIdx)
-	userScale := overlay.ColorScale
-	if overlay.AutoColorScale > 0 {
-		userScale *= overlay.AutoColorScale
+	pal := palette.At(shading.PaletteIdx)
+	userScale := shading.ColorScale
+	if shading.AutoColorScale > 0 {
+		userScale *= shading.AutoColorScale
 	}
 	effScale := palette.EffectiveColorScale(buf.VP.SpanX, buf.VP.SpanY, userScale)
 
 	var offX, offY int
-	if overlay.ColorMode != palette.ModeTrueColor && overlay.DitherMode == palette.DitherBayer {
+	if shading.ColorMode != palette.ModeTrueColor && shading.DitherMode == palette.DitherBayer {
 		offX, offY = worldBayerOffset(buf.VP, buf.W, buf.H)
 	}
 	var monoLo, monoHi float64
-	if overlay.ColorMode == palette.ModeMono && !overlay.GlyphMode.IsRamp() && overlay.DitherMode == palette.DitherBayer {
+	if shading.ColorMode == palette.ModeMono && !shading.GlyphMode.IsRamp() && shading.DitherMode == palette.DitherBayer {
 		monoLo, monoHi, _ = buf.LogEscapeRange()
 	}
 
 	putStyled := func(x, row int, ch string, bg, fg color.Color) {
-		if overlay.ColorMode == palette.ModeMono {
+		if shading.ColorMode == palette.ModeMono {
 			s.Put(x, row, ch, st)
 			return
 		}
@@ -200,20 +577,20 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 	}
 
 	sampleAt := func(bx, by int) color.Color {
-		return pixelColor(buf, by*buf.W+bx, bx, by, offX, offY, monoLo, monoHi, pal, overlay, effScale)
+		return pixelColor(buf, by*buf.W+bx, bx, by, offX, offY, monoLo, monoHi, pal, shading, effScale)
 	}
 
 	wideRamp := 1
 	switch {
-	case overlay.GlyphMode.IsRamp():
+	case shading.GlyphMode.IsRamp():
 		ramp := palette.DefaultASCIIRamp
 		cellWidth := 1
-		switch overlay.GlyphMode {
+		switch shading.GlyphMode {
 		case palette.GlyphASCIIFine:
 			ramp = palette.DefaultASCIIFineRamp
 		case palette.GlyphCustom:
-			if overlay.CustomGlyphs != "" {
-				ramp, cellWidth = palette.SplitRamp(overlay.CustomGlyphs)
+			if shading.CustomGlyphs != "" {
+				ramp, cellWidth = palette.SplitRamp(shading.CustomGlyphs)
 			}
 		}
 		wideRamp = cellWidth
@@ -255,18 +632,18 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 				if buf.States[i] == fractal.PixelEmpty {
 					v = -1
 				}
-				ch := palette.RampGlyphRange(v, buf.MaxIter, rampLo, rampHi, ramp, overlay.Invert)
-				if overlay.ColorMode == palette.ModeMono {
+				ch := palette.RampGlyphRange(v, buf.MaxIter, rampLo, rampHi, ramp, shading.Invert)
+				if shading.ColorMode == palette.ModeMono {
 					putRampCell(x, row, ch, st)
 					continue
 				}
-				isFineTrueColor := overlay.GlyphMode == palette.GlyphASCIIFine && overlay.ColorMode == palette.ModeTrueColor
-				isDimBG := isFineTrueColor || (overlay.GlyphMode == palette.GlyphCustom && cellWidth > 1 && overlay.ColorMode == palette.ModeTrueColor)
+				isFineTrueColor := shading.GlyphMode == palette.GlyphASCIIFine && shading.ColorMode == palette.ModeTrueColor
+				isDimBG := isFineTrueColor || (shading.GlyphMode == palette.GlyphCustom && cellWidth > 1 && shading.ColorMode == palette.ModeTrueColor)
 				if ch == " " && !isDimBG {
 					putRampCell(x, row, ch, st)
 					continue
 				}
-				fg := pixelColor(buf, i, sx, sy, offX, offY, monoLo, monoHi, pal, overlay, effScale)
+				fg := pixelColor(buf, i, sx, sy, offX, offY, monoLo, monoHi, pal, shading, effScale)
 				bg := color.Default
 				if v < 0 {
 					// Interior non-space glyphs use the terminal's default
@@ -276,9 +653,9 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 				} else if isDimBG {
 					r, g, b := fg.RGB()
 					bg = color.NewRGBColor(
-						int32(math.Round(float64(overlay.Background.R)+float64(r-overlay.Background.R)*fineDimBG)),
-						int32(math.Round(float64(overlay.Background.G)+float64(g-overlay.Background.G)*fineDimBG)),
-						int32(math.Round(float64(overlay.Background.B)+float64(b-overlay.Background.B)*fineDimBG)),
+						int32(math.Round(float64(shading.Background.R)+float64(r-shading.Background.R)*fineDimBG)),
+						int32(math.Round(float64(shading.Background.G)+float64(g-shading.Background.G)*fineDimBG)),
+						int32(math.Round(float64(shading.Background.B)+float64(b-shading.Background.B)*fineDimBG)),
 					)
 				}
 				if ch == " " {
@@ -288,7 +665,7 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 				putRampCell(x, row, ch, st.Background(bg).Foreground(fg))
 			}
 		}
-	case overlay.GlyphMode == palette.GlyphBraille:
+	case shading.GlyphMode == palette.GlyphBraille:
 		subW, subH := sw*2, sh*4
 		dotBits := [8]rune{0x01, 0x08, 0x02, 0x10, 0x04, 0x20, 0x40, 0x80}
 		for row := range sh {
@@ -305,12 +682,12 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 					sampleAt(x0, y2), sampleAt(x1, y2),
 					sampleAt(x0, y3), sampleAt(x1, y3),
 				}
-				if overlay.ColorMode != palette.ModeTrueColor {
+				if shading.ColorMode != palette.ModeTrueColor {
 					var mask rune
 					fg := color.Default
 					bestCount := 0
 					for k, c := range cs {
-						if overlay.ColorMode == palette.ModeMono {
+						if shading.ColorMode == palette.ModeMono {
 							if c == color.White {
 								mask |= dotBits[k]
 							}
@@ -338,11 +715,11 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 					putStyled(x, row, ch, color.Default, fg)
 					continue
 				}
-				ch, bg, fg := palette.BrailleBlockCellBG(cs, overlay.Background)
+				ch, bg, fg := palette.BrailleBlockCellBG(cs, shading.Background)
 				putStyled(x, row, ch, bg, fg)
 			}
 		}
-	case overlay.GlyphMode.IsQuadrant():
+	case shading.GlyphMode.IsQuadrant():
 		subW, subH := sw*2, sh*2
 		for row := range sh {
 			topY := ((row*2 + 0) * buf.H) / subH
@@ -354,7 +731,7 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 				ur := sampleAt(rightX, topY)
 				ll := sampleAt(leftX, botY)
 				lr := sampleAt(rightX, botY)
-				if overlay.ColorMode == palette.ModeMono {
+				if shading.ColorMode == palette.ModeMono {
 					mask := 0
 					if ul == color.White {
 						mask |= 1 << 0
@@ -371,7 +748,7 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 					s.Put(x, row, palette.QuadrantGlyph(mask), st)
 					continue
 				}
-				ch, bg, fg := palette.QuadrantBlockCellBG(ul, ur, ll, lr, overlay.Background)
+				ch, bg, fg := palette.QuadrantBlockCellBG(ul, ur, ll, lr, shading.Background)
 				putStyled(x, row, ch, bg, fg)
 			}
 		}
@@ -385,7 +762,7 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 				bx := (x * buf.W) / sw
 				bg := sampleAt(bx, topY)
 				fg := sampleAt(bx, botY)
-				if overlay.ColorMode == palette.ModeMono {
+				if shading.ColorMode == palette.ModeMono {
 					topOn := bg == color.White
 					botOn := fg == color.White
 					ch := " "
@@ -412,21 +789,7 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 		}
 	}
 
-	if overlay.Selection.Active {
-		drawSelectionBox(s, overlay.Selection, wideRamp)
-	}
-	if overlay.Status != "" {
-		drawStatusPill(s, overlay.Status, wideRamp)
-	} else if overlay.HUD != "" {
-		drawStatusPill(s, overlay.HUD, wideRamp)
-	}
-	if overlay.ShowBookmarks {
-		drawBookmarksOverlay(s, overlay.BookmarkIdx, wideRamp)
-	}
-	if overlay.ShowHelp {
-		drawHelpOverlay(s, wideRamp)
-	}
-	s.Show()
+	return wideRamp
 }
 
 // clearWideEdges unlocks and blanks every column of any wide (cellWidth > 1)

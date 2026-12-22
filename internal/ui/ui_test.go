@@ -5,6 +5,7 @@ package ui
 
 import (
 	"math"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -28,10 +29,12 @@ func almostEqual(a, b float64) bool {
 // without relying on removed tcell v2 SimulationScreen.
 type mockScreen struct {
 	tcell.Screen
-	w, h   int
-	colors int
-	cells  []mockCell
-	locked []bool
+	w, h      int
+	colors    int
+	cells     []mockCell
+	locked    []bool
+	showCount int
+	evCh      chan tcell.Event
 }
 
 type mockCell struct {
@@ -40,7 +43,7 @@ type mockCell struct {
 }
 
 func newMockScreen(w, h, colors int) *mockScreen {
-	m := &mockScreen{colors: colors}
+	m := &mockScreen{colors: colors, evCh: make(chan tcell.Event, 64)}
 	m.SetSize(w, h)
 	return m
 }
@@ -50,6 +53,18 @@ func (m *mockScreen) SetSize(w, h int) {
 	m.cells = make([]mockCell, w*h)
 	m.locked = make([]bool, w*h)
 }
+
+func (m *mockScreen) SetTitle(string)        {}
+func (m *mockScreen) SetStyle(tcell.Style)   {}
+func (m *mockScreen) EnableMouse(...tcell.MouseFlags) {}
+func (m *mockScreen) Sync()                  {}
+func (m *mockScreen) Clear() {
+	for i := range m.cells {
+		m.cells[i] = mockCell{str: " ", style: tcell.StyleDefault}
+		m.locked[i] = false
+	}
+}
+func (m *mockScreen) EventQ() chan tcell.Event { return m.evCh }
 
 func (m *mockScreen) LockRegion(x, y, width, height int, lock bool) {
 	for row := max(y, 0); row < min(y+height, m.h); row++ {
@@ -86,7 +101,7 @@ func (m *mockScreen) Get(x, y int) (string, tcell.Style, int) {
 	return "", tcell.StyleDefault, 0
 }
 
-func (m *mockScreen) Show() {}
+func (m *mockScreen) Show() { m.showCount++ }
 
 func TestPrimaryClickCentersAndZoomsOneLevel(t *testing.T) {
 	app := NewState()
@@ -96,13 +111,13 @@ func TestPrimaryClickCentersAndZoomsOneLevel(t *testing.T) {
 	origVP := app.ViewportSnapshot()
 	targetRe, targetIm := origVP.CellToComplex(clickX, clickY, w, h)
 
-	if app.HandleMouseEvent(tcell.NewEventMouse(clickX, clickY, tcell.ButtonPrimary, tcell.ModNone), w, h) {
+	if app.HandleMouseEvent(tcell.NewEventMouse(clickX, clickY, tcell.ButtonPrimary, tcell.ModNone), w, h) != DirtyNone {
 		t.Fatalf("expected press alone not to change viewport")
 	}
-	if app.HandleMouseEvent(tcell.NewEventMouse(clickX, clickY, tcell.ButtonPrimary, tcell.ModNone), w, h) {
+	if app.HandleMouseEvent(tcell.NewEventMouse(clickX, clickY, tcell.ButtonPrimary, tcell.ModNone), w, h) != DirtyNone {
 		t.Fatalf("expected duplicate press at same cell not to change viewport")
 	}
-	if !app.HandleMouseEvent(tcell.NewEventMouse(clickX, clickY, tcell.ButtonNone, tcell.ModNone), w, h) {
+	if !app.HandleMouseEvent(tcell.NewEventMouse(clickX, clickY, tcell.ButtonNone, tcell.ModNone), w, h).Has(DirtyView) {
 		t.Fatalf("expected click release to trigger zoom tween")
 	}
 	snap := app.Snapshot()
@@ -136,10 +151,10 @@ func TestClickAndDragPansWithoutZooming(t *testing.T) {
 	grabRe, grabIm := origVP.CellToComplex(startX, startY, w, h)
 
 	app.HandleMouseEvent(tcell.NewEventMouse(startX, startY, tcell.ButtonPrimary, tcell.ModNone), w, h)
-	if !app.HandleMouseEvent(tcell.NewEventMouse(40, 12, tcell.ButtonPrimary, tcell.ModNone), w, h) {
+	if !app.HandleMouseEvent(tcell.NewEventMouse(40, 12, tcell.ButtonPrimary, tcell.ModNone), w, h).Has(DirtyView) {
 		t.Fatalf("expected drag motion to pan viewport")
 	}
-	if !app.HandleMouseEvent(tcell.NewEventMouse(endX, endY, tcell.ButtonPrimary, tcell.ModNone), w, h) {
+	if !app.HandleMouseEvent(tcell.NewEventMouse(endX, endY, tcell.ButtonPrimary, tcell.ModNone), w, h).Has(DirtyView) {
 		t.Fatalf("expected second drag motion to pan viewport")
 	}
 	app.HandleMouseEvent(tcell.NewEventMouse(endX, endY, tcell.ButtonNone, tcell.ModNone), w, h)
@@ -178,7 +193,7 @@ func TestPressReleaseWithoutMotionEventsStillPans(t *testing.T) {
 	grabRe, grabIm := origVP.CellToComplex(10, 5, w, h)
 
 	app.HandleMouseEvent(tcell.NewEventMouse(10, 5, tcell.ButtonPrimary, tcell.ModNone), w, h)
-	if !app.HandleMouseEvent(tcell.NewEventMouse(25, 11, tcell.ButtonNone, tcell.ModNone), w, h) {
+	if !app.HandleMouseEvent(tcell.NewEventMouse(25, 11, tcell.ButtonNone, tcell.ModNone), w, h).Has(DirtyView) {
 		t.Fatalf("expected press+release at different cells to pan")
 	}
 
@@ -200,7 +215,7 @@ func TestScrollWheelZoomsAtPointerAndInverts(t *testing.T) {
 	origVP := app.ViewportSnapshot()
 	anchorRe, anchorIm := origVP.CellToComplex(px, py, w, h)
 
-	if !app.HandleMouseEvent(tcell.NewEventMouse(px, py, tcell.WheelUp, tcell.ModNone), w, h) {
+	if !app.HandleMouseEvent(tcell.NewEventMouse(px, py, tcell.WheelUp, tcell.ModNone), w, h).Has(DirtyView) {
 		t.Fatalf("expected WheelUp to change viewport")
 	}
 	zoomedIn := app.ViewportSnapshot()
@@ -212,7 +227,7 @@ func TestScrollWheelZoomsAtPointerAndInverts(t *testing.T) {
 		t.Errorf("WheelUp moved anchor point: got (%v, %v), want (%v, %v)", gotRe, gotIm, anchorRe, anchorIm)
 	}
 
-	if !app.HandleMouseEvent(tcell.NewEventMouse(px, py, tcell.WheelDown, tcell.ModNone), w, h) {
+	if !app.HandleMouseEvent(tcell.NewEventMouse(px, py, tcell.WheelDown, tcell.ModNone), w, h).Has(DirtyView) {
 		t.Fatalf("expected WheelDown to change viewport")
 	}
 	restored := app.ViewportSnapshot()
@@ -271,10 +286,10 @@ func TestSecondaryClickZoomsOutAtPointer(t *testing.T) {
 	anchorRe, anchorIm := orig.CellToComplex(px, py, w, h)
 
 	app.HandleMouseEvent(tcell.NewEventMouse(px, py, tcell.ButtonSecondary, tcell.ModNone), w, h)
-	if app.HandleMouseEvent(tcell.NewEventMouse(px, py, tcell.ButtonSecondary, tcell.ModNone), w, h) {
+	if app.HandleMouseEvent(tcell.NewEventMouse(px, py, tcell.ButtonSecondary, tcell.ModNone), w, h) != DirtyNone {
 		t.Fatalf("expected held secondary button not to spam zoom")
 	}
-	if !app.HandleMouseEvent(tcell.NewEventMouse(px, py, tcell.ButtonNone, tcell.ModNone), w, h) {
+	if !app.HandleMouseEvent(tcell.NewEventMouse(px, py, tcell.ButtonNone, tcell.ModNone), w, h).Has(DirtyView) {
 		t.Fatalf("expected secondary release to trigger zoom-out tween")
 	}
 	snap := app.Snapshot()
@@ -300,9 +315,11 @@ func TestPresentBufferUsesCorrectSubpixelRows(t *testing.T) {
 	fractal.RefineBuffer(buf, nil, nil)
 
 	overlay := OverlayState{
-		PaletteIdx: 0,
-		ColorMode:  palette.Mode256,
-		ColorScale: palette.DefaultColorScale,
+		ShadingState: ShadingState{
+			PaletteIdx: 0,
+			ColorMode:  palette.Mode256,
+			ColorScale: palette.DefaultColorScale,
+		},
 	}
 	PresentBuffer(scr, buf, overlay)
 
@@ -341,8 +358,8 @@ func TestKeyboardPanReusesBufferExactly(t *testing.T) {
 	buf1 := fractal.NewFrameBuffer(termW, subH, app.ViewportSnapshot())
 	fractal.RefineBuffer(buf1, nil, nil)
 
-	changed, shouldQuit := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRight, "", tcell.ModNone), termW, termH)
-	if !changed || shouldQuit {
+	dirty, shouldQuit := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRight, "", tcell.ModNone), termW, termH)
+	if !dirty.Has(DirtyView) || shouldQuit {
 		t.Fatalf("expected KeyRight to change viewport without quitting")
 	}
 
@@ -363,20 +380,20 @@ func TestHelpOverlayToggleAndDismissal(t *testing.T) {
 	origGen := app.Generation()
 
 	// '?' and 'h' toggle help without bumping viewport generation.
-	redraw, quit := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "?", tcell.ModNone), w, h)
-	if !redraw || quit || !app.HelpVisible() {
-		t.Fatalf("expected '?' to open help: redraw=%v quit=%v visible=%v", redraw, quit, app.HelpVisible())
+	dirty, quit := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "?", tcell.ModNone), w, h)
+	if dirty != DirtyChrome || quit || !app.HelpVisible() {
+		t.Fatalf("expected '?' to open help: dirty=%v quit=%v visible=%v", dirty, quit, app.HelpVisible())
 	}
 	if app.Generation() != origGen {
 		t.Fatalf("toggling help should not bump viewport generation")
 	}
-	redraw, quit = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "h", tcell.ModNone), w, h)
-	if !redraw || quit || app.HelpVisible() {
-		t.Fatalf("expected 'h' to close help: redraw=%v quit=%v visible=%v", redraw, quit, app.HelpVisible())
+	dirty, quit = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "h", tcell.ModNone), w, h)
+	if dirty != DirtyChrome || quit || app.HelpVisible() {
+		t.Fatalf("expected 'h' to close help: dirty=%v quit=%v visible=%v", dirty, quit, app.HelpVisible())
 	}
-	redraw, quit = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "h", tcell.ModNone), w, h)
-	if !redraw || quit || !app.HelpVisible() {
-		t.Fatalf("expected 'h' to open help: redraw=%v quit=%v visible=%v", redraw, quit, app.HelpVisible())
+	dirty, quit = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "h", tcell.ModNone), w, h)
+	if dirty != DirtyChrome || quit || !app.HelpVisible() {
+		t.Fatalf("expected 'h' to open help: dirty=%v quit=%v visible=%v", dirty, quit, app.HelpVisible())
 	}
 
 	// Stray navigation/number keys while help is open do not mutate the viewport behind the dialog.
@@ -389,9 +406,9 @@ func TestHelpOverlayToggleAndDismissal(t *testing.T) {
 	}
 
 	// Esc dismisses help instead of quitting.
-	redraw, quit = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone), w, h)
-	if !redraw || quit || app.HelpVisible() {
-		t.Fatalf("expected Esc to dismiss help without quitting: redraw=%v quit=%v visible=%v", redraw, quit, app.HelpVisible())
+	dirty, quit = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone), w, h)
+	if dirty != DirtyChrome || quit || app.HelpVisible() {
+		t.Fatalf("expected Esc to dismiss help without quitting: dirty=%v quit=%v visible=%v", dirty, quit, app.HelpVisible())
 	}
 
 	// Esc when help is closed quits the app.
@@ -405,15 +422,15 @@ func TestHelpOverlayToggleAndDismissal(t *testing.T) {
 	if !app.HelpVisible() {
 		t.Fatalf("expected F1 to open help")
 	}
-	redraw, quit = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyBackspace, "", tcell.ModNone), w, h)
-	if !redraw || quit || app.HelpVisible() {
+	dirty, quit = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyBackspace, "", tcell.ModNone), w, h)
+	if dirty != DirtyChrome || quit || app.HelpVisible() {
 		t.Fatalf("expected Backspace to dismiss help")
 	}
 
 	// '?' opens, mouse click dismisses without modifying viewport.
 	origVP := app.ViewportSnapshot()
 	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "?", tcell.ModNone), w, h)
-	if !app.HandleMouseEvent(tcell.NewEventMouse(10, 10, tcell.ButtonPrimary, tcell.ModNone), w, h) {
+	if app.HandleMouseEvent(tcell.NewEventMouse(10, 10, tcell.ButtonPrimary, tcell.ModNone), w, h) != DirtyChrome {
 		t.Fatalf("expected mouse click to dismiss help")
 	}
 	if app.HelpVisible() || app.ViewportSnapshot() != origVP {
@@ -499,10 +516,12 @@ func TestDrawHelpOverlayRendersBoxAndTitle(t *testing.T) {
 	scr := newMockScreen(80, 24, 256)
 	buf := fractal.NewFrameBuffer(80, 48, fractal.DefaultViewport())
 	PresentBuffer(scr, buf, OverlayState{
-		ShowHelp:   true,
-		PaletteIdx: 0,
-		ColorMode:  palette.Mode256,
-		ColorScale: palette.DefaultColorScale,
+		ChromeState: ChromeState{ShowHelp: true},
+		ShadingState: ShadingState{
+			PaletteIdx: 0,
+			ColorMode:  palette.Mode256,
+			ColorScale: palette.DefaultColorScale,
+		},
 	})
 
 	x0, y0 := (80-54)/2, (24-(len(helpEntries)+4))/2
@@ -563,10 +582,10 @@ func TestBoxZoomClampsToLargerDimensionAndDrawsMarquee(t *testing.T) {
 	app.ResetForSize(w, h)
 	orig := app.ViewportSnapshot()
 
-	if !app.HandleMouseEvent(tcell.NewEventMouse(30, 4, tcell.ButtonPrimary, tcell.ModAlt), w, h) {
+	if app.HandleMouseEvent(tcell.NewEventMouse(30, 4, tcell.ButtonPrimary, tcell.ModAlt), w, h) != DirtyChrome {
 		t.Fatalf("expected Alt+Left press to activate marquee")
 	}
-	if !app.HandleMouseEvent(tcell.NewEventMouse(35, 19, tcell.ButtonPrimary, tcell.ModAlt), w, h) {
+	if app.HandleMouseEvent(tcell.NewEventMouse(35, 19, tcell.ButtonPrimary, tcell.ModAlt), w, h) != DirtyChrome {
 		t.Fatalf("expected Alt+Left drag to update marquee")
 	}
 	sel := app.OverlaySnapshot().Selection
@@ -577,10 +596,12 @@ func TestBoxZoomClampsToLargerDimensionAndDrawsMarquee(t *testing.T) {
 	scr := newMockScreen(w, h, 256)
 	buf := fractal.NewFrameBuffer(w, h*2, orig)
 	PresentBuffer(scr, buf, OverlayState{
-		Selection:  sel,
-		PaletteIdx: 0,
-		ColorMode:  palette.Mode256,
-		ColorScale: palette.DefaultColorScale,
+		ChromeState: ChromeState{Selection: sel},
+		ShadingState: ShadingState{
+			PaletteIdx: 0,
+			ColorMode:  palette.Mode256,
+			ColorScale: palette.DefaultColorScale,
+		},
 	})
 	if ch, _, _ := scr.Get(30, 4); ch != "┌" {
 		t.Fatalf("expected marquee top-left '┌' at (30,4), got %q", ch)
@@ -589,7 +610,7 @@ func TestBoxZoomClampsToLargerDimensionAndDrawsMarquee(t *testing.T) {
 		t.Fatalf("expected marquee bottom-right '┘' at (35,19), got %q", ch)
 	}
 
-	if !app.HandleMouseEvent(tcell.NewEventMouse(35, 19, tcell.ButtonNone, tcell.ModAlt), w, h) {
+	if !app.HandleMouseEvent(tcell.NewEventMouse(35, 19, tcell.ButtonNone, tcell.ModAlt), w, h).Has(DirtyView) {
 		t.Fatalf("expected Alt+Left release to zoom into box")
 	}
 	if app.OverlaySnapshot().Selection.Active {
@@ -631,9 +652,9 @@ func TestMaxZoomReachedAlert(t *testing.T) {
 	app.vp = fractal.NewViewportCenter(fractal.DDFromFloat(-0.5), fractal.DDFromFloat(0.0), fractal.MinViewportSpan*1.1, fractal.MinViewportSpan*1.1)
 	app.mu.Unlock()
 
-	redraw, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "+", tcell.ModNone), w, h)
-	if !redraw {
-		t.Fatalf("expected redraw to show max zoom alert")
+	dirty, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "+", tcell.ModNone), w, h)
+	if dirty != DirtyChrome {
+		t.Fatalf("expected DirtyChrome to show max zoom alert, got %v", dirty)
 	}
 	if ov := app.OverlaySnapshot(); !strings.Contains(ov.Status, "Max zoom reached") {
 		t.Fatalf("expected max zoom status alert on key zoom, got %q", ov.Status)
@@ -642,8 +663,8 @@ func TestMaxZoomReachedAlert(t *testing.T) {
 	app.mu.Lock()
 	app.statusMsg = ""
 	app.mu.Unlock()
-	if !app.HandleMouseEvent(tcell.NewEventMouse(40, 12, tcell.WheelUp, tcell.ModNone), w, h) {
-		t.Fatalf("expected redraw to show max zoom alert on WheelUp")
+	if got := app.HandleMouseEvent(tcell.NewEventMouse(40, 12, tcell.WheelUp, tcell.ModNone), w, h); got != DirtyChrome {
+		t.Fatalf("expected DirtyChrome to show max zoom alert on WheelUp, got %v", got)
 	}
 	if ov := app.OverlaySnapshot(); !strings.Contains(ov.Status, "Max zoom reached") {
 		t.Fatalf("expected max zoom status alert on WheelUp, got %q", ov.Status)
@@ -659,9 +680,9 @@ func TestPaletteCyclingColorDensityIterationsAndStartupOptions(t *testing.T) {
 		t.Fatalf("expected truecolor default palette Aurora (%d), got %d", auroraIdx, app.OverlaySnapshot().PaletteIdx)
 	}
 
-	redraw, quit := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "c", tcell.ModNone), 80, 24)
-	if !redraw || quit {
-		t.Fatalf("expected 'c' to trigger redraw without quitting")
+	dirty, quit := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "c", tcell.ModNone), 80, 24)
+	if dirty != DirtyShading|DirtyChrome || quit {
+		t.Fatalf("expected 'c' to trigger shading+chrome redraw without quitting, got dirty=%v quit=%v", dirty, quit)
 	}
 	if app.Generation() != gen0 {
 		t.Fatalf("cycling palette should not bump viewport generation")
@@ -728,7 +749,7 @@ func TestPaletteCyclingColorDensityIterationsAndStartupOptions(t *testing.T) {
 
 	// Key release events (Pressed == false) are ignored.
 	beforeRelease := app.Snapshot().MaxIter
-	if redraw, _ := app.HandleKeyEvent(tcell.NewEventKeyEx(tcell.KeyRune, "N", tcell.ModNone, false, 0, 1), 80, 24); redraw || app.Snapshot().MaxIter != beforeRelease {
+	if dirty, _ := app.HandleKeyEvent(tcell.NewEventKeyEx(tcell.KeyRune, "N", tcell.ModNone, false, 0, 1), 80, 24); dirty != DirtyNone || app.Snapshot().MaxIter != beforeRelease {
 		t.Fatalf("expected key release event to be ignored")
 	}
 
@@ -830,9 +851,9 @@ func TestBookmarksOverlayAndAnimation(t *testing.T) {
 		t.Fatalf("bookmarks overlay should start closed")
 	}
 
-	redraw, quit := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "b", tcell.ModNone), w, h)
-	if !redraw || quit || !app.BookmarksVisible() {
-		t.Fatalf("expected 'b' to open bookmarks overlay: redraw=%v quit=%v visible=%v", redraw, quit, app.BookmarksVisible())
+	dirty, quit := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "b", tcell.ModNone), w, h)
+	if dirty != DirtyChrome || quit || !app.BookmarksVisible() {
+		t.Fatalf("expected 'b' to open bookmarks overlay: dirty=%v quit=%v visible=%v", dirty, quit, app.BookmarksVisible())
 	}
 
 	// Render into mockScreen and verify upper-left corner shows Bookmarks title.
@@ -977,8 +998,8 @@ func TestAltWheelColorDensityAndAltMiddleReset(t *testing.T) {
 	gen0 := app.Generation()
 
 	// Alt+WheelUp increases density without changing viewport or generation.
-	if !app.HandleMouseEvent(tcell.NewEventMouse(40, 12, tcell.WheelUp, tcell.ModAlt), w, h) {
-		t.Fatalf("expected Alt+WheelUp to trigger redraw")
+	if got := app.HandleMouseEvent(tcell.NewEventMouse(40, 12, tcell.WheelUp, tcell.ModAlt), w, h); got != DirtyShading|DirtyChrome {
+		t.Fatalf("expected Alt+WheelUp to trigger shading+chrome redraw, got %v", got)
 	}
 	if app.Generation() != gen0 || app.ViewportSnapshot() != origVP {
 		t.Fatalf("Alt+WheelUp should not change viewport or generation")
@@ -992,8 +1013,8 @@ func TestAltWheelColorDensityAndAltMiddleReset(t *testing.T) {
 	}
 
 	// Alt+WheelDown reverses the direction and uses the base factor.
-	if !app.HandleMouseEvent(tcell.NewEventMouse(40, 12, tcell.WheelDown, tcell.ModAlt), w, h) {
-		t.Fatalf("expected Alt+WheelDown to trigger redraw")
+	if got := app.HandleMouseEvent(tcell.NewEventMouse(40, 12, tcell.WheelDown, tcell.ModAlt), w, h); got != DirtyShading|DirtyChrome {
+		t.Fatalf("expected Alt+WheelDown to trigger shading+chrome redraw, got %v", got)
 	}
 	if app.Generation() != gen0 || app.ViewportSnapshot() != origVP {
 		t.Fatalf("Alt+WheelDown should not change viewport or generation")
@@ -1032,16 +1053,16 @@ func TestAltWheelColorDensityAndAltMiddleReset(t *testing.T) {
 	}
 
 	// Meta+WheelUp also adjusts density (some terminals report Alt as Meta).
-	if !app.HandleMouseEvent(tcell.NewEventMouse(40, 12, tcell.WheelUp, tcell.ModMeta), w, h) {
-		t.Fatalf("expected Meta+WheelUp to trigger redraw")
+	if got := app.HandleMouseEvent(tcell.NewEventMouse(40, 12, tcell.WheelUp, tcell.ModMeta), w, h); got != DirtyShading|DirtyChrome {
+		t.Fatalf("expected Meta+WheelUp to trigger shading+chrome redraw, got %v", got)
 	}
 	if got := app.OverlaySnapshot().ColorScale; !(got > palette.DefaultColorScale) {
 		t.Fatalf("after Meta+WheelUp scale = %v, want > %v", got, palette.DefaultColorScale)
 	}
 
 	// Alt+Middle resets density back to default (auto).
-	if !app.HandleMouseEvent(tcell.NewEventMouse(40, 12, tcell.ButtonMiddle, tcell.ModAlt), w, h) {
-		t.Fatalf("expected Alt+Middle to trigger redraw")
+	if got := app.HandleMouseEvent(tcell.NewEventMouse(40, 12, tcell.ButtonMiddle, tcell.ModAlt), w, h); got != DirtyShading|DirtyChrome {
+		t.Fatalf("expected Alt+Middle to trigger shading+chrome redraw, got %v", got)
 	}
 	if app.Generation() != gen0 || app.ViewportSnapshot() != origVP {
 		t.Fatalf("Alt+Middle should not change viewport or generation")
@@ -1057,7 +1078,7 @@ func TestAltWheelColorDensityAndAltMiddleReset(t *testing.T) {
 	// Unmodified middle click does not reset density.
 	app.HandleMouseEvent(tcell.NewEventMouse(40, 12, tcell.WheelUp, tcell.ModAlt), w, h)
 	beforePlainMid := app.OverlaySnapshot().ColorScale
-	if app.HandleMouseEvent(tcell.NewEventMouse(40, 12, tcell.ButtonMiddle, tcell.ModNone), w, h) {
+	if app.HandleMouseEvent(tcell.NewEventMouse(40, 12, tcell.ButtonMiddle, tcell.ModNone), w, h) != DirtyNone {
 		t.Fatalf("expected unmodified middle click to be ignored")
 	}
 	if got := app.OverlaySnapshot().ColorScale; !almostEqual(got, beforePlainMid) {
@@ -1092,6 +1113,20 @@ func TestShouldHalfResPreview(t *testing.T) {
 	dense := fractal.NewFrameBufferWithIter(200, 110, fractal.DefaultViewport(), 500)
 	if !shouldHalfResPreview(dense) {
 		t.Fatalf("expected high-density buffer to trigger half-res preview")
+	}
+
+	huge := fractal.NewFrameBufferWithIter(400, 260, fractal.DefaultViewport(), 200)
+	if !shouldHalfResPreview(huge) {
+		t.Fatalf("expected huge canvas buffer to trigger half-res preview even at low MaxIter")
+	}
+
+	// Reprojected zoom-in/out frame covered by PixelApprox should skip CoarsePreview
+	// so 2x2 splats don't overwrite the smoother reprojection.
+	for i := range highIter.States {
+		highIter.States[i] = fractal.PixelApprox
+	}
+	if shouldHalfResPreview(highIter) {
+		t.Fatalf("expected fully reprojected PixelApprox buffer to skip half-res preview")
 	}
 }
 
@@ -1199,8 +1234,8 @@ func TestBoxZoomFreezesAnimationAndClearsOnOverlayDismiss(t *testing.T) {
 	app.AdvanceAnimation(snap.AnimID, midVP, 1.0)
 
 	// Right-drag start must freeze the animation and anchor the box to midVP.
-	if !app.HandleMouseEvent(tcell.NewEventMouse(20, 6, tcell.ButtonSecondary, tcell.ModNone), w, h) {
-		t.Fatalf("expected secondary press to activate marquee")
+	if got := app.HandleMouseEvent(tcell.NewEventMouse(20, 6, tcell.ButtonSecondary, tcell.ModNone), w, h); got != DirtyView|DirtyChrome {
+		t.Fatalf("expected secondary press mid-flight to return DirtyView|DirtyChrome, got %v", got)
 	}
 	if app.Snapshot().Animating {
 		t.Fatalf("expected box-zoom press to freeze active animation")
@@ -1397,9 +1432,11 @@ func TestGlyphModes(t *testing.T) {
 	buf := fractal.NewFrameBuffer(10, 6, fractal.DefaultViewportForSize(10, 6, fractal.DefaultCharAspect))
 	fractal.RefineBuffer(buf, nil, nil)
 	PresentBuffer(scr, buf, OverlayState{
-		ColorMode:    palette.ModeMono,
-		GlyphMode:    palette.GlyphCustom,
-		CustomGlyphs: " .:*",
+		ShadingState: ShadingState{
+			ColorMode:    palette.ModeMono,
+			GlyphMode:    palette.GlyphCustom,
+			CustomGlyphs: " .:*",
+		},
 	})
 	for y := range 6 {
 		for x := range 10 {
@@ -1417,8 +1454,10 @@ func TestGlyphModes(t *testing.T) {
 	halfBuf := fractal.NewFrameBuffer(10, 12, fractal.DefaultViewportForSize(10, 6, fractal.DefaultCharAspect))
 	fractal.RefineBuffer(halfBuf, nil, nil)
 	PresentBuffer(scr, halfBuf, OverlayState{
-		ColorMode: palette.ModeMono,
-		GlyphMode: palette.GlyphHalf,
+		ShadingState: ShadingState{
+			ColorMode: palette.ModeMono,
+			GlyphMode: palette.GlyphHalf,
+		},
 	})
 	seenHalf := map[string]bool{}
 	for y := range 6 {
@@ -1438,8 +1477,10 @@ func TestGlyphModes(t *testing.T) {
 	quadBuf := fractal.NewFrameBuffer(20, 12, fractal.DefaultViewportForSize(10, 6, fractal.DefaultCharAspect))
 	fractal.RefineBuffer(quadBuf, nil, nil)
 	PresentBuffer(scr, quadBuf, OverlayState{
-		ColorMode: palette.ModeMono,
-		GlyphMode: palette.GlyphQuad,
+		ShadingState: ShadingState{
+			ColorMode: palette.ModeMono,
+			GlyphMode: palette.GlyphQuad,
+		},
 	})
 	seenQuad := map[string]bool{}
 	for y := range 6 {
@@ -1511,7 +1552,7 @@ func TestTruecolorSupersamplingIgnoresDither(t *testing.T) {
 	for _, gm := range []palette.GlyphMode{palette.GlyphHalf, palette.GlyphQuad} {
 		scrNone := newMockScreen(10, 6, 1<<24)
 		scrBayer := newMockScreen(10, 6, 1<<24)
-		ovNone := OverlayState{PaletteIdx: 0, ColorMode: palette.ModeTrueColor, DitherMode: palette.DitherNone, GlyphMode: gm, ColorScale: palette.DefaultColorScale}
+		ovNone := OverlayState{ShadingState: ShadingState{PaletteIdx: 0, ColorMode: palette.ModeTrueColor, DitherMode: palette.DitherNone, GlyphMode: gm, ColorScale: palette.DefaultColorScale}}
 		ovBayer := ovNone
 		ovBayer.DitherMode = palette.DitherBayer
 		PresentBuffer(scrNone, buf, ovNone)
@@ -1575,11 +1616,13 @@ func TestPresentBufferRampSpacesUseUniformStyle(t *testing.T) {
 	fractal.RefineBuffer(buf, nil, nil)
 
 	PresentBuffer(scr, buf, OverlayState{
-		PaletteIdx:   0,
-		ColorMode:    palette.Mode256,
-		GlyphMode:    palette.GlyphCustom,
-		CustomGlyphs: " *",
-		ColorScale:   palette.DefaultColorScale,
+		ShadingState: ShadingState{
+			PaletteIdx:   0,
+			ColorMode:    palette.Mode256,
+			GlyphMode:    palette.GlyphCustom,
+			CustomGlyphs: " *",
+			ColorScale:   palette.DefaultColorScale,
+		},
 	})
 
 	wantSpaceStyle := tcell.StyleDefault
@@ -1666,10 +1709,12 @@ func TestPresentBufferCrossResolutionGlyphModes(t *testing.T) {
 		for _, gm := range modes {
 			scr := newMockScreen(sw, sh, 256)
 			PresentBuffer(scr, buf, OverlayState{
-				PaletteIdx: 0,
-				ColorMode:  palette.Mode256,
-				GlyphMode:  gm,
-				ColorScale: palette.DefaultColorScale,
+				ShadingState: ShadingState{
+					PaletteIdx: 0,
+					ColorMode:  palette.Mode256,
+					GlyphMode:  gm,
+					ColorScale: palette.DefaultColorScale,
+				},
 			})
 			for y := range sh {
 				for x := range sw {
@@ -1694,12 +1739,16 @@ func TestSkinToneWidthLockingAndOverlayUnlock(t *testing.T) {
 
 	scr := newMockScreen(sw, sh, 1<<24)
 	PresentBuffer(scr, buf, OverlayState{
-		PaletteIdx:   0,
-		ColorMode:    palette.ModeTrueColor,
-		GlyphMode:    palette.GlyphCustom,
-		CustomGlyphs: " ✌🏼",
-		Status:       "Invert: off",
-		ColorScale:   palette.DefaultColorScale,
+		ShadingState: ShadingState{
+			PaletteIdx:   0,
+			ColorMode:    palette.ModeTrueColor,
+			GlyphMode:    palette.GlyphCustom,
+			CustomGlyphs: " ✌🏼",
+			ColorScale:   palette.DefaultColorScale,
+		},
+		ChromeState: ChromeState{
+			Status: "Invert: off",
+		},
 	})
 	lockedCount := 0
 	for y := range sh - 1 {
@@ -1732,12 +1781,14 @@ func TestNonSpaceInteriorRampGlyphUsesVisibleDefaultFG(t *testing.T) {
 
 	scr := newMockScreen(sw, sh, 1<<24)
 	PresentBuffer(scr, buf, OverlayState{
-		PaletteIdx:   0,
-		ColorMode:    palette.ModeTrueColor,
-		GlyphMode:    palette.GlyphCustom,
-		CustomGlyphs: ".X",
-		Invert:       true,
-		ColorScale:   palette.DefaultColorScale,
+		ShadingState: ShadingState{
+			PaletteIdx:   0,
+			ColorMode:    palette.ModeTrueColor,
+			GlyphMode:    palette.GlyphCustom,
+			CustomGlyphs: ".X",
+			Invert:       true,
+			ColorScale:   palette.DefaultColorScale,
+		},
 	})
 	foundInterior := false
 	for y := range sh {
@@ -1785,9 +1836,11 @@ func TestMonoBayerDitheringRendersAllEscapedDeepZoom(t *testing.T) {
 
 		scr := newMockScreen(sw, sh, 1)
 		PresentBuffer(scr, buf, OverlayState{
-			ColorMode:  palette.ModeMono,
-			DitherMode: palette.DitherBayer,
-			GlyphMode:  gm,
+			ShadingState: ShadingState{
+				ColorMode:  palette.ModeMono,
+				DitherMode: palette.DitherBayer,
+				GlyphMode:  gm,
+			},
 		})
 		seen := map[string]bool{}
 		for y := range sh {
@@ -1814,4 +1867,774 @@ func TestMonoBayerDitheringRendersAllEscapedDeepZoom(t *testing.T) {
 	if got := app.OverlaySnapshot().DitherMode; got != palette.DitherNone {
 		t.Fatalf("mono dither after 'd' = %v, want DitherNone", got)
 	}
+}
+
+func TestPresentOverlaysDrawsHelpWithoutClearingBackground(t *testing.T) {
+	scr := newMockScreen(80, 24, 1<<24)
+	scr.Put(0, 0, "X", tcell.StyleDefault)
+	scr.Show()
+
+	PresentOverlays(scr, OverlayState{ChromeState: ChromeState{ShowHelp: true}})
+
+	// Existing background cell outside the help box must stay intact.
+	ch, _, _ := scr.Get(0, 0)
+	if ch != "X" {
+		t.Fatalf("cell (0,0) = %q, want %q (background should be preserved)", ch, "X")
+	}
+	// Help box title should appear inside the screen.
+	found := false
+	for y := range 24 {
+		var row string
+		for x := range 80 {
+			c, _, _ := scr.Get(x, y)
+			row += c
+		}
+		if strings.Contains(row, "Help") || strings.Contains(row, "fractty") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("expected PresentOverlays to draw help overlay")
+	}
+}
+
+func TestRenderWorkersLeavesHeadroomOnHugeCanvas(t *testing.T) {
+	small := renderWorkers(80, 48)
+	huge := renderWorkers(400, 300)
+	if small < 1 || huge < 1 {
+		t.Fatalf("invalid worker counts: small=%d huge=%d", small, huge)
+	}
+	if runtime.NumCPU() > 2 && huge >= small {
+		t.Fatalf("expected huge canvas (%d) to use fewer workers than small (%d) on %d CPUs",
+			huge, small, runtime.NumCPU())
+	}
+}
+
+func TestFractalLayerRestoresCellsOnOverlayAndBoxZoomUpdates(t *testing.T) {
+	const sw, sh = 40, 16
+	vp := fractal.DefaultViewportForSize(sw, sh, fractal.DefaultCharAspect)
+	buf := fractal.NewFrameBuffer(sw, sh*2, vp)
+	fractal.RefineBuffer(buf, nil, nil)
+
+	scr := newMockScreen(sw, sh, 1<<24)
+	var layer fractalLayer
+	baseOv := OverlayState{ShadingState: ShadingState{ColorMode: palette.ModeTrueColor, GlyphMode: palette.GlyphHalf}}
+	renderFractalLayer(scr, &layer, buf, baseOv)
+
+	// Record a snapshot of the clean fractal screen.
+	orig := make([]string, sw*sh)
+	for y := range sh {
+		for x := range sw {
+			orig[y*sw+x], _, _ = scr.Get(x, y)
+		}
+	}
+
+	// Draw box-zoom marquee, move it, then dismiss it via presentOverlayFast.
+	ov1 := baseOv
+	ov1.Selection = SelectionBox{Active: true, X0: 2, Y0: 2, X1: 12, Y1: 8}
+	presentOverlayFast(scr, &layer, ov1)
+
+	ov2 := baseOv
+	ov2.Selection = SelectionBox{Active: true, X0: 15, Y0: 4, X1: 28, Y1: 12}
+	presentOverlayFast(scr, &layer, ov2)
+
+	// Old marquee corner (2,2) must already be restored to the original fractal cell.
+	if ch, _, _ := scr.Get(2, 2); ch != orig[2*sw+2] {
+		t.Fatalf("old marquee corner (2,2) = %q, want restored %q", ch, orig[2*sw+2])
+	}
+
+	// Open help, then close it; every cell must match orig again.
+	ovHelp := baseOv
+	ovHelp.ShowHelp = true
+	presentOverlayFast(scr, &layer, ovHelp)
+	presentOverlayFast(scr, &layer, baseOv)
+	for y := range sh {
+		for x := range sw {
+			if ch, _, _ := scr.Get(x, y); ch != orig[y*sw+x] {
+				t.Fatalf("cell (%d,%d) after help close = %q, want %q", x, y, ch, orig[y*sw+x])
+			}
+		}
+	}
+}
+
+func TestCoalesceMouseEvent(t *testing.T) {
+	ch := make(chan tcell.Event, 8)
+	first := tcell.NewEventMouse(1, 1, tcell.ButtonPrimary, tcell.ModNone)
+	ch <- tcell.NewEventMouse(2, 1, tcell.ButtonPrimary, tcell.ModNone)
+	ch <- tcell.NewEventMouse(5, 3, tcell.ButtonPrimary, tcell.ModNone)
+	release := tcell.NewEventMouse(5, 3, tcell.ButtonNone, tcell.ModNone)
+	ch <- release
+
+	latest, pending := coalesceMouseEvent(ch, first)
+	lx, ly := latest.Position()
+	if lx != 5 || ly != 3 {
+		t.Fatalf("coalesced pos = (%d,%d), want (5,3)", lx, ly)
+	}
+	if pending != release {
+		t.Fatalf("expected release event as pending, got %v", pending)
+	}
+
+	// Wheel events must never be coalesced.
+	wheel1 := tcell.NewEventMouse(1, 1, tcell.WheelUp, tcell.ModNone)
+	wheel2 := tcell.NewEventMouse(1, 1, tcell.WheelUp, tcell.ModNone)
+	ch <- wheel2
+	got, pend := coalesceMouseEvent(ch, wheel1)
+	if got != wheel1 || pend != nil || len(ch) != 1 {
+		t.Fatalf("expected wheel event not to be coalesced: got=%v pend=%v len=%d", got, pend, len(ch))
+	}
+}
+
+func TestPresentSelectionDeltaMovesAndClearsWithoutGhosting(t *testing.T) {
+	const sw, sh = 40, 16
+	vp := fractal.DefaultViewportForSize(sw, sh, fractal.DefaultCharAspect)
+	buf := fractal.NewFrameBuffer(sw, sh*2, vp)
+	fractal.RefineBuffer(buf, nil, nil)
+
+	scr := newMockScreen(sw, sh, 1<<24)
+	var layer fractalLayer
+	baseOv := OverlayState{ShadingState: ShadingState{ColorMode: palette.ModeTrueColor, GlyphMode: palette.GlyphHalf}}
+	renderFractalLayer(scr, &layer, buf, baseOv)
+
+	orig := make([]string, sw*sh)
+	for y := range sh {
+		for x := range sw {
+			orig[y*sw+x], _, _ = scr.Get(x, y)
+		}
+	}
+
+	// Draw box 1, move to box 2, then clear.
+	ch1 := baseOv.ChromeState
+	ch1.Selection = SelectionBox{Active: true, X0: 3, Y0: 2, X1: 14, Y1: 9}
+	if !presentSelectionDelta(scr, &layer, ch1) {
+		t.Fatal("expected presentSelectionDelta to succeed for box 1")
+	}
+	ch2 := baseOv.ChromeState
+	ch2.Selection = SelectionBox{Active: true, X0: 10, Y0: 5, X1: 26, Y1: 13}
+	if !presentSelectionDelta(scr, &layer, ch2) {
+		t.Fatal("expected presentSelectionDelta to succeed for box 2")
+	}
+	// Old top-left corner (3,2) must be restored.
+	if ch, _, _ := scr.Get(3, 2); ch != orig[2*sw+3] {
+		t.Fatalf("old corner (3,2) = %q, want %q", ch, orig[2*sw+3])
+	}
+	// Clear marquee; entire screen must match orig.
+	if !presentSelectionDelta(scr, &layer, baseOv.ChromeState) {
+		t.Fatal("expected presentSelectionDelta to succeed when clearing")
+	}
+	for y := range sh {
+		for x := range sw {
+			if ch, _, _ := scr.Get(x, y); ch != orig[y*sw+x] {
+				t.Fatalf("cell (%d,%d) = %q after clear, want %q", x, y, ch, orig[y*sw+x])
+			}
+		}
+	}
+}
+
+
+func TestDirtyFlagsClassification(t *testing.T) {
+	const w, h = 80, 24
+	app := NewState()
+	app.SetCaps(palette.TerminalCaps{Colors: 1 << 24, ColorMode: palette.ModeTrueColor})
+	app.SetMaxCaps(palette.TerminalCaps{Colors: 1 << 24, ColorMode: palette.ModeTrueColor})
+	app.ApplyStartupOptions(w, h, config.Options{PaletteIndex: -1})
+
+	// Pure chrome interactions: Help, Bookmarks, HUD, box-zoom drag.
+	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "?", tcell.ModNone), w, h); d != DirtyChrome {
+		t.Fatalf("'?' dirty = %v, want DirtyChrome", d)
+	}
+	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone), w, h); d != DirtyChrome {
+		t.Fatalf("Esc closing help dirty = %v, want DirtyChrome", d)
+	}
+	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, " ", tcell.ModNone), w, h); d != DirtyChrome {
+		t.Fatalf("Space HUD dirty = %v, want DirtyChrome", d)
+	}
+	if d := app.HandleMouseEvent(tcell.NewEventMouse(5, 5, tcell.ButtonSecondary, tcell.ModNone), w, h); d != DirtyChrome {
+		t.Fatalf("secondary press dirty = %v, want DirtyChrome", d)
+	}
+	if d := app.HandleMouseEvent(tcell.NewEventMouse(20, 12, tcell.ButtonSecondary, tcell.ModNone), w, h); d != DirtyChrome {
+		t.Fatalf("secondary drag dirty = %v, want DirtyChrome", d)
+	}
+	// Release box zoom -> DirtyView | DirtyChrome.
+	if d := app.HandleMouseEvent(tcell.NewEventMouse(20, 12, tcell.ButtonNone, tcell.ModNone), w, h); d != DirtyView|DirtyChrome {
+		t.Fatalf("box zoom release dirty = %v, want DirtyView|DirtyChrome", d)
+	}
+
+	// Shading-only interactions (plus status pill): palette, invert, density.
+	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "c", tcell.ModNone), w, h); d != DirtyShading|DirtyChrome {
+		t.Fatalf("'c' dirty = %v, want DirtyShading|DirtyChrome", d)
+	}
+	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "i", tcell.ModNone), w, h); d != DirtyShading|DirtyChrome {
+		t.Fatalf("'i' dirty = %v, want DirtyShading|DirtyChrome", d)
+	}
+	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, ".", tcell.ModNone), w, h); d != DirtyShading|DirtyChrome {
+		t.Fatalf("'.' dirty = %v, want DirtyShading|DirtyChrome", d)
+	}
+
+	// Glyph switch changing subpixel scale (Quad 2x2 -> Braille 2x4 -> ASCII 1x1) requires DirtyView.
+	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h); d != DirtyView|DirtyShading|DirtyChrome {
+		t.Fatalf("Quad->Braille 'g' dirty = %v, want DirtyView|DirtyShading|DirtyChrome", d)
+	}
+	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h); d != DirtyView|DirtyShading|DirtyChrome {
+		t.Fatalf("Braille->ASCII 'g' dirty = %v, want DirtyView|DirtyShading|DirtyChrome", d)
+	}
+	// Same subpixel scale (ASCII 1x1 -> ASCIIFine 1x1) needs only DirtyShading|DirtyChrome (no compute).
+	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h); d != DirtyShading|DirtyChrome {
+		t.Fatalf("ASCII->ASCIIFine 'g' dirty = %v, want DirtyShading|DirtyChrome", d)
+	}
+
+	// Leaving truecolor (truecolor -> mono -> 16 -> 256) needs only shading+chrome;
+	// entering truecolor on a non-ramp glyph also triggers DirtyView for SS.
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h) // ASCIIFine -> Half
+	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "m", tcell.ModNone), w, h); d != DirtyShading|DirtyChrome {
+		t.Fatalf("TrueColor->Mono 'm' dirty = %v, want DirtyShading|DirtyChrome", d)
+	}
+	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "m", tcell.ModNone), w, h); d != DirtyShading|DirtyChrome {
+		t.Fatalf("Mono->16 'm' dirty = %v, want DirtyShading|DirtyChrome", d)
+	}
+	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "m", tcell.ModNone), w, h); d != DirtyShading|DirtyChrome {
+		t.Fatalf("16->256 'm' dirty = %v, want DirtyShading|DirtyChrome", d)
+	}
+	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "m", tcell.ModNone), w, h); d != DirtyView|DirtyShading|DirtyChrome {
+		t.Fatalf("256->TrueColor (Half) 'm' dirty = %v, want DirtyView|DirtyShading|DirtyChrome", d)
+	}
+}
+
+func TestFrameExchangePublishReuseAndSSRelease(t *testing.T) {
+	var fe frameExchange
+	vp := fractal.DefaultViewport()
+	src := fractal.NewFrameBufferWithIter(8, 8, vp, 200)
+	src.Vals[0] = 12.5
+	src.States[0] = fractal.PixelExact
+	src.EnsureSS()
+	src.HasSS[0] = true
+	src.CornerVals[0] = 1
+	src.CornerStates[0] = fractal.PixelExact
+
+	if !fe.publish(src, true) {
+		t.Fatal("expected initial forced publish to succeed")
+	}
+	if fe.Version() != 1 {
+		t.Fatalf("version = %d, want 1", fe.Version())
+	}
+	firstBuf := fe.buf
+	if len(fe.buf.HasSS) != 64 || !fe.buf.HasSS[0] || fe.buf.CornerVals[0] != src.CornerVals[0] {
+		t.Fatalf("expected SS data copied into exchange buffer")
+	}
+
+	// Non-forced publish while locked must skip cleanly without blocking.
+	fe.mu.Lock()
+	if fe.publish(src, false) {
+		fe.mu.Unlock()
+		t.Fatal("expected non-forced publish to skip when locked")
+	}
+	fe.mu.Unlock()
+	if fe.Version() != 1 {
+		t.Fatalf("version changed after skipped publish: %d", fe.Version())
+	}
+
+	// Publishing a same-size base-only buffer reuses the base allocation and
+	// releases SS slices so steady-state RAM drops when SS isn't active.
+	baseOnly := fractal.NewFrameBufferWithIter(8, 8, vp, 200)
+	baseOnly.Vals[0] = 42
+	baseOnly.States[0] = fractal.PixelExact
+	if !fe.publish(baseOnly, true) {
+		t.Fatal("expected base-only publish to succeed")
+	}
+	if fe.buf != firstBuf {
+		t.Fatal("expected same-size publish to reuse FrameBuffer struct in place")
+	}
+	if len(fe.buf.HasSS) != 0 || fe.buf.CornerVals != nil || fe.buf.CornerDists != nil || fe.buf.CornerStates != nil {
+		t.Fatal("expected SS slices to be released on base-only publish")
+	}
+	if fe.buf.Vals[0] != 42 || fe.Version() != 2 {
+		t.Fatalf("unexpected exchanged state: val=%v ver=%d", fe.buf.Vals[0], fe.Version())
+	}
+}
+
+func TestPresenterFramePacingAndViewDeferral(t *testing.T) {
+	const sw, sh = 24, 10
+	scr := newMockScreen(sw, sh, 1<<24)
+	app := NewState()
+	app.SetCaps(palette.TerminalCaps{Colors: 1 << 24, ColorMode: palette.ModeTrueColor})
+	app.ApplyStartupOptions(sw, sh, config.Options{PaletteIndex: 0})
+
+	var fe frameExchange
+	buf := fractal.NewFrameBuffer(sw*2, sh*2, app.ViewportSnapshot())
+	fractal.RefineBuffer(buf, nil, nil)
+	fe.publish(buf, true)
+
+	curTime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	wakeCount := 0
+	p := &uiPresenter{
+		s:            scr,
+		app:          app,
+		frames:       &fe,
+		wakeCompute:  func() { wakeCount++ },
+		paceInterval: 16 * time.Millisecond,
+		now:          func() time.Time { return curTime },
+	}
+
+	// Initial frame presents immediately (0ms delay).
+	p.dirty = DirtyShading | DirtyChrome
+	if _, needArm := p.tryPresent(false); needArm {
+		t.Fatal("expected initial frame to present immediately without arming pace timer")
+	}
+	if scr.showCount != 1 {
+		t.Fatalf("showCount = %d, want 1", scr.showCount)
+	}
+
+	// A burst chrome update 4ms later is paced to the remaining 12ms.
+	curTime = curTime.Add(4 * time.Millisecond)
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "?", tcell.ModNone), sw, sh)
+	p.dirty = DirtyChrome
+	delay, needArm := p.tryPresent(false)
+	if !needArm || delay != 12*time.Millisecond {
+		t.Fatalf("paced delay = (%v, %v), want (12ms, true)", delay, needArm)
+	}
+	if scr.showCount != 1 {
+		t.Fatalf("expected paced update not to call Show yet, showCount=%d", scr.showCount)
+	}
+
+	// Timer firing presents the deferred help overlay.
+	curTime = curTime.Add(12 * time.Millisecond)
+	if _, needArm := p.tryPresent(true); needArm {
+		t.Fatal("expected timer-triggered present to flush immediately")
+	}
+	if scr.showCount != 2 {
+		t.Fatalf("showCount after timer = %d, want 2", scr.showCount)
+	}
+	// Close help and advance past paceInterval so presenter is idle.
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone), sw, sh)
+	curTime = curTime.Add(50 * time.Millisecond)
+	p.dirty = DirtyChrome
+	p.tryPresent(false)
+	if scr.showCount != 3 {
+		t.Fatalf("showCount after help close = %d, want 3", scr.showCount)
+	}
+
+	// Pan (DirtyView | DirtyChrome with coordinate-status-only chrome) defers
+	// briefly for the reprojected frame instead of burning a Show() on stale cells.
+	curTime = curTime.Add(50 * time.Millisecond)
+	p.dirty, _ = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRight, "", tcell.ModNone), sw, sh)
+	p.viewPending = true
+	if delay, needArm := p.tryPresent(false); !needArm || delay != 16*time.Millisecond {
+		t.Fatalf("expected DirtyView pan to defer up to paceInterval, got (%v, %v)", delay, needArm)
+	}
+	if scr.showCount != 3 {
+		t.Fatalf("expected no stale-fractal Show() before reprojection, showCount=%d", scr.showCount)
+	}
+
+	// Once compute publishes the reprojected frame 2ms later, presenter flushes immediately.
+	curTime = curTime.Add(2 * time.Millisecond)
+	buf2 := fractal.NewFrameBuffer(sw*2, sh*2, app.ViewportSnapshot())
+	buf2.ReprojectFrom(buf)
+	fe.publish(buf2, true)
+	p.viewPending = false
+	p.dirty |= DirtyShading | DirtyChrome
+	if _, needArm := p.tryPresent(false); needArm {
+		t.Fatal("expected arriving reprojected frame to present immediately")
+	}
+	if scr.showCount != 4 {
+		t.Fatalf("showCount after reprojected frame = %d, want 4", scr.showCount)
+	}
+}
+
+func TestRunEndToEndHelpPanBoxZoomAndQuit(t *testing.T) {
+	scr := newMockScreen(24, 10, 1<<24)
+	done := make(chan struct{})
+	go func() {
+		Run(scr, config.Options{PaletteIndex: 0})
+		close(done)
+	}()
+
+	// Exercise Help toggle, box-zoom drag, pan drag, resize, and quit.
+	scr.evCh <- tcell.NewEventKey(tcell.KeyRune, "?", tcell.ModNone)
+	scr.evCh <- tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone)
+	scr.evCh <- tcell.NewEventMouse(4, 2, tcell.ButtonSecondary, tcell.ModNone)
+	scr.evCh <- tcell.NewEventMouse(14, 7, tcell.ButtonSecondary, tcell.ModNone)
+	scr.evCh <- tcell.NewEventMouse(14, 7, tcell.ButtonNone, tcell.ModNone)
+	scr.evCh <- tcell.NewEventMouse(10, 5, tcell.ButtonPrimary, tcell.ModNone)
+	scr.evCh <- tcell.NewEventMouse(12, 6, tcell.ButtonPrimary, tcell.ModNone)
+	scr.evCh <- tcell.NewEventMouse(12, 6, tcell.ButtonNone, tcell.ModNone)
+	scr.evCh <- tcell.NewEventResize(24, 10)
+
+	// Give the background compute + presenter loop a brief moment to draw at least one frame.
+	time.Sleep(40 * time.Millisecond)
+	scr.evCh <- tcell.NewEventKey(tcell.KeyRune, "q", tcell.ModNone)
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Run did not exit cleanly after quit event")
+	}
+	if scr.showCount == 0 {
+		t.Fatal("expected Run to present at least one frame")
+	}
+}
+
+func TestComputeWorkerDragPanPreservesCacheAndAA(t *testing.T) {
+	const sw, sh = 32, 16
+	app := NewState()
+	app.SetCaps(palette.TerminalCaps{Colors: 1 << 24, ColorMode: palette.ModeTrueColor})
+	app.ApplyStartupOptions(sw, sh, config.Options{
+		PaletteIndex:  0,
+		HasGlyphMode:  true,
+		GlyphMode:     palette.GlyphQuad,
+		IterOverride:  200,
+	})
+
+	quit := make(chan struct{})
+	defer close(quit)
+	worker := &computeWorker{
+		app:      app,
+		frames:   &frameExchange{},
+		quit:     quit,
+		notifyUI: func() {},
+		cache:    fractal.NewFrameCache(fractal.DefaultFrameCacheBytes),
+	}
+
+	sx, sy := palette.GlyphQuad.SubpixelScale()
+	bufW, subH := sw*sx, sh*sy
+
+	// 1. Render initial position A to completion (base + Quincunx AA).
+	if !worker.renderStaticFrame(app.Snapshot(), bufW, subH) {
+		t.Fatal("initial render A did not complete")
+	}
+	if !worker.curBuf.IsComplete() || !worker.curBuf.SSDone {
+		t.Fatalf("expected A complete with SSDone, got complete=%v SSDone=%v", worker.curBuf.IsComplete(), worker.curBuf.SSDone)
+	}
+	if worker.cache.Len() != 1 {
+		t.Fatalf("cache.Len() after A = %d, want 1", worker.cache.Len())
+	}
+
+	// 2. Simulate rapid intermediate drag steps (each immediately superseded before refine).
+	app.HandleMouseEvent(tcell.NewEventMouse(0, 8, tcell.ButtonPrimary, tcell.ModNone), sw, sh)
+	for step := 1; step <= 14; step++ {
+		app.HandleMouseEvent(tcell.NewEventMouse(step, 8, tcell.ButtonPrimary, tcell.ModNone), sw, sh)
+		staleSnap := app.Snapshot()
+		// Bump generation before rendering to simulate immediate drag cancellation.
+		app.HandleMouseEvent(tcell.NewEventMouse(step+1, 8, tcell.ButtonPrimary, tcell.ModNone), sw, sh)
+		worker.renderStaticFrame(staleSnap, bufW, subH)
+	}
+	// None of the zero-work transient drag frames should have polluted the cache.
+	if worker.cache.Len() != 1 {
+		t.Fatalf("transient drag frames polluted cache: len=%d, want 1", worker.cache.Len())
+	}
+
+	// 3. Release at half-screen drag B (dx = 16) and render B to completion.
+	app.HandleMouseEvent(tcell.NewEventMouse(16, 8, tcell.ButtonNone, tcell.ModNone), sw, sh)
+	if !worker.renderStaticFrame(app.Snapshot(), bufW, subH) {
+		t.Fatal("render B did not complete")
+	}
+	if !worker.curBuf.IsComplete() || !worker.curBuf.SSDone {
+		t.Fatalf("expected B complete with SSDone, got complete=%v SSDone=%v", worker.curBuf.IsComplete(), worker.curBuf.SSDone)
+	}
+	if worker.cache.Len() != 2 {
+		t.Fatalf("cache.Len() after B = %d, want 2", worker.cache.Len())
+	}
+
+	// 4. Drag back across the strip between B and A: must require 0 new base
+	// pixels, 0 new AA corners, and never trigger CoarsePreview.
+	app.HandleMouseEvent(tcell.NewEventMouse(16, 8, tcell.ButtonPrimary, tcell.ModNone), sw, sh)
+	for _, x := range []int{12, 8, 4, 0} {
+		buttons := tcell.ButtonPrimary
+		if x == 0 {
+			buttons = tcell.ButtonNone
+		}
+		app.HandleMouseEvent(tcell.NewEventMouse(x, 8, buttons, tcell.ModNone), sw, sh)
+		if !worker.renderStaticFrame(app.Snapshot(), bufW, subH) {
+			t.Fatalf("return render at x=%d did not complete", x)
+		}
+		if worker.curBufComputed != 0 {
+			t.Fatalf("x=%d recomputed %d base pixels on already-cached strip, want 0", x, worker.curBufComputed)
+		}
+		if worker.curBufSSComputed != 0 {
+			t.Fatalf("x=%d recomputed %d AA corners on already-cached strip, want 0", x, worker.curBufSSComputed)
+		}
+		if shouldHalfResPreview(worker.curBuf) {
+			t.Fatalf("x=%d unexpectedly triggered shouldHalfResPreview", x)
+		}
+	}
+}
+
+func TestDirtyBlockPublishAndIncrementalPresent(t *testing.T) {
+	const sw, sh = 40, 20
+	scr := newMockScreen(sw, sh, 1<<24)
+	app := NewState()
+	app.SetCaps(palette.TerminalCaps{Colors: 1 << 24, ColorMode: palette.ModeTrueColor})
+	app.ApplyStartupOptions(sw, sh, config.Options{
+		PaletteIndex: 0,
+		HasGlyphMode: true,
+		GlyphMode:    palette.GlyphQuad,
+		IterOverride: 200,
+	})
+	sx, sy := palette.GlyphQuad.SubpixelScale()
+	bufW, subH := sw*sx, sh*sy
+
+	src := fractal.NewFrameBufferWithIter(bufW, subH, app.ViewportSnapshot(), 200)
+	src.EnableDirtyTracking()
+	fractal.RefineBuffer(src, nil, nil)
+
+	var fe frameExchange
+	if !fe.publish(src, true) {
+		t.Fatal("initial publish failed")
+	}
+
+	p := &uiPresenter{
+		s:           scr,
+		app:         app,
+		frames:      &fe,
+		wakeCompute: func() {},
+		now:         time.Now,
+	}
+	p.dirty = DirtyShading
+	p.present()
+	if !fe.fullDirty == false {
+		t.Fatal("expected fullDirty cleared after initial present")
+	}
+
+	// Mutate a single subpixel inside block (1, 1) and publish incrementally.
+	// Only the 8x8 quad cell block corresponding to subpixels [16,32)x[16,32)
+	// should be dirty.
+	px, py := 20, 20
+	src.Vals[py*bufW+px] = 42.5
+	src.Dists[py*bufW+px] = 2.0
+	src.States[py*bufW+px] = fractal.PixelExact
+	src.MarkDirtyPixel(px, py)
+	if !fe.publish(src, true) {
+		t.Fatal("incremental publish failed")
+	}
+	if fe.fullDirty {
+		t.Fatal("expected incremental publish not to set fullDirty")
+	}
+	// Mutate a second block (3, 0) before presenting to confirm accumulation.
+	src.Vals[2*bufW+50] = 99.0
+	src.Dists[2*bufW+50] = 2.0
+	src.States[2*bufW+50] = fractal.PixelExact
+	src.MarkDirtyPixel(50, 2)
+	if !fe.publish(src, true) {
+		t.Fatal("second incremental publish failed")
+	}
+
+	dirtyCount := 0
+	for _, d := range fe.dirtyBlocks {
+		if d {
+			dirtyCount++
+		}
+	}
+	if dirtyCount != 2 {
+		t.Fatalf("expected 2 accumulated dirty blocks, got %d", dirtyCount)
+	}
+
+	// Present incrementally, then compare cell-by-cell against a full render.
+	p.present()
+	for _, d := range fe.dirtyBlocks {
+		if d {
+			t.Fatal("expected dirtyBlocks cleared after incremental present")
+		}
+	}
+	ref := newMockScreen(sw, sh, 1<<24)
+	renderFractalCells(ref, src, app.ShadingSnapshot())
+	for y := range sh {
+		for x := range sw {
+			gotCh, gotSt := scr.cells[y*sw+x].str, scr.cells[y*sw+x].style
+			wantCh, wantSt := ref.cells[y*sw+x].str, ref.cells[y*sw+x].style
+			if gotCh != wantCh || gotSt != wantSt {
+				t.Fatalf("cell (%d,%d) mismatch: got (%q, %v), want (%q, %v)", x, y, gotCh, gotSt, wantCh, wantSt)
+			}
+		}
+	}
+}
+
+func TestIncrementalPresentClearsClosedOverlayChrome(t *testing.T) {
+	const sw, sh = 48, 24
+	scr := newMockScreen(sw, sh, 1<<24)
+	app := NewState()
+	app.SetCaps(palette.TerminalCaps{Colors: 1 << 24, ColorMode: palette.ModeTrueColor})
+	app.ApplyStartupOptions(sw, sh, config.Options{
+		PaletteIndex: 0,
+		HasGlyphMode: true,
+		GlyphMode:    palette.GlyphQuad,
+		IterOverride: 200,
+	})
+	sx, sy := palette.GlyphQuad.SubpixelScale()
+	bufW, subH := sw*sx, sh*sy
+
+	src := fractal.NewFrameBufferWithIter(bufW, subH, app.ViewportSnapshot(), 200)
+	src.EnableDirtyTracking()
+	fractal.RefineBuffer(src, nil, nil)
+
+	var fe frameExchange
+	if !fe.publish(src, true) {
+		t.Fatal("initial publish failed")
+	}
+
+	p := &uiPresenter{
+		s:           scr,
+		app:         app,
+		frames:      &fe,
+		wakeCompute: func() {},
+		now:         time.Now,
+	}
+
+	// Open Help overlay and present the initial frame.
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "?", tcell.ModNone), sw, sh)
+	p.dirty = DirtyShading | DirtyChrome
+	p.present()
+
+	// Dismiss Help AND publish a single incremental dirty block in the corner
+	// (simulating a coalesced progressive flush + overlay close).
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "?", tcell.ModNone), sw, sh)
+	src.Vals[0] = 42.5
+	src.Dists[0] = 2.0
+	src.States[0] = fractal.PixelExact
+	src.MarkDirtyPixel(0, 0)
+	if !fe.publish(src, true) {
+		t.Fatal("incremental publish failed")
+	}
+
+	p.dirty = DirtyShading | DirtyChrome
+	p.present()
+
+	// Screen must match a clean fractal render with zero Help modal ghosts.
+	ref := newMockScreen(sw, sh, 1<<24)
+	renderFractalCells(ref, src, app.ShadingSnapshot())
+	for y := range sh {
+		for x := range sw {
+			gotCh, gotSt := scr.cells[y*sw+x].str, scr.cells[y*sw+x].style
+			wantCh, wantSt := ref.cells[y*sw+x].str, ref.cells[y*sw+x].style
+			if gotCh != wantCh || gotSt != wantSt {
+				t.Fatalf("cell (%d,%d) mismatch after closing Help during incremental flush: got (%q, %v), want (%q, %v)",
+					x, y, gotCh, gotSt, wantCh, wantSt)
+			}
+		}
+	}
+}
+
+func TestPreviewAutoIterBoostDoesNotPolluteCache(t *testing.T) {
+	const sw, sh = 24, 12
+	app := NewState()
+	app.SetCaps(palette.TerminalCaps{Colors: 1 << 24, ColorMode: palette.ModeTrueColor})
+	app.ApplyStartupOptions(sw, sh, config.Options{
+		PaletteIndex: 0,
+		HasGlyphMode: true,
+		GlyphMode:    palette.GlyphHalf,
+	})
+	sx, sy := palette.GlyphHalf.SubpixelScale()
+	bufW, subH := sw*sx, sh*sy
+
+	worker := &computeWorker{
+		app:      app,
+		frames:   &frameExchange{},
+		quit:     make(chan struct{}),
+		notifyUI: func() {},
+		cache:    fractal.NewFrameCache(fractal.DefaultFrameCacheBytes),
+	}
+
+	// Simulate an outgoing under-iterated CoarsePreview buffer immediately
+	// followed by a same-viewport auto-iter boost.
+	vp := app.ViewportSnapshot()
+	lowIter := app.Snapshot().MaxIter
+	previewBuf := fractal.NewFrameBufferWithIter(bufW, subH, vp, lowIter)
+	ok, computed := fractal.CoarsePreview(previewBuf, nil, nil)
+	if !ok || computed == 0 {
+		t.Fatalf("CoarsePreview failed: ok=%v computed=%d", ok, computed)
+	}
+	worker.curBuf = previewBuf
+	worker.curBufComputed = computed
+	worker.previewBoosted = true
+
+	// Raise MaxIter for the same viewport and run renderStaticFrame.
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "n", tcell.ModNone), sw, sh)
+	snap := app.Snapshot()
+	if snap.MaxIter <= lowIter {
+		t.Fatalf("expected MaxIter > %d after 'n', got %d", lowIter, snap.MaxIter)
+	}
+	if !worker.renderStaticFrame(snap, bufW, subH) {
+		t.Fatal("renderStaticFrame did not complete")
+	}
+
+	// Only the completed high-MaxIter frame should be cached; the partial
+	// low-MaxIter preview must not have been inserted.
+	if worker.cache.Len() != 1 {
+		t.Fatalf("cache.Len() = %d, want 1", worker.cache.Len())
+	}
+	if _, hit := worker.cache.RestoreExact(fractal.NewFrameBufferWithIter(bufW, subH, vp, lowIter)); hit {
+		t.Fatal("partial low-MaxIter CoarsePreview should not be cached on sameVPBoost")
+	}
+	if _, hit := worker.cache.RestoreExact(fractal.NewFrameBufferWithIter(bufW, subH, vp, snap.MaxIter)); !hit {
+		t.Fatal("expected completed boosted frame to be cached")
+	}
+}
+
+func TestSupersampleCancelledOnColorModeSwitch(t *testing.T) {
+	const sw, sh = 40, 20
+	app := NewState()
+	app.SetCaps(palette.TerminalCaps{Colors: 1 << 24, ColorMode: palette.ModeTrueColor})
+	app.SetMaxCaps(palette.TerminalCaps{Colors: 1 << 24, ColorMode: palette.ModeTrueColor})
+	app.ApplyStartupOptions(sw, sh, config.Options{
+		HasGlyphMode: true,
+		GlyphMode:    palette.GlyphHalf,
+	})
+
+	worker := &computeWorker{
+		app:  app,
+		quit: make(chan struct{}),
+	}
+	snap := app.Snapshot()
+	scaleKey := packSubpixelScale(snap.Overlay.GlyphMode)
+	isSSCancelled := worker.cancelledForSS(snap.Generation, scaleKey)
+	if isSSCancelled() {
+		t.Fatal("expected cancelledForSS() == false in truecolor mode")
+	}
+
+	// Switch away from truecolor via 'm' -> AA must cancel immediately without
+	// bumping viewport generation or subpixel scale.
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "m", tcell.ModNone), sw, sh)
+	if app.Generation() != snap.Generation || app.SubpixelScaleKey() != scaleKey {
+		t.Fatal("color mode switch should not bump generation or subpixel scale")
+	}
+	if !isSSCancelled() {
+		t.Fatal("expected cancelledForSS() == true after switching away from truecolor")
+	}
+}
+
+func BenchmarkPresentFullVsDirty270x80Quad(b *testing.B) {
+	const sw, sh = 270, 80
+	sx, sy := palette.GlyphQuad.SubpixelScale()
+	bufW, subH := sw*sx, sh*sy
+	vp := fractal.ViewportFromCenterZoom(-1.2691100071853839, -0.1802283045907726, 1.02e+12, sw, sh, fractal.DefaultCharAspect)
+	buf := fractal.NewFrameBufferWithIter(bufW, subH, vp, 500)
+	fractal.RefineBuffer(buf, nil, nil)
+	fractal.SupersampleEdges(buf, 4, nil, nil)
+
+	shading := ShadingState{
+		PaletteIdx: palette.IndexByName("Ocean"),
+		ColorMode:  palette.ModeTrueColor,
+		GlyphMode:  palette.GlyphQuad,
+		ColorScale: 1.0,
+	}
+	scr := newMockScreen(sw, sh, 1<<24)
+	var layer fractalLayer
+	renderFractalLayerCells(scr, &layer, buf, shading)
+
+	// Mark ~5% of blocks (17 of 340) as dirty, typical of a 33ms progressive AA flush.
+	dw := (bufW + fractal.DirtyBlockSize - 1) / fractal.DirtyBlockSize
+	dh := (subH + fractal.DirtyBlockSize - 1) / fractal.DirtyBlockSize
+	dirty := make([]bool, dw*dh)
+	for i := 0; i < len(dirty); i += 20 {
+		dirty[i] = true
+	}
+
+	b.Run("FullReshade", func(b *testing.B) {
+		for b.Loop() {
+			renderFractalLayerCells(scr, &layer, buf, shading)
+		}
+	})
+	b.Run("DirtyBlocks5Pct", func(b *testing.B) {
+		for b.Loop() {
+			renderFractalLayerCellsDirty(scr, &layer, buf, shading, dirty, dw, dh)
+		}
+	})
 }

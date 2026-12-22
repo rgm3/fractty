@@ -20,12 +20,12 @@ const (
 	ssChunkSize              = 64
 
 	// EdgeDistPx flags escaped pixels closer than this many pixels to the set
-	// boundary (by distance estimate) for supersampling: a filament passes
-	// through or right next to them, so a single sample is unreliable.
+	// boundary (by distance estimate) for Quincunx anti-aliasing: a filament
+	// passes through or right next to them, so a single sample is unreliable.
 	EdgeDistPx = 1.0
 
 	// edgeLogGradThreshold flags neighboring escaped pixels whose log2(smooth+1)
-	// values jump by more than this amount (steep palette gradient) for 2x2 SS.
+	// values jump by more than this amount (steep palette gradient) for AA.
 	edgeLogGradThreshold = 0.35
 )
 
@@ -38,6 +38,7 @@ type pixelEvaluator struct {
 	limit    int
 	deep     bool
 	invPixel float64 // pixels per complex-plane unit
+	step     int     // subpixel stride (1 for full-res, 2 for aligned half-res)
 }
 
 func newPixelEvaluator(buf *FrameBuffer) pixelEvaluator {
@@ -48,12 +49,13 @@ func newPixelEvaluator(buf *FrameBuffer) pixelEvaluator {
 		limit:    buf.MaxIter,
 		deep:     buf.VP.NeedsDeepPrecisionForSize(buf.W, buf.H),
 		invPixel: 1.0 / buf.PixelSize(),
+		step:     1,
 	}
 }
 
-// at evaluates the center of subpixel (x, y).
+// at evaluates the center of subpixel (x*step, y*step).
 func (e pixelEvaluator) at(x, y int) (float32, float32) {
-	return e.atFrac(float64(x)+0.5, float64(y)+0.5)
+	return e.atFrac(float64(x*e.step)+0.5, float64(y*e.step)+0.5)
 }
 
 // atFrac evaluates a fractional subpixel coordinate (pixel centers are at +0.5).
@@ -125,6 +127,9 @@ func evalBorderAndFillIfUniform(
 			px.set(idx, v, d)
 			*computed++
 			*dirty = true
+			if maybeFlush != nil {
+				maybeFlush(false)
+			}
 		}
 		v := px.vals[idx]
 		if v >= 0 {
@@ -163,6 +168,13 @@ func evalBorderAndFillIfUniform(
 	return borderUniform
 }
 
+func subpixelScales(buf *FrameBuffer) (float64, float64) {
+	if buf != nil && buf.W > 0 && buf.H > 0 && buf.VP.SpanX > 0 && buf.VP.SpanY > 0 {
+		return buf.VP.SpanX / float64(buf.W), buf.VP.SpanY / float64(buf.H)
+	}
+	return 1, 1
+}
+
 // partitionInteriorTiles splits the strict interior of buf into RenderTileSize
 // tiles that still have non-exact pixels, ordered from the viewport center outward.
 func partitionInteriorTiles(buf *FrameBuffer) []tileRect {
@@ -188,9 +200,10 @@ func partitionInteriorTiles(buf *FrameBuffer) []tileRect {
 	}
 	cx := float64(buf.W) * 0.5
 	cy := float64(buf.H) * 0.5
+	sx, sy := subpixelScales(buf)
 	tileDist2 := func(t tileRect) float64 {
-		dx := float64(t.x0+t.x1)*0.5 - cx
-		dy := float64(t.y0+t.y1)*0.5 - cy
+		dx := (float64(t.x0+t.x1)*0.5 - cx) * sx
+		dy := (float64(t.y0+t.y1)*0.5 - cy) * sy
 		return dx*dx + dy*dy
 	}
 	slices.SortFunc(tiles, func(a, b tileRect) int {
@@ -235,6 +248,92 @@ func RefineBufferParallel(buf *FrameBuffer, workers int, flush func(), isCancell
 	if buf == nil || buf.W <= 0 || buf.H <= 0 {
 		return true, 0
 	}
+	return refineBufferWithEvaluator(buf, newPixelEvaluator(buf), workers, flush, isCancelled)
+}
+
+// CoarsePreview evaluates an aligned 2x2-strided subset of buf's exact subpixels
+// (every (2x, 2y)) using parallel Mariani-Silver subdivision, writing them into
+// buf as PixelExact and splatting non-exact neighbors as PixelApprox. Because
+// the preview samples sit on exact full-resolution pixel centers, the subsequent
+// RefineBuffer pass reuses all 25% of the preview work with zero duplication.
+// If flush is non-nil, it is invoked periodically during subdivision.
+func CoarsePreview(buf *FrameBuffer, flush func(), isCancelled func() bool) (bool, int) {
+	if buf == nil || buf.W < 2 || buf.H < 2 {
+		return true, 0
+	}
+	cw := (buf.W + 1) / 2
+	ch := (buf.H + 1) / 2
+	coarse := NewFrameBufferWithIter(cw, ch, buf.VP, buf.MaxIter)
+
+	// Seed already-exact pixels (e.g. from pan reuse or cache) so we skip them.
+	for cy := range ch {
+		srcRow := (cy * 2) * buf.W
+		dstRow := cy * cw
+		for cx := range cw {
+			srcIdx := srcRow + cx*2
+			if buf.States[srcIdx] == PixelExact {
+				coarse.Vals[dstRow+cx] = buf.Vals[srcIdx]
+				coarse.Dists[dstRow+cx] = buf.Dists[srcIdx]
+				coarse.States[dstRow+cx] = PixelExact
+			}
+		}
+	}
+
+	ev := newPixelEvaluator(buf)
+	ev.step = 2
+	completed, computed := refineBufferWithEvaluator(coarse, ev, runtime.NumCPU(), flush, isCancelled)
+	if !completed {
+		return false, computed
+	}
+
+	// Copy coarse samples into buf as PixelExact and splat non-exact 2x2 neighbors as PixelApprox.
+	for cy := range ch {
+		y0 := cy * 2
+		cRow := cy * cw
+		for cx := range cw {
+			cIdx := cRow + cx
+			if coarse.States[cIdx] != PixelExact {
+				continue
+			}
+			v := coarse.Vals[cIdx]
+			d := coarse.Dists[cIdx]
+			x0 := cx * 2
+			idx00 := y0*buf.W + x0
+			buf.Vals[idx00] = v
+			buf.Dists[idx00] = d
+			buf.States[idx00] = PixelExact
+
+			for dy := range 2 {
+				y := y0 + dy
+				if y >= buf.H {
+					continue
+				}
+				row := y * buf.W
+				for dx := range 2 {
+					if dx == 0 && dy == 0 {
+						continue
+					}
+					x := x0 + dx
+					if x >= buf.W {
+						continue
+					}
+					nIdx := row + x
+					if buf.States[nIdx] == PixelEmpty {
+						buf.Vals[nIdx] = v
+						buf.Dists[nIdx] = d
+						buf.States[nIdx] = PixelApprox
+					}
+				}
+			}
+		}
+	}
+	return true, computed
+}
+
+func refineBufferWithEvaluator(buf *FrameBuffer, ev pixelEvaluator, workers int, flush func(), isCancelled func() bool) (bool, int) {
+	if buf == nil || buf.W <= 0 || buf.H <= 0 {
+		return true, 0
+	}
 	workers = max(workers, 1)
 
 	computed := 0
@@ -252,13 +351,22 @@ func RefineBufferParallel(buf *FrameBuffer, workers int, flush func(), isCancell
 		}
 	}
 
-	ev := newPixelEvaluator(buf)
 	full := pixelSpan{vals: buf.Vals, dists: buf.Dists, states: buf.States}
 
 	// Small buffers or single-core: run directly on the calling goroutine.
 	if workers == 1 || buf.W <= minSubRectSize || buf.H <= minSubRectSize {
-		completed := refineSubRect(ev, 0, 0, buf.W, full, 0, 0, buf.W, buf.H, &computed, &dirty, maybeFlush, isCancelled)
-		maybeFlush(true)
+		completed := refineSubRect(ev, 0, 0, buf.W, full, 0, 0, buf.W, buf.H, &computed, &dirty, func(force bool) {
+			if dirty {
+				buf.MarkFullDirty()
+			}
+			maybeFlush(force)
+		}, isCancelled)
+		if completed {
+			if dirty {
+				buf.MarkFullDirty()
+			}
+			maybeFlush(true)
+		}
 		return completed, computed
 	}
 
@@ -268,13 +376,27 @@ func RefineBufferParallel(buf *FrameBuffer, workers int, flush func(), isCancell
 
 	// Fast top-level perimeter check: if the entire viewport is inside a black region,
 	// fill the interior immediately without spawning tile workers.
-	switch evalBorderAndFillIfUniform(ev, 0, 0, buf.W, full, 0, 0, buf.W, buf.H, &computed, &dirty, nil, isCancelled) {
+	switch evalBorderAndFillIfUniform(ev, 0, 0, buf.W, full, 0, 0, buf.W, buf.H, &computed, &dirty, func(force bool) {
+		if dirty {
+			buf.MarkDirtyRect(0, 0, buf.W, 1)
+			buf.MarkDirtyRect(0, buf.H-1, buf.W, buf.H)
+			buf.MarkDirtyRect(0, 0, 1, buf.H)
+			buf.MarkDirtyRect(buf.W-1, 0, buf.W, buf.H)
+		}
+		maybeFlush(force)
+	}, isCancelled) {
 	case borderUniform:
+		buf.MarkFullDirty()
 		maybeFlush(true)
 		return true, computed
 	case borderCancelled:
-		maybeFlush(true)
 		return false, computed
+	}
+	if dirty {
+		buf.MarkDirtyRect(0, 0, buf.W, 1)
+		buf.MarkDirtyRect(0, buf.H-1, buf.W, buf.H)
+		buf.MarkDirtyRect(0, 0, 1, buf.H)
+		buf.MarkDirtyRect(buf.W-1, 0, buf.W, buf.H)
 	}
 
 	tiles := partitionInteriorTiles(buf)
@@ -284,8 +406,18 @@ func RefineBufferParallel(buf *FrameBuffer, workers int, flush func(), isCancell
 	}
 	if len(tiles) == 1 {
 		t := tiles[0]
-		completed := refineSubRect(ev, 0, 0, buf.W, full, t.x0, t.y0, t.x1, t.y1, &computed, &dirty, maybeFlush, isCancelled)
-		maybeFlush(true)
+		completed := refineSubRect(ev, 0, 0, buf.W, full, t.x0, t.y0, t.x1, t.y1, &computed, &dirty, func(force bool) {
+			if dirty {
+				buf.MarkDirtyRect(t.x0, t.y0, t.x1, t.y1)
+			}
+			maybeFlush(force)
+		}, isCancelled)
+		if completed {
+			if dirty {
+				buf.MarkDirtyRect(t.x0, t.y0, t.x1, t.y1)
+			}
+			maybeFlush(true)
+		}
 		return completed, computed
 	}
 
@@ -352,12 +484,17 @@ func RefineBufferParallel(buf *FrameBuffer, workers int, flush func(), isCancell
 		tw, th := r.x1-r.x0, r.y1-r.y0
 		full.copyRectFrom(buf.W, r.x0, r.y0, res.px, tw, 0, 0, tw, th)
 		if res.dirty || res.computed > 0 {
+			buf.MarkDirtyRect(r.x0, r.y0, r.x1, r.y1)
 			dirty = true
 		}
-		maybeFlush(false)
+		if allCompleted && (isCancelled == nil || !isCancelled()) {
+			maybeFlush(false)
+		}
 	}
 
-	maybeFlush(true)
+	if allCompleted && (isCancelled == nil || !isCancelled()) {
+		maybeFlush(true)
+	}
 	return allCompleted, computed
 }
 
@@ -386,6 +523,9 @@ func refineSubRect(
 			row := y * stride
 			for x := x0; x < x1; x++ {
 				if px.states[row+x] != PixelExact {
+					if isCancelled != nil && isCancelled() {
+						return false
+					}
 					v, d := ev.at(baseX+x, baseY+y)
 					px.set(row+x, v, d)
 					*computed++
@@ -421,8 +561,8 @@ func refineSubRect(
 	return recurse(ix0, iy0, ix1, mid) && recurse(ix0, mid, ix1, iy1)
 }
 
-// isEdgePixel identifies subpixels that benefit from 2x2 supersampling. A pixel
-// is flagged if its distance estimate puts it within EdgeDistPx of the set
+// isEdgePixel identifies subpixels that benefit from Quincunx anti-aliasing. A
+// pixel is flagged if its distance estimate puts it within EdgeDistPx of the set
 // boundary, if any 4-connected neighbor crosses the set boundary (converged <->
 // escaped), or if a neighbor jumps by more than 0.35 in log2(smooth+1), which
 // corresponds to steep palette gradients where single-point sampling produces
@@ -456,62 +596,108 @@ func isEdgePixel(buf *FrameBuffer, x, y int) bool {
 	return false
 }
 
-// SupersampleEdges performs adaptive 2x2 anti-aliasing on high-contrast/boundary pixels
-// using multiple CPU cores so rough "snow" at the fractal edges blends smoothly in truecolor.
-// Already-supersampled pixels (e.g. from a pan) are skipped.
+// SupersampleEdges performs adaptive Quincunx anti-aliasing on high-contrast/
+// boundary pixels using multiple CPU cores so rough "snow" at the fractal edges
+// blends smoothly in truecolor. Each edge pixel blends its already-computed
+// center sample (weight 1/2) with its 4 integer-grid corners (weight 1/8 each).
+// Because adjacent edge pixels share corners, dense spiral/filament regions
+// evaluate ~1-1.5 new points per edge pixel instead of 4. Already-computed
+// corners (e.g. from pan reuse or cache) are skipped.
 func SupersampleEdges(buf *FrameBuffer, workers int, flush func(), isCancelled func() bool) (bool, int) {
 	if buf == nil || buf.W <= 0 || buf.H <= 0 || buf.SSDone {
 		return true, 0
 	}
 	workers = max(workers, 1)
 
-	var edges []int
-	for y := range buf.H {
-		row := y * buf.W
-		for x := range buf.W {
+	w, h := buf.W, buf.H
+	cw, ch := w+1, h+1
+	hasSS := len(buf.HasSS) == w*h
+	hasCorners := len(buf.CornerStates) == cw*ch
+
+	var edgePixels []int
+	var corners []int
+	var needEdge []bool
+	var cornerQueued []bool
+
+	for y := range h {
+		row := y * w
+		for x := range w {
 			idx := row + x
-			if buf.States[idx] != PixelExact || buf.HasSS[idx] {
+			if buf.States[idx] != PixelExact || (hasSS && buf.HasSS[idx]) {
 				continue
 			}
-			if isEdgePixel(buf, x, y) {
-				edges = append(edges, idx)
+			if !isEdgePixel(buf, x, y) {
+				continue
+			}
+			edgePixels = append(edgePixels, idx)
+			if needEdge == nil {
+				needEdge = make([]bool, w*h)
+				cornerQueued = make([]bool, cw*ch)
+			}
+			needEdge[idx] = true
+
+			r0 := y*cw + x
+			r1 := r0 + cw
+			for _, cIdx := range [4]int{r0, r0 + 1, r1, r1 + 1} {
+				if (!hasCorners || buf.CornerStates[cIdx] != PixelExact) && !cornerQueued[cIdx] {
+					cornerQueued[cIdx] = true
+					corners = append(corners, cIdx)
+				}
 			}
 		}
 	}
 
-	if len(edges) == 0 {
+	if len(edgePixels) == 0 {
 		buf.SSDone = true
 		return true, 0
 	}
+	buf.EnsureSS()
 
-	// Supersample edges from the viewport center outward.
-	cx := float64(buf.W) * 0.5
-	cy := float64(buf.H) * 0.5
-	edgeDist2 := func(idx int) float64 {
-		dx := float64(idx%buf.W) + 0.5 - cx
-		dy := float64(idx/buf.W) + 0.5 - cy
+	// Mark any edge pixels whose 4 corners are already exact (e.g. from pan reuse).
+	dirty := false
+	for _, idx := range edgePixels {
+		if !buf.HasSS[idx] && buf.HasAllCornersExact(idx%w, idx/w) {
+			buf.HasSS[idx] = true
+			buf.MarkDirtyPixel(idx%w, idx/w)
+			dirty = true
+		}
+	}
+	if len(corners) == 0 {
+		buf.SSDone = true
+		if dirty && flush != nil && (isCancelled == nil || !isCancelled()) {
+			flush()
+		}
+		return true, 0
+	}
+
+	// Evaluate unique corners from the viewport center outward in complex-plane
+	// coordinates so progressive AA stays circular for non-square subpixels.
+	cxMid := float64(w) * 0.5
+	cyMid := float64(h) * 0.5
+	sx, sy := subpixelScales(buf)
+	cornerDist2 := func(cIdx int) float64 {
+		dx := (float64(cIdx%cw) - cxMid) * sx
+		dy := (float64(cIdx/cw) - cyMid) * sy
 		return dx*dx + dy*dy
 	}
-	slices.SortFunc(edges, func(a, b int) int {
-		return cmp.Compare(edgeDist2(a), edgeDist2(b))
+	slices.SortFunc(corners, func(a, b int) int {
+		return cmp.Compare(cornerDist2(a), cornerDist2(b))
 	})
 
-	type ssChunk struct {
+	type cornerChunk struct {
 		indices   []int
-		samples   [][4]float32
-		dists     [][4]float32
+		vals      []float32
+		dists     []float32
 		completed bool
 	}
 
-	numChunks := (len(edges) + ssChunkSize - 1) / ssChunkSize
+	numChunks := (len(corners) + ssChunkSize - 1) / ssChunkSize
 	workers = min(workers, numChunks)
 
 	ev := newPixelEvaluator(buf)
-	fullW := buf.W
-	offsets := [4][2]float64{{0.25, 0.25}, {0.75, 0.25}, {0.25, 0.75}, {0.75, 0.75}}
 
 	var nextChunk atomic.Int64
-	doneCh := make(chan ssChunk, numChunks)
+	doneCh := make(chan cornerChunk, numChunks)
 
 	var wg sync.WaitGroup
 	for range workers {
@@ -522,26 +708,24 @@ func SupersampleEdges(buf *FrameBuffer, workers int, flush func(), isCancelled f
 					return
 				}
 				start := cIdx * ssChunkSize
-				end := min(start+ssChunkSize, len(edges))
-				subIdx := edges[start:end]
-				out := make([][4]float32, len(subIdx))
-				outD := make([][4]float32, len(subIdx))
+				end := min(start+ssChunkSize, len(corners))
+				subIdx := corners[start:end]
+				outV := make([]float32, len(subIdx))
+				outD := make([]float32, len(subIdx))
 				ok := true
 				for i, idx := range subIdx {
 					if isCancelled != nil && isCancelled() {
 						ok = false
 						subIdx = subIdx[:i]
-						out = out[:i]
+						outV = outV[:i]
 						outD = outD[:i]
 						break
 					}
-					px := float64(idx % fullW)
-					py := float64(idx / fullW)
-					for k, off := range offsets {
-						out[i][k], outD[i][k] = ev.atFrac(px+off[0], py+off[1])
-					}
+					cx := float64(idx % cw)
+					cy := float64(idx / cw)
+					outV[i], outD[i] = ev.atFrac(cx, cy)
 				}
-				doneCh <- ssChunk{indices: subIdx, samples: out, dists: outD, completed: ok}
+				doneCh <- cornerChunk{indices: subIdx, vals: outV, dists: outD, completed: ok}
 			}
 		})
 	}
@@ -552,22 +736,42 @@ func SupersampleEdges(buf *FrameBuffer, workers int, flush func(), isCancelled f
 	}()
 
 	allCompleted := true
-	totalSS := 0
-	dirty := false
+	totalCorners := 0
 	lastFlush := time.Now()
 
 	for chunk := range doneCh {
 		if !chunk.completed {
 			allCompleted = false
 		}
-		for i, idx := range chunk.indices {
-			buf.SSVals[idx] = chunk.samples[i]
-			buf.SSDists[idx] = chunk.dists[i]
-			buf.HasSS[idx] = true
-			totalSS++
-			dirty = true
+		for i, cIdx := range chunk.indices {
+			buf.CornerVals[cIdx] = chunk.vals[i]
+			buf.CornerDists[cIdx] = chunk.dists[i]
+			buf.CornerStates[cIdx] = PixelExact
+			totalCorners++
+
+			cx := cIdx % cw
+			cy := cIdx / cw
+			for dy := -1; dy <= 0; dy++ {
+				py := cy + dy
+				if py < 0 || py >= h {
+					continue
+				}
+				pRow := py * w
+				for dx := -1; dx <= 0; dx++ {
+					px := cx + dx
+					if px < 0 || px >= w {
+						continue
+					}
+					pIdx := pRow + px
+					if needEdge[pIdx] && !buf.HasSS[pIdx] && buf.HasAllCornersExact(px, py) {
+						buf.HasSS[pIdx] = true
+						buf.MarkDirtyPixel(px, py)
+						dirty = true
+					}
+				}
+			}
 		}
-		if dirty && flush != nil && time.Since(lastFlush) >= ProgressiveFlushInterval {
+		if dirty && flush != nil && (isCancelled == nil || !isCancelled()) && time.Since(lastFlush) >= ProgressiveFlushInterval {
 			flush()
 			dirty = false
 			lastFlush = time.Now()
@@ -575,10 +779,17 @@ func SupersampleEdges(buf *FrameBuffer, workers int, flush func(), isCancelled f
 	}
 
 	if allCompleted {
+		for _, idx := range edgePixels {
+			if !buf.HasSS[idx] && buf.HasAllCornersExact(idx%w, idx/w) {
+				buf.HasSS[idx] = true
+				buf.MarkDirtyPixel(idx%w, idx/w)
+				dirty = true
+			}
+		}
 		buf.SSDone = true
 	}
-	if dirty && flush != nil {
+	if dirty && flush != nil && (isCancelled == nil || !isCancelled()) {
 		flush()
 	}
-	return allCompleted, totalSS
+	return allCompleted, totalCorners
 }

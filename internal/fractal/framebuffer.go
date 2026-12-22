@@ -21,7 +21,7 @@ const (
 // for a specific viewport so pans only compute newly exposed regions and zooms can
 // immediately display a resampled preview while full-resolution pixels fill in.
 //
-// Vals and SSVals store smooth escape counts as float32 rather than float64:
+// Vals and CornerVals store smooth escape counts as float32 rather than float64:
 // escape counts lie in [0, MaxMaxIter] (50000) where float32's 24-bit
 // significand resolves ~0.004 iteration differences—far finer than 8-bit RGB
 // palette steps—while halving memory bandwidth and cache footprint.
@@ -32,13 +32,31 @@ type FrameBuffer struct {
 	Vals    []float32    // >= 0 is smooth escape count; SmoothConverged / SmoothUnresolved (< 0) are drawn as interior
 	Dists   []float32    // escaped pixels: distance estimate to the set boundary, in pixels (see MaxDistPx)
 	States  []PixelState // PixelEmpty, PixelApprox, or PixelExact
-	SSVals  [][4]float32 // 2x2 supersampled smooth values for anti-aliased edge pixels
-	SSDists [][4]float32 // distance estimates (pixels) for the SSVals samples
-	HasSS   []bool       // true when SSVals[i] has been computed for this viewport
-	SSDone  bool         // true when the edge supersampling pass has completed
+
+	// Quincunx shared-corner anti-aliasing grid: (W+1) x (H+1) corners at integer
+	// subpixel coordinates (cx, cy), lazily allocated via EnsureSS (~10 bytes/px).
+	CornerVals   []float32    // smooth escape count at corner (cx, cy)
+	CornerDists  []float32    // distance estimate (pixels) at corner (cx, cy)
+	CornerStates []PixelState // PixelEmpty or PixelExact
+	HasSS        []bool       // true when edge pixel (x, y) has all 4 corners exact
+	SSDone       bool         // true when the edge supersampling pass has completed
+
+	// Optional dirty-block tracking for incremental progressive flushes.
+	// When DirtyTracked is true, DirtyBlocks marks DirtyBlockSize x DirtyBlockSize
+	// subpixel tiles modified since the last ConsumeDirty call.
+	DirtyTracked bool
+	DirtyW       int
+	DirtyH       int
+	DirtyFull    bool
+	DirtyBlocks  []bool
 }
 
 const (
+	// DirtyBlockSize is the subpixel width and height of one dirty-tracking tile.
+	// It is a multiple of 4 so it aligns cleanly with half (1x2), quad (2x2),
+	// and braille (2x4) terminal cell boundaries.
+	DirtyBlockSize = 16
+
 	// MaxDistPx caps stored distance estimates. Anything this far from the
 	// boundary is shaded identically, and the cap keeps values finite in float32.
 	MaxDistPx = 1e6
@@ -135,7 +153,10 @@ func (buf *FrameBuffer) LogEscapeSpread() (float64, int) {
 	return max(hi-lo, 0), n
 }
 
-// NewFrameBufferWithIter allocates a FrameBuffer sized (w x h) with an explicit iteration limit.
+// NewFrameBufferWithIter allocates a FrameBuffer sized (w x h) with an explicit
+// iteration limit. Only the base subpixel arrays (9 bytes/subpixel) are
+// allocated upfront; Quincunx corner AA arrays (~10 bytes/subpixel) are allocated
+// lazily via EnsureSS when truecolor edge anti-aliasing is actually needed.
 func NewFrameBufferWithIter(w, h int, vp Viewport, limit int) *FrameBuffer {
 	limit = ClampManualMaxIter(limit)
 	if w <= 0 || h <= 0 {
@@ -150,10 +171,176 @@ func NewFrameBufferWithIter(w, h int, vp Viewport, limit int) *FrameBuffer {
 		Vals:    make([]float32, n),
 		Dists:   make([]float32, n),
 		States:  make([]PixelState, n),
-		SSVals:  make([][4]float32, n),
-		SSDists: make([][4]float32, n),
-		HasSS:   make([]bool, n),
 	}
+}
+
+// CornerCount returns the number of corner vertices in the (W+1) x (H+1)
+// Quincunx anti-aliasing grid.
+func (buf *FrameBuffer) CornerCount() int {
+	if buf == nil || buf.W <= 0 || buf.H <= 0 {
+		return 0
+	}
+	return (buf.W + 1) * (buf.H + 1)
+}
+
+// EnsureSS lazily allocates the Quincunx shared-corner anti-aliasing arrays
+// (~10 bytes/subpixel) on demand so buffers that never run truecolor edge
+// anti-aliasing (coarse previews, animation frames, indexed/mono/ramp modes)
+// stay at 9 bytes/subpixel.
+func (buf *FrameBuffer) EnsureSS() {
+	if buf == nil || buf.W <= 0 || buf.H <= 0 || len(buf.HasSS) > 0 {
+		return
+	}
+	n := buf.W * buf.H
+	cn := (buf.W + 1) * (buf.H + 1)
+	buf.CornerVals = make([]float32, cn)
+	buf.CornerDists = make([]float32, cn)
+	buf.CornerStates = make([]PixelState, cn)
+	buf.HasSS = make([]bool, n)
+}
+
+// ClearSS releases the Quincunx anti-aliasing arrays and clears SSDone.
+func (buf *FrameBuffer) ClearSS() {
+	if buf == nil {
+		return
+	}
+	buf.CornerVals = nil
+	buf.CornerDists = nil
+	buf.CornerStates = nil
+	buf.HasSS = nil
+	buf.SSDone = false
+}
+
+// EnableDirtyTracking allocates the dirty-block mask for buf and marks the
+// full frame dirty so the first publish copies everything.
+func (buf *FrameBuffer) EnableDirtyTracking() {
+	if buf == nil || buf.W <= 0 || buf.H <= 0 {
+		return
+	}
+	dw := (buf.W + DirtyBlockSize - 1) / DirtyBlockSize
+	dh := (buf.H + DirtyBlockSize - 1) / DirtyBlockSize
+	if !buf.DirtyTracked || buf.DirtyW != dw || buf.DirtyH != dh || len(buf.DirtyBlocks) != dw*dh {
+		buf.DirtyW = dw
+		buf.DirtyH = dh
+		buf.DirtyBlocks = make([]bool, dw*dh)
+		buf.DirtyTracked = true
+	}
+	buf.DirtyFull = true
+}
+
+// MarkFullDirty marks the entire buffer dirty for the next incremental publish.
+func (buf *FrameBuffer) MarkFullDirty() {
+	if buf == nil || !buf.DirtyTracked {
+		return
+	}
+	buf.DirtyFull = true
+}
+
+// MarkDirtyPixel marks the dirty block containing subpixel (x, y).
+func (buf *FrameBuffer) MarkDirtyPixel(x, y int) {
+	if buf == nil || !buf.DirtyTracked || buf.DirtyFull {
+		return
+	}
+	if x < 0 || x >= buf.W || y < 0 || y >= buf.H {
+		return
+	}
+	bx := x / DirtyBlockSize
+	by := y / DirtyBlockSize
+	buf.DirtyBlocks[by*buf.DirtyW+bx] = true
+}
+
+// MarkDirtyRect marks all dirty blocks overlapping [x0, x1) x [y0, y1).
+func (buf *FrameBuffer) MarkDirtyRect(x0, y0, x1, y1 int) {
+	if buf == nil || !buf.DirtyTracked || buf.DirtyFull {
+		return
+	}
+	if x0 < 0 {
+		x0 = 0
+	}
+	if y0 < 0 {
+		y0 = 0
+	}
+	if x1 > buf.W {
+		x1 = buf.W
+	}
+	if y1 > buf.H {
+		y1 = buf.H
+	}
+	if x0 >= x1 || y0 >= y1 {
+		return
+	}
+	bx0 := x0 / DirtyBlockSize
+	bx1 := (x1 - 1) / DirtyBlockSize
+	by0 := y0 / DirtyBlockSize
+	by1 := (y1 - 1) / DirtyBlockSize
+	for by := by0; by <= by1; by++ {
+		row := by * buf.DirtyW
+		for bx := bx0; bx <= bx1; bx++ {
+			buf.DirtyBlocks[row+bx] = true
+		}
+	}
+}
+
+// ClearDirty resets the dirty-block mask after a successful publish.
+func (buf *FrameBuffer) ClearDirty() {
+	if buf == nil || !buf.DirtyTracked {
+		return
+	}
+	buf.DirtyFull = false
+	clear(buf.DirtyBlocks)
+}
+
+// HasDirty reports whether buf has any unconsumed dirty blocks (or DirtyFull).
+func (buf *FrameBuffer) HasDirty() bool {
+	if buf == nil || !buf.DirtyTracked {
+		return false
+	}
+	if buf.DirtyFull {
+		return true
+	}
+	return slices.Contains(buf.DirtyBlocks, true)
+}
+
+// IsComplete reports whether every subpixel in buf has state PixelExact.
+func (buf *FrameBuffer) IsComplete() bool {
+	if buf == nil || buf.W <= 0 || buf.H <= 0 {
+		return false
+	}
+	for _, st := range buf.States {
+		if st != PixelExact {
+			return false
+		}
+	}
+	return true
+}
+
+// HasAllCornersExact reports whether all 4 corners of subpixel (x, y) are PixelExact.
+func (buf *FrameBuffer) HasAllCornersExact(x, y int) bool {
+	if buf == nil || len(buf.CornerStates) == 0 {
+		return false
+	}
+	cw := buf.W + 1
+	r0 := y*cw + x
+	r1 := r0 + cw
+	return buf.CornerStates[r0] == PixelExact &&
+		buf.CornerStates[r0+1] == PixelExact &&
+		buf.CornerStates[r1] == PixelExact &&
+		buf.CornerStates[r1+1] == PixelExact
+}
+
+// PixelCorners returns the 4 corner (TL, TR, BL, BR) smooth values and distance
+// estimates for subpixel (x, y). Caller must ensure SS arrays are allocated.
+func (buf *FrameBuffer) PixelCorners(x, y int) ([4]float32, [4]float32) {
+	cw := buf.W + 1
+	r0 := y*cw + x
+	r1 := r0 + cw
+	return [4]float32{
+			buf.CornerVals[r0], buf.CornerVals[r0+1],
+			buf.CornerVals[r1], buf.CornerVals[r1+1],
+		}, [4]float32{
+			buf.CornerDists[r0], buf.CornerDists[r0+1],
+			buf.CornerDists[r1], buf.CornerDists[r1+1],
+		}
 }
 
 // ReprojectFrom populates dst from src by mapping each destination subpixel's complex
@@ -202,15 +389,20 @@ func (dst *FrameBuffer) ReprojectFrom(src *FrameBuffer) int {
 		}
 	}
 
+	srcYIdx := make([]int, dst.H)
+	srcYExact := make([]bool, dst.H)
 	populated := 0
 	for y := range dst.H {
 		imDD := dst.VP.SubpixelYToImagDD(y, dst.H)
 		fy := DDSub(imDD, src.VP.CY).Float64()/srcH*float64(src.H) + float64(src.H)/2.0 - 0.5
 		iy := int(math.Round(fy))
 		if iy < 0 || iy >= src.H {
+			srcYIdx[y] = -1
 			continue
 		}
+		srcYIdx[y] = iy
 		yExact := sameScale && math.Abs(fy-float64(iy)) < reprojectPixelTol
+		srcYExact[y] = yExact
 		dstRow := y * dst.W
 		srcRow := iy * src.W
 
@@ -225,23 +417,93 @@ func (dst *FrameBuffer) ReprojectFrom(src *FrameBuffer) int {
 			}
 			dstIdx := dstRow + x
 			val := src.Vals[srcRow+ix]
-			dst.Vals[dstIdx] = val
-			dst.Dists[dstIdx] = min(src.Dists[srcRow+ix]*distScale, MaxDistPx)
 			// Preserve PixelExact on 1:1 pan reuse. When MaxIter increases, already-escaped
 			// pixels (val >= 0) and proven interior pixels (SmoothConverged) remain exact;
-			// only SmoothUnresolved needs re-evaluation.
+			// only SmoothUnresolved needs re-evaluation. Never downgrade an existing
+			// PixelExact pixel (e.g. during multi-source cache reprojection).
 			iterCompatible := dst.MaxIter == src.MaxIter || (dst.MaxIter > src.MaxIter && val != SmoothUnresolved)
-			if srcState == PixelExact && yExact && srcXExact[x] && iterCompatible {
+			isExact := srcState == PixelExact && yExact && srcXExact[x] && iterCompatible
+			if dst.States[dstIdx] == PixelExact && !isExact {
+				continue
+			}
+			dst.Vals[dstIdx] = val
+			dst.Dists[dstIdx] = min(src.Dists[srcRow+ix]*distScale, MaxDistPx)
+			if isExact {
 				dst.States[dstIdx] = PixelExact
-				if dst.MaxIter == src.MaxIter && src.HasSS[srcRow+ix] {
-					dst.SSVals[dstIdx] = src.SSVals[srcRow+ix]
-					dst.SSDists[dstIdx] = src.SSDists[srcRow+ix]
-					dst.HasSS[dstIdx] = true
-				}
 			} else {
 				dst.States[dstIdx] = PixelApprox
 			}
 			populated++
+		}
+	}
+
+	// On exact 1:1 pans (and MaxIter increases), preserve Quincunx corner samples
+	// and HasSS flags. Resolved corners (escaped or proven-converged) remain exact
+	// even when MaxIter increases; only SmoothUnresolved corners are dropped.
+	if sameScale && dst.MaxIter >= src.MaxIter && len(src.CornerStates) == src.CornerCount() {
+		srcCW, dstCW := src.W+1, dst.W+1
+		srcCXIdx := make([]int, dstCW)
+		for cx := range dstCW {
+			reDD := dst.VP.SubpixelFracXToRealDD(float64(cx), dst.W)
+			fcx := DDSub(reDD, src.VP.CX).Float64()/srcW*float64(src.W) + float64(src.W)/2.0
+			icx := int(math.Round(fcx))
+			if icx >= 0 && icx < srcCW && math.Abs(fcx-float64(icx)) < reprojectPixelTol {
+				srcCXIdx[cx] = icx
+			} else {
+				srcCXIdx[cx] = -1
+			}
+		}
+		for cy := range dst.H + 1 {
+			imDD := dst.VP.SubpixelFracYToImagDD(float64(cy), dst.H)
+			fcy := DDSub(imDD, src.VP.CY).Float64()/srcH*float64(src.H) + float64(src.H)/2.0
+			icy := int(math.Round(fcy))
+			if icy < 0 || icy >= src.H+1 || math.Abs(fcy-float64(icy)) >= reprojectPixelTol {
+				continue
+			}
+			dstCRow := cy * dstCW
+			srcCRow := icy * srcCW
+			for cx := range dstCW {
+				icx := srcCXIdx[cx]
+				if icx < 0 {
+					continue
+				}
+				srcCIdx := srcCRow + icx
+				if src.CornerStates[srcCIdx] != PixelExact {
+					continue
+				}
+				cval := src.CornerVals[srcCIdx]
+				if dst.MaxIter > src.MaxIter && cval == SmoothUnresolved {
+					continue
+				}
+				dstCIdx := dstCRow + cx
+				if len(dst.CornerStates) > 0 && dst.CornerStates[dstCIdx] == PixelExact {
+					continue
+				}
+				dst.EnsureSS()
+				dst.CornerVals[dstCIdx] = cval
+				dst.CornerDists[dstCIdx] = min(src.CornerDists[srcCIdx]*distScale, MaxDistPx)
+				dst.CornerStates[dstCIdx] = PixelExact
+			}
+		}
+		if len(dst.HasSS) > 0 && len(src.HasSS) == src.W*src.H {
+			for y := range dst.H {
+				if !srcYExact[y] {
+					continue
+				}
+				iy := srcYIdx[y]
+				dstRow := y * dst.W
+				srcRow := iy * src.W
+				for x := range dst.W {
+					if !srcXExact[x] {
+						continue
+					}
+					ix := srcXIdx[x]
+					dstIdx := dstRow + x
+					if dst.States[dstIdx] == PixelExact && !dst.HasSS[dstIdx] && src.HasSS[srcRow+ix] && dst.HasAllCornersExact(x, y) {
+						dst.HasSS[dstIdx] = true
+					}
+				}
+			}
 		}
 	}
 	return populated
