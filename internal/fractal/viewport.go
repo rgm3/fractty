@@ -130,6 +130,21 @@ func (v Viewport) Zoom() float64 {
 	return (DefaultY1 - DefaultY0) / v.SpanY
 }
 
+// FormatZoom formats the viewport's zoom magnification compactly (e.g. "1.00x", "1.2e4x").
+func (v Viewport) FormatZoom() string {
+	zoom := v.Zoom()
+	switch {
+	case zoom >= 1e4:
+		return fmt.Sprintf("%.2ex", zoom)
+	case zoom >= 100:
+		return fmt.Sprintf("%.0fx", zoom)
+	case zoom >= 10:
+		return fmt.Sprintf("%.1fx", zoom)
+	default:
+		return fmt.Sprintf("%.2fx", zoom)
+	}
+}
+
 // FormatStatus formats the viewport's center coordinate and zoom magnification
 // with enough decimal digits to reflect the current zoom depth.
 func (v Viewport) FormatStatus() string {
@@ -138,18 +153,7 @@ func (v Viewport) FormatStatus() string {
 	if zoom > 1 {
 		prec = min(max(int(math.Ceil(math.Log10(zoom)))+3, 4), 28)
 	}
-	var zoomStr string
-	switch {
-	case zoom >= 1e4:
-		zoomStr = fmt.Sprintf("%.2ex", zoom)
-	case zoom >= 100:
-		zoomStr = fmt.Sprintf("%.0fx", zoom)
-	case zoom >= 10:
-		zoomStr = fmt.Sprintf("%.1fx", zoom)
-	default:
-		zoomStr = fmt.Sprintf("%.2fx", zoom)
-	}
-	return fmt.Sprintf("%s, %s  %s", v.CX.Format(prec), v.CY.Format(prec), zoomStr)
+	return fmt.Sprintf("%s, %s  %s", v.CX.Format(prec), v.CY.Format(prec), v.FormatZoom())
 }
 
 // NeedsDeepPrecision reports whether the viewport span is narrow enough to
@@ -235,16 +239,6 @@ func (v Viewport) ZoomToBox(x0, y0, x1, y1, w, h int, charAspect float64) Viewpo
 	newCX := DDAddFloat(v.CX, centerOffsetX)
 	newCY := DDAddFloat(v.CY, centerOffsetY)
 	return NewViewportCenter(newCX, newCY, newW, newH)
-}
-
-// SubpixelXToReal maps a horizontal pixel index [0, w) to the real axis using pixel centers.
-func (v Viewport) SubpixelXToReal(px, w int) float64 {
-	return v.SubpixelXToRealDD(px, w).Float64()
-}
-
-// SubpixelYToImag maps a vertical subpixel index [0, subH) to the imaginary axis using subpixel centers.
-func (v Viewport) SubpixelYToImag(py, subH int) float64 {
-	return v.SubpixelYToImagDD(py, subH).Float64()
 }
 
 // SubpixelXToRealDD maps a horizontal pixel index [0, w) to the real axis in double-double precision.

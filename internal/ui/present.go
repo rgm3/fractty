@@ -366,7 +366,7 @@ func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayStat
 	if wideRamp == 0 {
 		return
 	}
-	drawOverlays(s, overlay.ChromeState, wideRamp, true)
+	drawOverlays(s, overlay, wideRamp, true)
 	s.Show()
 }
 
@@ -493,18 +493,6 @@ func renderFractalCellsDirty(s cellSink, buf *fractal.FrameBuffer, shading Shadi
 		}
 	}
 	return 1
-}
-
-// renderFractalLayer renders buf's fractal pass onto both s and layer, then
-// composites active overlays and flushes s.
-func renderFractalLayer(s tcell.Screen, layer *fractalLayer, buf *fractal.FrameBuffer, overlay OverlayState) {
-	wideRamp := renderFractalLayerCells(s, layer, buf, overlay.ShadingState)
-	if wideRamp == 0 {
-		return
-	}
-	layer.lastSel = overlay.Selection
-	drawOverlays(s, overlay.ChromeState, wideRamp, true)
-	s.Show()
 }
 
 // renderFractalCells writes the fractal pass of buf onto s and returns the
@@ -666,7 +654,6 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 		}
 	case shading.GlyphMode == palette.GlyphBraille:
 		subW, subH := sw*2, sh*4
-		dotBits := [8]rune{0x01, 0x08, 0x02, 0x10, 0x04, 0x20, 0x40, 0x80}
 		for row := range sh {
 			y0 := ((row*4 + 0) * buf.H) / subH
 			y1 := ((row*4 + 1) * buf.H) / subH
@@ -688,14 +675,14 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 					for k, c := range cs {
 						if shading.ColorMode == palette.ModeMono {
 							if c == color.White {
-								mask |= dotBits[k]
+								mask |= palette.BrailleDotBits[k]
 							}
 							continue
 						}
 						if c == color.Default {
 							continue
 						}
-						mask |= dotBits[k]
+						mask |= palette.BrailleDotBits[k]
 						count := 0
 						for _, other := range cs {
 							if other == c {

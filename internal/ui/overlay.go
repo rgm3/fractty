@@ -49,7 +49,35 @@ var defaultOverlayTheme = overlayTheme{
 	scroll:    tcell.StyleDefault.Background(color.Black).Foreground(color.Yellow).Bold(true),
 }
 
-func drawOverlays(s tcell.Screen, chrome ChromeState, wideRamp int, includeSelection bool) {
+// overlayThemeForMode derives an overlayTheme for the active color mode.
+// Footer hint text uses a softer mid-gray on truecolor and 256-color terminals;
+// light-theme polarity can be added here once background polarity is tracked.
+func overlayThemeForMode(mode palette.ColorMode) overlayTheme {
+	t := defaultOverlayTheme
+	switch mode {
+	case palette.ModeTrueColor:
+		t.footer = tcell.StyleDefault.Background(color.Black).Foreground(color.NewRGBColor(128, 128, 128))
+	case palette.Mode256:
+		t.footer = tcell.StyleDefault.Background(color.Black).Foreground(color.PaletteColor(244))
+	}
+	return t
+}
+
+const (
+	minCompactOverlayW = 10
+	minCompactOverlayH = 3
+	minFramedOverlayW  = 24
+	minFramedOverlayH  = 7
+	narrowStatusWidth  = 24
+)
+
+func isCompactOverlay(sw, sh int) bool {
+	return sw < minFramedOverlayW || sh < minFramedOverlayH
+}
+
+func drawOverlays(s tcell.Screen, overlay OverlayState, wideRamp int, includeSelection bool) {
+	chrome := overlay.ChromeState
+	theme := overlayThemeForMode(overlay.ColorMode)
 	if includeSelection && chrome.Selection.Active {
 		drawSelectionBox(s, chrome.Selection, wideRamp)
 	}
@@ -60,9 +88,9 @@ func drawOverlays(s tcell.Screen, chrome ChromeState, wideRamp int, includeSelec
 	}
 	switch chrome.Overlay {
 	case OverlayBookmarks:
-		drawBookmarksOverlay(s, chrome.BookmarkIdx, wideRamp)
+		drawBookmarksOverlay(s, chrome.BookmarkIdx, wideRamp, theme)
 	case OverlayHelp:
-		drawHelpOverlay(s, wideRamp)
+		drawHelpOverlay(s, chrome.HelpScroll, wideRamp, theme)
 	}
 }
 
@@ -74,7 +102,7 @@ func PresentOverlays(s tcell.Screen, overlay OverlayState) {
 	if sw <= 0 || sh <= 0 {
 		return
 	}
-	drawOverlays(s, overlay.ChromeState, overlay.ShadingState.wideRamp(), false)
+	drawOverlays(s, overlay, overlay.ShadingState.wideRamp(), false)
 	s.Show()
 }
 
@@ -248,41 +276,107 @@ var helpEntries = []helpEntry{
 	{key: "Quit", desc: "q / Ctrl+C / Esc"},
 }
 
-func drawHelpOverlay(s tcell.Screen, cellWidth int) {
+func centeredScrollWindow(selected, total, visible int) (start, end int) {
+	if total <= visible {
+		return 0, total
+	}
+	sel := min(max(selected, 0), total-1)
+	start = min(max(sel-visible/2, 0), total-visible)
+	return start, start + visible
+}
+
+func drawScrollIndicators(s tcell.Screen, x, topY, botY, start, end, total int) {
+	if start > 0 {
+		s.Put(x, topY, "▲", defaultOverlayTheme.scroll)
+	}
+	if end < total {
+		s.Put(x, botY, "▼", defaultOverlayTheme.scroll)
+	}
+}
+
+func prepareCompactOverlay(s tcell.Screen, sw, sh, cellWidth, start, end, total int) int {
+	clearWideEdges(s, 0, sw-1, 0, sh-1, sw, cellWidth)
+	s.LockRegion(0, 0, sw, sh, false)
+	if start > 0 || end < total {
+		return max(sw-1, 1)
+	}
+	return sw
+}
+
+func helpVisibleRows(sw, sh int) int {
+	if isCompactOverlay(sw, sh) {
+		return max(sh, 1)
+	}
+	boxH := min(sh, len(helpEntries)+3)
+	return max(boxH-3, 1)
+}
+
+func clampHelpScroll(scroll, sw, sh int) int {
+	visible := helpVisibleRows(sw, sh)
+	maxScroll := max(len(helpEntries)-visible, 0)
+	return min(max(scroll, 0), maxScroll)
+}
+
+func drawHelpOverlay(s tcell.Screen, scroll, cellWidth int, theme overlayTheme) {
 	sw, sh := s.Size()
-	if sw < 20 || sh < 8 {
+	if sw < minCompactOverlayW || sh < minCompactOverlayH {
+		return
+	}
+
+	n := len(helpEntries)
+
+	// Compact borderless fallback for tiny panes
+	if isCompactOverlay(sw, sh) {
+		visible := min(sh, n)
+		start := clampHelpScroll(scroll, sw, sh)
+		end := min(start+visible, n)
+		maxX := prepareCompactOverlay(s, sw, sh, cellWidth, start, end, n)
+		for rowIdx, i := 0, start; i < end; rowIdx, i = rowIdx+1, i+1 {
+			entry := helpEntries[i]
+			for x := range sw {
+				s.Put(x, rowIdx, " ", theme.desc)
+			}
+			if entry.key == "---" {
+				for x := range sw {
+					s.Put(x, rowIdx, string(tcell.RuneHLine), theme.sep)
+				}
+				continue
+			}
+			putClipped(s, 0, rowIdx, maxX, entry.key, theme.key)
+			if kx := textCellWidth(entry.key) + 1; kx < maxX {
+				putClipped(s, kx, rowIdx, maxX, entry.desc, theme.desc)
+			}
+		}
+		drawScrollIndicators(s, sw-1, 0, visible-1, start, end, n)
 		return
 	}
 
 	const (
 		title  = " fractty Help "
-		footer = "Press ?, h, Esc, or Backspace to close"
+		footer = "↑/↓ scroll  ?, h, Esc: close"
 		boxW   = 54
 	)
-	boxH := len(helpEntries) + 4 // top border + entries + blank/footer + bottom border
+	boxH := n + 3 // top border + entries + footer + bottom border
 
 	w := min(sw, boxW)
 	h := min(sh, boxH)
 	x0 := (sw - w) / 2
 	y0 := (sh - h) / 2
 
-	theme := defaultOverlayTheme
 	clearWideEdges(s, x0, x0+w-1, y0, y0+h-1, sw, cellWidth)
 	drawBox(s, x0, y0, w, h, theme.border, theme.desc)
 
-	// Centered title on top border.
 	if tw := textCellWidth(title); tw < w-2 {
-		tx := x0 + (w-tw)/2
-		putClipped(s, tx, y0, x0+w-1, title, theme.title)
+		putClipped(s, x0+(w-tw)/2, y0, x0+w-1, title, theme.title)
 	}
 
-	// Entries.
+	visible := max(h-3, 0)
+	start := clampHelpScroll(scroll, sw, sh)
+	end := min(start+visible, n)
 	innerW := w - 4
-	for i, entry := range helpEntries {
-		y := y0 + 1 + i
-		if y >= y0+h-2 {
-			break
-		}
+	for rowIdx, i := 0, start; i < end; rowIdx, i = rowIdx+1, i+1 {
+		entry := helpEntries[i]
+		y := y0 + 1 + rowIdx
 		if entry.key == "---" {
 			for col := range innerW {
 				s.Put(x0+2+col, y, string(tcell.RuneHLine), theme.sep)
@@ -292,8 +386,8 @@ func drawHelpOverlay(s tcell.Screen, cellWidth int) {
 		putClipped(s, x0+2, y, x0+w-1, entry.key, theme.key)
 		putClipped(s, x0+16, y, x0+w-1, entry.desc, theme.desc)
 	}
+	drawScrollIndicators(s, x0+w-1, y0+1, y0+visible, start, end, n)
 
-	// Centered footer above bottom border.
 	footerY := y0 + h - 2
 	if footerY > y0 {
 		fx := max(x0+(w-textCellWidth(footer))/2, x0+1)
@@ -316,9 +410,42 @@ type listModalSpec struct {
 	LabelWidth  int
 }
 
-func drawListModal(s tcell.Screen, spec listModalSpec, cellWidth int) {
+func drawListModal(s tcell.Screen, spec listModalSpec, cellWidth int, theme overlayTheme) {
 	sw, sh := s.Size()
-	if sw < 24 || sh < 7 {
+	if sw < minCompactOverlayW || sh < minCompactOverlayH {
+		return
+	}
+
+	n := len(spec.Items)
+
+	// Compact borderless fallback for tiny panes.
+	if isCompactOverlay(sw, sh) {
+		if n == 0 {
+			return
+		}
+		visible := min(sh, n)
+		sel := min(max(spec.SelectedIdx, 0), n-1)
+		start, end := centeredScrollWindow(sel, n, visible)
+		maxX := prepareCompactOverlay(s, sw, sh, cellWidth, start, end, n)
+		for rowIdx, i := 0, start; i < end; rowIdx, i = rowIdx+1, i+1 {
+			item := spec.Items[i]
+			ks, ls := theme.itemKey, theme.itemLabel
+			if i == sel {
+				ks, ls = theme.selKey, theme.selLabel
+			}
+			for x := range sw {
+				s.Put(x, rowIdx, " ", ls)
+			}
+			x := 0
+			if item.Key != "" {
+				putClipped(s, 0, rowIdx, maxX, item.Key, ks)
+				x = textCellWidth(item.Key) + 1
+			}
+			if item.Label != "" && x < maxX {
+				putClipped(s, x, rowIdx, maxX, item.Label, ls)
+			}
+		}
+		drawScrollIndicators(s, sw-1, 0, visible-1, start, end, n)
 		return
 	}
 
@@ -326,7 +453,7 @@ func drawListModal(s tcell.Screen, spec listModalSpec, cellWidth int) {
 	if boxW <= 0 {
 		boxW = 46
 	}
-	boxH := len(spec.Items) + 4 // top border + entries + footer + bottom border
+	boxH := n + 4 // top border + entries + footer + bottom border
 
 	x0 := 1
 	if sw < boxW+2 {
@@ -342,7 +469,6 @@ func drawListModal(s tcell.Screen, spec listModalSpec, cellWidth int) {
 		return
 	}
 
-	theme := defaultOverlayTheme
 	clearWideEdges(s, x0, x0+w-1, y0, y0+h-1, sw, cellWidth)
 	drawBox(s, x0, y0, w, h, theme.border, theme.itemDesc)
 
@@ -350,21 +476,10 @@ func drawListModal(s tcell.Screen, spec listModalSpec, cellWidth int) {
 		putClipped(s, x0+2, y0, x0+w-1, spec.Title, theme.title)
 	}
 
-	n := len(spec.Items)
 	visible := h - 3 // rows between top border (y0) and footer (y0+h-2)
 	if n > 0 && visible > 0 {
 		sel := min(max(spec.SelectedIdx, 0), n-1)
-		start := 0
-		if n > visible {
-			start = sel - visible/2
-			if start < 0 {
-				start = 0
-			}
-			if start+visible > n {
-				start = n - visible
-			}
-		}
-		end := min(start+visible, n)
+		start, end := centeredScrollWindow(sel, n, visible)
 
 		maxKeyW := 0
 		labelW := spec.LabelWidth
@@ -387,10 +502,9 @@ func drawListModal(s tcell.Screen, spec listModalSpec, cellWidth int) {
 		for rowIdx, i := 0, start; i < end; rowIdx, i = rowIdx+1, i+1 {
 			item := spec.Items[i]
 			y := y0 + 1 + rowIdx
-			selected := i == sel
 			ks, ls, ds := theme.itemKey, theme.itemLabel, theme.itemDesc
 			prefix := "  "
-			if selected {
+			if i == sel {
 				ks, ls, ds = theme.selKey, theme.selLabel, theme.selDesc
 				prefix = "▸ "
 				for col := x0 + 1; col < x0+w-1; col++ {
@@ -413,13 +527,7 @@ func drawListModal(s tcell.Screen, spec listModalSpec, cellWidth int) {
 				putClipped(s, descX, y, x0+w-1, item.Desc, ds)
 			}
 		}
-
-		if start > 0 {
-			s.Put(x0+w-1, y0+1, "▲", theme.scroll)
-		}
-		if end < n {
-			s.Put(x0+w-1, y0+visible, "▼", theme.scroll)
-		}
+		drawScrollIndicators(s, x0+w-1, y0+1, y0+visible, start, end, n)
 	}
 
 	footerY := y0 + h - 2
@@ -428,7 +536,7 @@ func drawListModal(s tcell.Screen, spec listModalSpec, cellWidth int) {
 	}
 }
 
-func drawBookmarksOverlay(s tcell.Screen, selectedIdx int, cellWidth int) {
+func drawBookmarksOverlay(s tcell.Screen, selectedIdx int, cellWidth int, theme overlayTheme) {
 	bookmarks := config.BuiltinBookmarks
 	items := make([]listModalItem, len(bookmarks))
 	for i, bm := range bookmarks {
@@ -446,5 +554,5 @@ func drawBookmarksOverlay(s tcell.Screen, selectedIdx int, cellWidth int) {
 		SelectedIdx: selectedIdx,
 		BoxW:        52,
 		LabelWidth:  13,
-	}, cellWidth)
+	}, cellWidth, theme)
 }

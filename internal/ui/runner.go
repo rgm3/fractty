@@ -173,7 +173,7 @@ func renderWorkers(w, h int) int {
 func presentOverlayFast(s tcell.Screen, layer *fractalLayer, overlay OverlayState) {
 	if layer != nil && layer.blit(s) {
 		layer.lastSel = overlay.Selection
-		drawOverlays(s, overlay.ChromeState, layer.wideRamp, true)
+		drawOverlays(s, overlay, layer.wideRamp, true)
 		s.Show()
 		return
 	}
@@ -608,7 +608,7 @@ func (u *uiPresenter) present() bool {
 				u.layer.blit(u.s)
 			}
 			u.layer.lastSel = curOverlay.Selection
-			drawOverlays(u.s, curOverlay.ChromeState, wideRamp, true)
+			drawOverlays(u.s, curOverlay, wideRamp, true)
 			u.s.Show()
 			u.lastFrame = ver
 			u.lastShading = curOverlay.ShadingState

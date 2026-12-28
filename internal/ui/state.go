@@ -102,6 +102,7 @@ const (
 type ChromeState struct {
 	Overlay     OverlayKind
 	BookmarkIdx int
+	HelpScroll  int
 	Status      string
 	HUD         string // pinned coordinate & zoom readout when showHUD is enabled
 	Selection   SelectionBox
@@ -194,6 +195,7 @@ type State struct {
 	scrW, scrH    int // last known terminal size in cells (iteration limits depend on resolution)
 	activeOverlay OverlayKind
 	bookmarkIdx   int
+	helpScroll    int
 	showHUD       bool
 	unfocused     bool
 	focusGainedAt time.Time
@@ -424,6 +426,10 @@ func (s *State) AdjustForResize(w, h int) {
 	s.mu.Lock()
 	s.setSizeLocked(w, h)
 	s.drag = dragSession{}
+	if s.activeOverlay != OverlayNone && !canShowOverlay(w, h) {
+		s.activeOverlay = OverlayNone
+		s.setStatusLocked("Too small")
+	}
 	if !s.userMoved {
 		s.vp = fractal.DefaultViewportForSize(w, h, s.charAspect)
 	} else {
@@ -463,7 +469,22 @@ func (s *State) ActiveOverlay() OverlayKind {
 	return s.activeOverlay
 }
 
+func canShowOverlay(w, h int) bool {
+	if w <= 0 || h <= 0 {
+		return true
+	}
+	return w >= minCompactOverlayW && h >= minCompactOverlayH
+}
+
 func (s *State) openOverlayLocked(kind OverlayKind) {
+	if kind != OverlayNone && !canShowOverlay(s.scrW, s.scrH) {
+		s.activeOverlay = OverlayNone
+		s.setStatusLocked("Too small")
+		return
+	}
+	if kind == OverlayHelp && s.activeOverlay != OverlayHelp {
+		s.helpScroll = 0
+	}
 	s.activeOverlay = kind
 	if kind != OverlayNone {
 		s.drag = dragSession{}
@@ -476,16 +497,6 @@ func (s *State) toggleOverlayLocked(kind OverlayKind) {
 		return
 	}
 	s.openOverlayLocked(kind)
-}
-
-// HelpVisible reports whether the help overlay is currently open.
-func (s *State) HelpVisible() bool {
-	return s.ActiveOverlay() == OverlayHelp
-}
-
-// BookmarksVisible reports whether the bookmarks chooser overlay is currently open.
-func (s *State) BookmarksVisible() bool {
-	return s.ActiveOverlay() == OverlayBookmarks
 }
 
 // ShadingSnapshot returns a consistent copy of the fractal shading state.
@@ -551,14 +562,22 @@ func (s *State) shadingLocked() ShadingState {
 	}
 }
 
+func (s *State) formatStatusForWidthLocked() string {
+	if s.scrW > 0 && s.scrW < narrowStatusWidth {
+		return s.vp.FormatZoom()
+	}
+	return s.vp.FormatStatus()
+}
+
 func (s *State) chromeLocked(now time.Time) ChromeState {
 	hud := ""
 	if s.showHUD {
-		hud = s.vp.FormatStatus()
+		hud = s.formatStatusForWidthLocked()
 	}
 	return ChromeState{
 		Overlay:     s.activeOverlay,
 		BookmarkIdx: s.bookmarkIdx,
+		HelpScroll:  s.helpScroll,
 		Status:      s.activeStatusLocked(now),
 		HUD:         hud,
 		Selection:   s.drag.selectionBox(),
@@ -581,7 +600,7 @@ func (s *State) setStatusLocked(msg string) {
 // the HUD is already pinned on screen.
 func (s *State) showViewStatusLocked() {
 	if !s.showHUD {
-		s.setStatusLocked(s.vp.FormatStatus())
+		s.setStatusLocked(s.formatStatusForWidthLocked())
 	}
 }
 
@@ -594,7 +613,7 @@ func (s *State) activeStatusLocked(now time.Time) string {
 
 func (s *State) applyZoomInLocked(newVP fractal.Viewport) DirtyFlags {
 	if newVP.Width() >= s.vp.Width() {
-		s.setStatusLocked("Max zoom reached (double-double limit)")
+		s.setStatusLocked("Max zoom")
 		return DirtyChrome
 	}
 	s.vp = newVP
@@ -604,9 +623,9 @@ func (s *State) applyZoomInLocked(newVP fractal.Viewport) DirtyFlags {
 }
 
 // applyBoxZoomLocked animates a box-zoom selection via a short direct tween,
-// only reporting the double-double zoom limit when a strictly sub-screen box
-// was clamped at MinViewportSpan (not when the user dragged across an entire
-// axis of the terminal).
+// only reporting the zoom limit when a strictly sub-screen box was clamped at
+// MinViewportSpan (not when the user dragged across an entire axis of the
+// terminal).
 func (s *State) applyBoxZoomLocked(anchor fractal.Viewport, x0, y0, x1, y1, w, h int) DirtyFlags {
 	newVP := anchor.ZoomToBox(x0, y0, x1, y1, w, h, s.charAspect)
 	if newVP != anchor {
@@ -617,7 +636,7 @@ func (s *State) applyBoxZoomLocked(anchor fractal.Viewport, x0, y0, x1, y1, w, h
 	by0, by1 := min(y0, y1), max(y0, y1)
 	fullAxis := (bx0 <= 0 && bx1 >= w-1) || (by0 <= 0 && by1 >= h-1)
 	if !fullAxis {
-		s.setStatusLocked("Max zoom reached (double-double limit)")
+		s.setStatusLocked("Max zoom")
 	}
 	return DirtyChrome
 }
@@ -807,13 +826,6 @@ func (s *State) AdvanceAnimation(animID uint64, frameVP fractal.Viewport, frameC
 			baseSpanY: frameVP.SpanY,
 		}
 	}
-}
-
-// FinishAnimation completes an active bookmark flight if animID still matches,
-// snapping the viewport to the exact destination and bumping the generation so
-// the final frame renders at full quality.
-func (s *State) FinishAnimation(animID uint64) bool {
-	return s.FinishAnimationWithColorScale(animID, 0)
 }
 
 // FinishAnimationWithColorScale completes an active bookmark flight and, if

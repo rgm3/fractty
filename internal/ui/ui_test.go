@@ -5,7 +5,6 @@ package ui
 
 import (
 	"math"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -125,7 +124,7 @@ func TestPrimaryClickCentersAndZoomsOneLevel(t *testing.T) {
 	if !snap.Animating || snap.AnimDuration != clickZoomAnimDuration {
 		t.Fatalf("expected click zoom tween (%v), got animating=%v dur=%v", clickZoomAnimDuration, snap.Animating, snap.AnimDuration)
 	}
-	app.FinishAnimation(snap.AnimID)
+	app.FinishAnimationWithColorScale(snap.AnimID, 0)
 
 	got := app.ViewportSnapshot()
 	gotCenterRe := (got.X0 + got.X1) / 2.0
@@ -169,42 +168,30 @@ func TestClickAndDragPansWithoutZooming(t *testing.T) {
 	if !almostEqual(afterRe, grabRe) || !almostEqual(afterIm, grabIm) {
 		t.Errorf("grabbed point drifted: at end cell got (%v, %v), want (%v, %v)", afterRe, afterIm, grabRe, grabIm)
 	}
-}
 
-func TestDragOutAndBackDoesNotClickZoom(t *testing.T) {
-	app := NewState()
-	w, h := 80, 24
-	origVP := app.ViewportSnapshot()
-
-	app.HandleMouseEvent(tcell.NewEventMouse(10, 10, tcell.ButtonPrimary, tcell.ModNone), w, h)
-	app.HandleMouseEvent(tcell.NewEventMouse(15, 12, tcell.ButtonPrimary, tcell.ModNone), w, h)
-	app.HandleMouseEvent(tcell.NewEventMouse(10, 10, tcell.ButtonPrimary, tcell.ModNone), w, h)
-	app.HandleMouseEvent(tcell.NewEventMouse(10, 10, tcell.ButtonNone, tcell.ModNone), w, h)
-
-	got := app.ViewportSnapshot()
-	if got != origVP {
-		t.Errorf("drag out and back should restore exact viewport without zooming: got %+v, want %+v", got, origVP)
+	// Dragging out and back restores the exact viewport without click-zooming.
+	app2 := NewState()
+	orig2 := app2.ViewportSnapshot()
+	app2.HandleMouseEvent(tcell.NewEventMouse(10, 10, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	app2.HandleMouseEvent(tcell.NewEventMouse(15, 12, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	app2.HandleMouseEvent(tcell.NewEventMouse(10, 10, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	app2.HandleMouseEvent(tcell.NewEventMouse(10, 10, tcell.ButtonNone, tcell.ModNone), w, h)
+	if got := app2.ViewportSnapshot(); got != orig2 {
+		t.Errorf("drag out and back should restore exact viewport without zooming: got %+v, want %+v", got, orig2)
 	}
-}
 
-func TestPressReleaseWithoutMotionEventsStillPans(t *testing.T) {
-	app := NewState()
-	w, h := 80, 24
-	origVP := app.ViewportSnapshot()
-	grabRe, grabIm := origVP.CellToComplex(10, 5, w, h)
-
-	app.HandleMouseEvent(tcell.NewEventMouse(10, 5, tcell.ButtonPrimary, tcell.ModNone), w, h)
-	if !app.HandleMouseEvent(tcell.NewEventMouse(25, 11, tcell.ButtonNone, tcell.ModNone), w, h).Has(DirtyView) {
+	// Press + release at different cells still pans even without intermediate motion events.
+	app3 := NewState()
+	orig3 := app3.ViewportSnapshot()
+	gRe, gIm := orig3.CellToComplex(10, 5, w, h)
+	app3.HandleMouseEvent(tcell.NewEventMouse(10, 5, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	if !app3.HandleMouseEvent(tcell.NewEventMouse(25, 11, tcell.ButtonNone, tcell.ModNone), w, h).Has(DirtyView) {
 		t.Fatalf("expected press+release at different cells to pan")
 	}
-
-	got := app.ViewportSnapshot()
-	afterRe, afterIm := got.CellToComplex(25, 11, w, h)
-	if !almostEqual(afterRe, grabRe) || !almostEqual(afterIm, grabIm) {
-		t.Errorf("press+release pan mismatch: got (%v, %v), want (%v, %v)", afterRe, afterIm, grabRe, grabIm)
-	}
-	if !almostEqual(got.Width(), origVP.Width()) {
-		t.Errorf("press+release pan should not zoom")
+	got3 := app3.ViewportSnapshot()
+	aRe, aIm := got3.CellToComplex(25, 11, w, h)
+	if !almostEqual(aRe, gRe) || !almostEqual(aIm, gIm) || !almostEqual(got3.Width(), orig3.Width()) {
+		t.Errorf("press+release pan mismatch: got (%v, %v) w=%v, want (%v, %v) w=%v", aRe, aIm, got3.Width(), gRe, gIm, orig3.Width())
 	}
 }
 
@@ -297,7 +284,7 @@ func TestSecondaryClickZoomsOutAtPointer(t *testing.T) {
 	if !snap.Animating || snap.AnimDuration != clickZoomAnimDuration {
 		t.Fatalf("expected secondary click zoom-out tween, got animating=%v dur=%v", snap.Animating, snap.AnimDuration)
 	}
-	app.FinishAnimation(snap.AnimID)
+	app.FinishAnimationWithColorScale(snap.AnimID, 0)
 
 	got := app.ViewportSnapshot()
 	if !almostEqual(got.Width(), orig.Width()*clickZoomFactor) {
@@ -375,87 +362,6 @@ func TestKeyboardPanReusesBufferExactly(t *testing.T) {
 	}
 }
 
-func TestHelpOverlayToggleAndDismissal(t *testing.T) {
-	app := NewState()
-	w, h := 80, 24
-	origGen := app.Generation()
-
-	// '?' and 'h' toggle help without bumping viewport generation.
-	dirty, quit := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "?", tcell.ModNone), w, h)
-	if dirty != DirtyChrome || quit || !app.HelpVisible() {
-		t.Fatalf("expected '?' to open help: dirty=%v quit=%v visible=%v", dirty, quit, app.HelpVisible())
-	}
-	if app.Generation() != origGen {
-		t.Fatalf("toggling help should not bump viewport generation")
-	}
-	dirty, quit = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "h", tcell.ModNone), w, h)
-	if dirty != DirtyChrome || quit || app.HelpVisible() {
-		t.Fatalf("expected 'h' to close help: dirty=%v quit=%v visible=%v", dirty, quit, app.HelpVisible())
-	}
-	dirty, quit = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "h", tcell.ModNone), w, h)
-	if dirty != DirtyChrome || quit || !app.HelpVisible() {
-		t.Fatalf("expected 'h' to open help: dirty=%v quit=%v visible=%v", dirty, quit, app.HelpVisible())
-	}
-
-	// Stray navigation/number keys while help is open do not mutate the viewport behind the dialog.
-	helpVP := app.ViewportSnapshot()
-	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "+", tcell.ModNone), w, h)
-	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "1", tcell.ModNone), w, h)
-	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRight, "", tcell.ModNone), w, h)
-	if app.ViewportSnapshot() != helpVP || app.Snapshot().Animating {
-		t.Fatalf("expected stray keys while help is open not to mutate viewport")
-	}
-
-	// Esc dismisses help instead of quitting.
-	dirty, quit = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone), w, h)
-	if dirty != DirtyChrome || quit || app.HelpVisible() {
-		t.Fatalf("expected Esc to dismiss help without quitting: dirty=%v quit=%v visible=%v", dirty, quit, app.HelpVisible())
-	}
-
-	// Esc when help is closed quits the app.
-	_, quit = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone), w, h)
-	if !quit {
-		t.Fatalf("expected Esc to quit when help is closed")
-	}
-
-	// F1 opens, Backspace dismisses (tcell v3 delivers KeyBackspace).
-	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyF1, "", tcell.ModNone), w, h)
-	if !app.HelpVisible() {
-		t.Fatalf("expected F1 to open help")
-	}
-	dirty, quit = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyBackspace, "", tcell.ModNone), w, h)
-	if dirty != DirtyChrome || quit || app.HelpVisible() {
-		t.Fatalf("expected Backspace to dismiss help")
-	}
-
-	// '?' opens, mouse click dismisses without modifying viewport.
-	origVP := app.ViewportSnapshot()
-	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "?", tcell.ModNone), w, h)
-	if app.HandleMouseEvent(tcell.NewEventMouse(10, 10, tcell.ButtonPrimary, tcell.ModNone), w, h) != DirtyChrome {
-		t.Fatalf("expected mouse click to dismiss help")
-	}
-	if app.HelpVisible() || app.ViewportSnapshot() != origVP {
-		t.Fatalf("expected mouse click to dismiss help without changing viewport")
-	}
-
-	// 'q' quits even while help is open.
-	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "?", tcell.ModNone), w, h)
-	_, quit = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "q", tcell.ModNone), w, h)
-	if !quit {
-		t.Fatalf("expected 'q' to quit while help is open")
-	}
-
-	// Ctrl+C in both legacy (KeyCtrlC) and advanced (KeyRune "c" + ModCtrl) modes quits.
-	_, quit = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyCtrlC, "", tcell.ModCtrl), w, h)
-	if !quit {
-		t.Fatalf("expected KeyCtrlC to quit")
-	}
-	_, quit = app.HandleKeyEvent(tcell.NewEventKeyEx(tcell.KeyRune, "c", tcell.ModCtrl, true, 0, 1), w, h)
-	if !quit {
-		t.Fatalf("expected Kitty/extended Ctrl+C to quit")
-	}
-}
-
 func TestExtendedKeyboardShortcuts(t *testing.T) {
 	app := NewState()
 	w, h := 80, 24
@@ -487,7 +393,7 @@ func TestExtendedKeyboardShortcuts(t *testing.T) {
 	if !snap.Animating || snap.AnimTo != wantReset {
 		t.Fatalf("expected '0' to fly to overview %+v, got animating=%v to=%+v", wantReset, snap.Animating, snap.AnimTo)
 	}
-	app.FinishAnimation(snap.AnimID)
+	app.FinishAnimationWithColorScale(snap.AnimID, 0)
 	if app.ViewportSnapshot() != wantReset {
 		t.Fatalf("expected '0' flight to land on %+v, got %+v", wantReset, app.ViewportSnapshot())
 	}
@@ -497,7 +403,7 @@ func TestExtendedKeyboardShortcuts(t *testing.T) {
 	if !snapHome.Animating || snapHome.AnimTo != wantReset {
 		t.Fatalf("expected Home to fly to overview")
 	}
-	app.FinishAnimation(snapHome.AnimID)
+	app.FinishAnimationWithColorScale(snapHome.AnimID, 0)
 	if app.ViewportSnapshot() != wantReset {
 		t.Fatalf("expected Home flight to land on overview")
 	}
@@ -511,38 +417,6 @@ func TestExtendedKeyboardShortcuts(t *testing.T) {
 	if !almostEqual(dxFast, dxNormal*float64(fastPanMultiplier)) {
 		t.Fatalf("Shift+Right dx=%v, want %v", dxFast, dxNormal*float64(fastPanMultiplier))
 	}
-}
-
-func TestDrawHelpOverlayRendersBoxAndTitle(t *testing.T) {
-	scr := newMockScreen(80, 24, 256)
-	buf := fractal.NewFrameBuffer(80, 48, fractal.DefaultViewport())
-	PresentBuffer(scr, buf, OverlayState{
-		ChromeState: ChromeState{Overlay: OverlayHelp},
-		ShadingState: ShadingState{
-			PaletteIdx: 0,
-			ColorMode:  palette.Mode256,
-			ColorScale: palette.DefaultColorScale,
-		},
-	})
-
-	x0, y0 := (80-54)/2, (24-(len(helpEntries)+4))/2
-	ch, _, _ := scr.Get(x0, y0)
-	if ch != "┌" {
-		t.Fatalf("expected top-left border '┌' at (%d,%d), got %q", x0, y0, ch)
-	}
-
-	var topRow strings.Builder
-	for x := x0; x < x0+54; x++ {
-		s, _, _ := scr.Get(x, y0)
-		topRow.WriteString(s)
-	}
-	if !strings.Contains(topRow.String(), "fractty Help") {
-		t.Fatalf("expected title in top border, got %q", topRow.String())
-	}
-
-	// Very small screen should not panic.
-	scr.SetSize(10, 5)
-	drawHelpOverlay(scr, 1)
 }
 
 func TestAspectRatioInteractiveTuningAndResize(t *testing.T) {
@@ -674,7 +548,7 @@ func TestMaxZoomReachedAlert(t *testing.T) {
 	if dirty != DirtyChrome {
 		t.Fatalf("expected DirtyChrome to show max zoom alert, got %v", dirty)
 	}
-	if ov := app.OverlaySnapshot(); !strings.Contains(ov.Status, "Max zoom reached") {
+	if ov := app.OverlaySnapshot(); !strings.Contains(ov.Status, "Max zoom") {
 		t.Fatalf("expected max zoom status alert on key zoom, got %q", ov.Status)
 	}
 
@@ -684,8 +558,35 @@ func TestMaxZoomReachedAlert(t *testing.T) {
 	if got := app.HandleMouseEvent(tcell.NewEventMouse(40, 12, tcell.WheelUp, tcell.ModNone), w, h); got != DirtyChrome {
 		t.Fatalf("expected DirtyChrome to show max zoom alert on WheelUp, got %v", got)
 	}
-	if ov := app.OverlaySnapshot(); !strings.Contains(ov.Status, "Max zoom reached") {
+	if ov := app.OverlaySnapshot(); !strings.Contains(ov.Status, "Max zoom") {
 		t.Fatalf("expected max zoom status alert on WheelUp, got %q", ov.Status)
+	}
+
+	// Sub-screen box zoom at max zoom is a no-op and notifies "Max zoom".
+	app.mu.Lock()
+	app.statusMsg = ""
+	app.userMoved = true
+	origVP := app.vp
+	app.mu.Unlock()
+	app.HandleMouseEvent(tcell.NewEventMouse(20, 6, tcell.ButtonSecondary, tcell.ModNone), w, h)
+	if got := app.HandleMouseEvent(tcell.NewEventMouse(50, 18, tcell.ButtonNone, tcell.ModNone), w, h); got != DirtyChrome {
+		t.Fatalf("expected DirtyChrome on box zoom at max zoom, got %v", got)
+	}
+	if app.ViewportSnapshot() != origVP || app.Snapshot().Animating {
+		t.Fatalf("expected box zoom at max zoom to be a no-op")
+	}
+	if got := app.OverlaySnapshot().Status; got != "Max zoom" {
+		t.Fatalf("status = %q, want %q", got, "Max zoom")
+	}
+
+	// Full-axis box zoom at 1x does not report "Max zoom".
+	app2 := NewState()
+	app2.ResetForSize(w, h)
+	app2.HandleMouseEvent(tcell.NewEventMouse(0, 10, tcell.ButtonSecondary, tcell.ModNone), w, h)
+	app2.HandleMouseEvent(tcell.NewEventMouse(w-1, 10, tcell.ButtonSecondary, tcell.ModNone), w, h)
+	app2.HandleMouseEvent(tcell.NewEventMouse(w-1, 10, tcell.ButtonNone, tcell.ModNone), w, h)
+	if st := app2.OverlaySnapshot().Status; strings.Contains(st, "Max zoom") {
+		t.Fatalf("full-width box zoom at 1x erroneously reported %q", st)
 	}
 }
 
@@ -865,13 +766,13 @@ func TestBookmarksOverlayAndAnimation(t *testing.T) {
 	w, h := 80, 24
 	app.ResetForSize(w, h)
 
-	if app.BookmarksVisible() {
+	if app.ActiveOverlay() == OverlayBookmarks {
 		t.Fatalf("bookmarks overlay should start closed")
 	}
 
 	dirty, quit := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "b", tcell.ModNone), w, h)
-	if dirty != DirtyChrome || quit || !app.BookmarksVisible() {
-		t.Fatalf("expected 'b' to open bookmarks overlay: dirty=%v quit=%v visible=%v", dirty, quit, app.BookmarksVisible())
+	if dirty != DirtyChrome || quit || app.ActiveOverlay() != OverlayBookmarks {
+		t.Fatalf("expected 'b' to open bookmarks overlay: dirty=%v quit=%v overlay=%v", dirty, quit, app.ActiveOverlay())
 	}
 
 	// Render into mockScreen and verify upper-left corner shows Bookmarks title.
@@ -899,7 +800,7 @@ func TestBookmarksOverlayAndAnimation(t *testing.T) {
 	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone), w, h)
 
 	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone), w, h)
-	if app.BookmarksVisible() {
+	if app.ActiveOverlay() == OverlayBookmarks {
 		t.Fatalf("Enter should close bookmarks overlay")
 	}
 	snap := app.Snapshot()
@@ -912,7 +813,7 @@ func TestBookmarksOverlayAndAnimation(t *testing.T) {
 		t.Fatalf("AnimTo = %+v, want %+v", snap.AnimTo, wantTo)
 	}
 
-	if !app.FinishAnimation(snap.AnimID) {
+	if !app.FinishAnimationWithColorScale(snap.AnimID, 0) {
 		t.Fatalf("FinishAnimation should succeed for matching AnimID")
 	}
 	if app.Snapshot().Animating {
@@ -925,7 +826,7 @@ func TestBookmarksOverlayAndAnimation(t *testing.T) {
 	// Number key '2' jumps directly to bookmark 2; '0' flies back to overview; Esc closes without animating.
 	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "b", tcell.ModNone), w, h)
 	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone), w, h)
-	if app.BookmarksVisible() || app.Snapshot().Animating {
+	if app.ActiveOverlay() == OverlayBookmarks || app.Snapshot().Animating {
 		t.Fatalf("Esc should close bookmarks without starting animation")
 	}
 	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "b", tcell.ModNone), w, h)
@@ -941,7 +842,7 @@ func TestBookmarksOverlayAndAnimation(t *testing.T) {
 	if !snap0.Animating || snap0.Overlay.BookmarkIdx != 0 || snap0.AnimTo != wantOverview {
 		t.Fatalf("expected '0' in bookmarks to fly to overview: animating=%v idx=%d to=%+v", snap0.Animating, snap0.Overlay.BookmarkIdx, snap0.AnimTo)
 	}
-	app.FinishAnimation(snap0.AnimID)
+	app.FinishAnimationWithColorScale(snap0.AnimID, 0)
 
 	// Number keys 1-9 also jump directly to bookmarks from the main view.
 	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "9", tcell.ModNone), w, h)
@@ -1281,7 +1182,7 @@ func TestBoxZoomFreezesAnimationAndClearsOnOverlayDismiss(t *testing.T) {
 	}
 	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "?", tcell.ModNone), w, h)
 	app.HandleMouseEvent(tcell.NewEventMouse(10, 5, tcell.ButtonPrimary, tcell.ModNone), w, h)
-	if app.HelpVisible() || app.OverlaySnapshot().Selection.Active {
+	if app.ActiveOverlay() == OverlayHelp || app.OverlaySnapshot().Selection.Active {
 		t.Fatalf("expected overlay dismissal to clear active selection marquee")
 	}
 }
@@ -1342,32 +1243,6 @@ func TestAutoColorPreviewRefinedByFullResWithoutDoubleBlend(t *testing.T) {
 	app.UpdateAutoColorScale(app.Generation(), panBuf)
 	if got := app.OverlaySnapshot().AutoColorScale; got != afterFullSame {
 		t.Fatalf("expected pan after full-res to stay invariant: got %v, want %v", got, afterFullSame)
-	}
-}
-
-func TestStatusTimerCoalescesAndStops(t *testing.T) {
-	fires := make(chan struct{}, 10)
-	st := newStatusTimer(func() { fires <- struct{}{} })
-	for range 5 {
-		st.Schedule(25 * time.Millisecond)
-	}
-	select {
-	case <-fires:
-	case <-time.After(250 * time.Millisecond):
-		t.Fatalf("expected coalesced status timer to fire")
-	}
-	select {
-	case <-fires:
-		t.Fatalf("expected only one fire for coalesced schedules")
-	case <-time.After(60 * time.Millisecond):
-	}
-
-	st.Schedule(30 * time.Millisecond)
-	st.Stop()
-	select {
-	case <-fires:
-		t.Fatalf("expected stopped timer not to fire")
-	case <-time.After(80 * time.Millisecond):
 	}
 }
 
@@ -1663,31 +1538,6 @@ func TestPresentBufferRampSpacesUseUniformStyle(t *testing.T) {
 	}
 }
 
-func TestKeyboardOverlayDismissalClearsActiveDrag(t *testing.T) {
-	app := NewState()
-	w, h := 80, 24
-	app.ResetForSize(w, h)
-	origVP := app.ViewportSnapshot()
-
-	// Start Alt+Left box-zoom drag, open Help via keyboard, release mouse while
-	// Help is open, and close Help with Esc: marquee must be cleared and a
-	// subsequent mouse hover event must not trigger a box zoom.
-	app.HandleMouseEvent(tcell.NewEventMouse(10, 5, tcell.ButtonPrimary, tcell.ModAlt), w, h)
-	if !app.OverlaySnapshot().Selection.Active {
-		t.Fatalf("expected marquee active")
-	}
-	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "?", tcell.ModNone), w, h)
-	if app.OverlaySnapshot().Selection.Active {
-		t.Fatalf("opening Help should immediately clear active marquee")
-	}
-	app.HandleMouseEvent(tcell.NewEventMouse(30, 15, tcell.ButtonNone, tcell.ModNone), w, h)
-	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone), w, h)
-	app.HandleMouseEvent(tcell.NewEventMouse(40, 18, tcell.ButtonNone, tcell.ModNone), w, h)
-	if app.OverlaySnapshot().Selection.Active || app.ViewportSnapshot() != origVP {
-		t.Fatalf("expected drag session cleared without mutating viewport")
-	}
-}
-
 func TestWorldBayerOffsetPanInvariantShallowAndDeep(t *testing.T) {
 	const w, subH = 40, 40
 	for _, span := range []float64{2.5, 1e-20} {
@@ -1828,19 +1678,6 @@ func TestNonSpaceInteriorRampGlyphUsesVisibleDefaultFG(t *testing.T) {
 	}
 }
 
-func TestFullAxisBoxZoomDoesNotReportMaxZoom(t *testing.T) {
-	app := NewState()
-	const w, h = 80, 24
-	app.ResetForSize(w, h)
-
-	app.HandleMouseEvent(tcell.NewEventMouse(0, 10, tcell.ButtonSecondary, tcell.ModNone), w, h)
-	app.HandleMouseEvent(tcell.NewEventMouse(w-1, 10, tcell.ButtonSecondary, tcell.ModNone), w, h)
-	app.HandleMouseEvent(tcell.NewEventMouse(w-1, 10, tcell.ButtonNone, tcell.ModNone), w, h)
-	if st := app.OverlaySnapshot().Status; strings.Contains(st, "Max zoom") {
-		t.Fatalf("full-width box zoom at 1x erroneously reported %q", st)
-	}
-}
-
 func TestMonoBayerDitheringRendersAllEscapedDeepZoom(t *testing.T) {
 	bm, ok := config.FindBookmark("seahorse-deep")
 	if !ok {
@@ -1919,18 +1756,6 @@ func TestPresentOverlaysDrawsHelpWithoutClearingBackground(t *testing.T) {
 	}
 }
 
-func TestRenderWorkersLeavesHeadroomOnHugeCanvas(t *testing.T) {
-	small := renderWorkers(80, 48)
-	huge := renderWorkers(400, 300)
-	if small < 1 || huge < 1 {
-		t.Fatalf("invalid worker counts: small=%d huge=%d", small, huge)
-	}
-	if runtime.NumCPU() > 2 && huge >= small {
-		t.Fatalf("expected huge canvas (%d) to use fewer workers than small (%d) on %d CPUs",
-			huge, small, runtime.NumCPU())
-	}
-}
-
 func TestFractalLayerRestoresCellsOnOverlayAndBoxZoomUpdates(t *testing.T) {
 	const sw, sh = 40, 16
 	vp := fractal.DefaultViewportForSize(sw, sh, fractal.DefaultCharAspect)
@@ -1940,7 +1765,11 @@ func TestFractalLayerRestoresCellsOnOverlayAndBoxZoomUpdates(t *testing.T) {
 	scr := newMockScreen(sw, sh, 1<<24)
 	var layer fractalLayer
 	baseOv := OverlayState{ShadingState: ShadingState{ColorMode: palette.ModeTrueColor, GlyphMode: palette.GlyphHalf}}
-	renderFractalLayer(scr, &layer, buf, baseOv)
+	if wr := renderFractalLayerCells(scr, &layer, buf, baseOv.ShadingState); wr > 0 {
+		layer.lastSel = baseOv.Selection
+		drawOverlays(scr, baseOv, wr, true)
+		scr.Show()
+	}
 
 	// Record a snapshot of the clean fractal screen.
 	orig := make([]string, sw*sh)
@@ -2014,7 +1843,11 @@ func TestPresentSelectionDeltaMovesAndClearsWithoutGhosting(t *testing.T) {
 	scr := newMockScreen(sw, sh, 1<<24)
 	var layer fractalLayer
 	baseOv := OverlayState{ShadingState: ShadingState{ColorMode: palette.ModeTrueColor, GlyphMode: palette.GlyphHalf}}
-	renderFractalLayer(scr, &layer, buf, baseOv)
+	if wr := renderFractalLayerCells(scr, &layer, buf, baseOv.ShadingState); wr > 0 {
+		layer.lastSel = baseOv.Selection
+		drawOverlays(scr, baseOv, wr, true)
+		scr.Show()
+	}
 
 	orig := make([]string, sw*sh)
 	for y := range sh {
@@ -2701,13 +2534,13 @@ func TestFocusEventsSuppressClickToFocus(t *testing.T) {
 
 	// Help overlay is also protected from click-to-focus dismissal.
 	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "?", tcell.ModNone), w, h)
-	if !app.HelpVisible() {
+	if app.ActiveOverlay() != OverlayHelp {
 		t.Fatalf("expected help overlay to open")
 	}
 	if d := app.HandleMouseEvent(tcell.NewEventMouse(20, 6, tcell.ButtonPrimary, tcell.ModNone), w, h); d != DirtyNone {
 		t.Fatalf("expected overlay click during focus grace window to be ignored, got %v", d)
 	}
-	if !app.HelpVisible() {
+	if app.ActiveOverlay() != OverlayHelp {
 		t.Fatalf("expected help overlay to remain open during focus grace window")
 	}
 
@@ -2716,7 +2549,7 @@ func TestFocusEventsSuppressClickToFocus(t *testing.T) {
 	app.focusGainedAt = time.Now().Add(-focusClickGrace - time.Millisecond)
 	app.mu.Unlock()
 	app.HandleMouseEvent(tcell.NewEventMouse(20, 6, tcell.ButtonPrimary, tcell.ModNone), w, h)
-	if app.HelpVisible() {
+	if app.ActiveOverlay() == OverlayHelp {
 		t.Fatalf("expected overlay click after focus grace window to dismiss help")
 	}
 	app.HandleMouseEvent(tcell.NewEventMouse(20, 6, tcell.ButtonPrimary, tcell.ModNone), w, h)

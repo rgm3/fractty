@@ -13,12 +13,22 @@ import (
 	"github.com/rgm3/fractty/internal/config"
 )
 
+func screenRow(scr *mockScreen, y int) string {
+	var sb strings.Builder
+	w, _ := scr.Size()
+	for x := range w {
+		ch, _, _ := scr.Get(x, y)
+		sb.WriteString(ch)
+	}
+	return sb.String()
+}
+
 func TestOverlayKindTransitions(t *testing.T) {
 	app := NewState()
 	const w, h = 80, 24
 
-	if got := app.ActiveOverlay(); got != OverlayNone || app.HelpVisible() || app.BookmarksVisible() {
-		t.Fatalf("initial overlay = %v (help=%v bookmarks=%v), want OverlayNone", got, app.HelpVisible(), app.BookmarksVisible())
+	if got := app.ActiveOverlay(); got != OverlayNone {
+		t.Fatalf("initial overlay = %v, want OverlayNone", got)
 	}
 
 	// Start a box-zoom drag; opening an overlay must clear the active drag.
@@ -28,7 +38,7 @@ func TestOverlayKindTransitions(t *testing.T) {
 	}
 
 	dirty, quit := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "?", tcell.ModNone), w, h)
-	if dirty != DirtyChrome || quit || app.ActiveOverlay() != OverlayHelp || !app.HelpVisible() || app.BookmarksVisible() {
+	if dirty != DirtyChrome || quit || app.ActiveOverlay() != OverlayHelp {
 		t.Fatalf("after '?': dirty=%v quit=%v overlay=%v", dirty, quit, app.ActiveOverlay())
 	}
 	if app.ChromeSnapshot().Selection.Active {
@@ -37,7 +47,7 @@ func TestOverlayKindTransitions(t *testing.T) {
 
 	// Switch directly from Help -> Bookmarks via 'b'.
 	dirty, quit = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "b", tcell.ModNone), w, h)
-	if dirty != DirtyChrome || quit || app.ActiveOverlay() != OverlayBookmarks || app.HelpVisible() || !app.BookmarksVisible() {
+	if dirty != DirtyChrome || quit || app.ActiveOverlay() != OverlayBookmarks {
 		t.Fatalf("after 'b' from help: dirty=%v quit=%v overlay=%v", dirty, quit, app.ActiveOverlay())
 	}
 
@@ -227,16 +237,6 @@ func TestDrawListModalScrollsOnShortScreen(t *testing.T) {
 		}
 	}
 
-	rowText := func(scr *mockScreen, y int) string {
-		var sb strings.Builder
-		w, _ := scr.Size()
-		for x := range w {
-			ch, _, _ := scr.Get(x, y)
-			sb.WriteString(ch)
-		}
-		return sb.String()
-	}
-
 	// Screen height 8 -> x0=1, y0=0, w=46, h=8, visible=5 item rows (rows 1..5), right border at x=46.
 	const sw, sh = 50, 8
 	const rightBorderX = 46
@@ -250,15 +250,15 @@ func TestDrawListModalScrollsOnShortScreen(t *testing.T) {
 		SelectedIdx: 0,
 		BoxW:        46,
 		LabelWidth:  10,
-	}, 1)
+	}, 1, defaultOverlayTheme)
 	if ch, _, _ := scr.Get(rightBorderX, 1); ch == "▲" {
 		t.Fatalf("unexpected up indicator at top of list")
 	}
 	if ch, _, _ := scr.Get(rightBorderX, 5); ch != "▼" {
 		t.Fatalf("expected down indicator '▼' at (%d,5), got %q", rightBorderX, ch)
 	}
-	if !strings.Contains(rowText(scr, 1), "▸ 0") || !strings.Contains(rowText(scr, 1), "Item00") {
-		t.Fatalf("row 1 = %q, expected selected Item00", rowText(scr, 1))
+	if !strings.Contains(screenRow(scr, 1), "▸ 0") || !strings.Contains(screenRow(scr, 1), "Item00") {
+		t.Fatalf("row 1 = %q, expected selected Item00", screenRow(scr, 1))
 	}
 
 	// Selection in middle (5): window [3..7], both ▲ and ▼ shown, Item05 centered on row 3.
@@ -270,21 +270,21 @@ func TestDrawListModalScrollsOnShortScreen(t *testing.T) {
 		SelectedIdx: 5,
 		BoxW:        46,
 		LabelWidth:  10,
-	}, 1)
+	}, 1, defaultOverlayTheme)
 	if ch, _, _ := scr.Get(rightBorderX, 1); ch != "▲" {
 		t.Fatalf("expected up indicator '▲' at (%d,1), got %q", rightBorderX, ch)
 	}
 	if ch, _, _ := scr.Get(rightBorderX, 5); ch != "▼" {
 		t.Fatalf("expected down indicator '▼' at (%d,5), got %q", rightBorderX, ch)
 	}
-	if !strings.Contains(rowText(scr, 1), "Item03") {
-		t.Fatalf("row 1 = %q, expected Item03 at top of centered window", rowText(scr, 1))
+	if !strings.Contains(screenRow(scr, 1), "Item03") {
+		t.Fatalf("row 1 = %q, expected Item03 at top of centered window", screenRow(scr, 1))
 	}
-	if !strings.Contains(rowText(scr, 3), "▸ 5") || !strings.Contains(rowText(scr, 3), "Item05") {
-		t.Fatalf("row 3 = %q, expected centered selected Item05", rowText(scr, 3))
+	if !strings.Contains(screenRow(scr, 3), "▸ 5") || !strings.Contains(screenRow(scr, 3), "Item05") {
+		t.Fatalf("row 3 = %q, expected centered selected Item05", screenRow(scr, 3))
 	}
-	if !strings.Contains(rowText(scr, 5), "Item07") {
-		t.Fatalf("row 5 = %q, expected Item07 at bottom of centered window", rowText(scr, 5))
+	if !strings.Contains(screenRow(scr, 5), "Item07") {
+		t.Fatalf("row 5 = %q, expected Item07 at bottom of centered window", screenRow(scr, 5))
 	}
 
 	// Selection at bottom (9): window [5..9], up indicator only.
@@ -296,15 +296,15 @@ func TestDrawListModalScrollsOnShortScreen(t *testing.T) {
 		SelectedIdx: 9,
 		BoxW:        46,
 		LabelWidth:  10,
-	}, 1)
+	}, 1, defaultOverlayTheme)
 	if ch, _, _ := scr.Get(rightBorderX, 1); ch != "▲" {
 		t.Fatalf("expected up indicator '▲' at (%d,1), got %q", rightBorderX, ch)
 	}
 	if ch, _, _ := scr.Get(rightBorderX, 5); ch == "▼" {
 		t.Fatalf("unexpected down indicator at bottom of list")
 	}
-	if !strings.Contains(rowText(scr, 5), "▸ 9") || !strings.Contains(rowText(scr, 5), "Item09") {
-		t.Fatalf("row 5 = %q, expected selected Item09", rowText(scr, 5))
+	if !strings.Contains(screenRow(scr, 5), "▸ 9") || !strings.Contains(screenRow(scr, 5), "Item09") {
+		t.Fatalf("row 5 = %q, expected selected Item09", screenRow(scr, 5))
 	}
 }
 
@@ -364,21 +364,77 @@ func TestDrawBookmarksOverlayFitsAllDescriptions(t *testing.T) {
 	const sw, sh = 80, 24
 	scr := newMockScreen(sw, sh, 256)
 	scr.Clear()
-	drawBookmarksOverlay(scr, 0, 1)
+	drawBookmarksOverlay(scr, 0, 1, defaultOverlayTheme)
 
 	for i, bm := range config.BuiltinBookmarks {
-		y := 2 + i // y0=1, top border at row 1, items start at row 2
-		var row strings.Builder
-		for x := range sw {
-			ch, _, _ := scr.Get(x, y)
-			row.WriteString(ch)
-		}
-		text := row.String()
+		text := screenRow(scr, 2+i) // y0=1, top border at row 1, items start at row 2
 		if !strings.Contains(text, bm.Name) {
 			t.Fatalf("bookmark %d row %q missing name %q", i, text, bm.Name)
 		}
 		if !strings.Contains(text, bm.Desc) {
 			t.Fatalf("bookmark %d row %q clipped description %q", i, text, bm.Desc)
 		}
+	}
+}
+
+func TestSmallTerminalHelpScrollCompactOverlaysAndNarrowHUD(t *testing.T) {
+	// 80x12: Help scrolls and shows ▲/▼ indicators.
+	app := NewState()
+	app.ResetForSize(80, 12)
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "?", tcell.ModNone), 80, 12)
+	scr := newMockScreen(80, 12, 256)
+	scr.Clear()
+	drawHelpOverlay(scr, app.ChromeSnapshot().HelpScroll, 1, defaultOverlayTheme)
+	if !strings.Contains(screenRow(scr, 0), "fractty Help") {
+		t.Fatalf("expected title in top border, got %q", screenRow(scr, 0))
+	}
+	if ch, _, _ := scr.Get(13+54-1, 9); ch != "▼" {
+		t.Fatalf("expected down indicator '▼' on 80x12 Help overlay, got %q", ch)
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyEnd, "", tcell.ModNone), 80, 12)
+	if app.ChromeSnapshot().HelpScroll <= 0 {
+		t.Fatal("expected End in Help to scroll down on 80x12")
+	}
+	scr.Clear()
+	drawHelpOverlay(scr, app.ChromeSnapshot().HelpScroll, 1, defaultOverlayTheme)
+	if ch, _, _ := scr.Get(13+54-1, 1); ch != "▲" {
+		t.Fatalf("expected up indicator '▲' after scrolling Help to bottom, got %q", ch)
+	}
+	if !strings.Contains(screenRow(scr, 9), "Quit") {
+		t.Fatalf("expected bottom row to show Quit entry, got %q", screenRow(scr, 9))
+	}
+
+	// 15x15: Help and Bookmarks render compact borderless views; HUD shows zoom only.
+	small := NewState()
+	small.ResetForSize(15, 15)
+	small.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, " ", tcell.ModNone), 15, 15)
+	if want := small.ViewportSnapshot().FormatZoom(); small.ChromeSnapshot().HUD != want {
+		t.Fatalf("15x15 HUD = %q, want %q", small.ChromeSnapshot().HUD, want)
+	}
+	small.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "b", tcell.ModNone), 15, 15)
+	if small.ActiveOverlay() != OverlayBookmarks {
+		t.Fatalf("expected compact Bookmarks overlay to open on 15x15")
+	}
+	scr15 := newMockScreen(15, 15, 256)
+	scr15.Clear()
+	drawBookmarksOverlay(scr15, 0, 1, defaultOverlayTheme)
+	if !strings.Contains(screenRow(scr15, 0), "overview") {
+		t.Fatalf("expected compact bookmarks row 0 to show overview, got %q", screenRow(scr15, 0))
+	}
+	scr15.Clear()
+	drawHelpOverlay(scr15, 0, 1, defaultOverlayTheme)
+	if ch, _, _ := scr15.Get(14, 14); ch != "▼" {
+		t.Fatalf("expected down indicator '▼' on 15x15 compact Help, got %q", ch)
+	}
+
+	// Tiny unusable pane (< 10x3): refuses overlay and flashes status instead of trapping keys.
+	tiny := NewState()
+	tiny.ResetForSize(8, 2)
+	tiny.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "?", tcell.ModNone), 8, 2)
+	if tiny.ActiveOverlay() != OverlayNone {
+		t.Fatalf("expected Help overlay refused on 8x2, got %v", tiny.ActiveOverlay())
+	}
+	if got := tiny.ChromeSnapshot().Status; got != "Too small" {
+		t.Fatalf("status on 8x2 Help = %q, want %q", got, "Too small")
 	}
 }

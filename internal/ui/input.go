@@ -237,10 +237,31 @@ func (s *State) handleOverlayKeyLocked(ev *tcell.EventKey, w, h int) (DirtyFlags
 }
 
 func (s *State) handleHelpKeyLocked(ev *tcell.EventKey) (DirtyFlags, bool) {
+	page := max(helpVisibleRows(s.scrW, s.scrH)-1, 1)
+	scrollBy := func(delta int) DirtyFlags {
+		next := clampHelpScroll(s.helpScroll+delta, s.scrW, s.scrH)
+		if next == s.helpScroll {
+			return DirtyNone
+		}
+		s.helpScroll = next
+		return DirtyChrome
+	}
 	switch ev.Key() {
 	case tcell.KeyEscape, tcell.KeyBackspace, tcell.KeyEnter:
 		s.openOverlayLocked(OverlayNone)
 		return DirtyChrome, false
+	case tcell.KeyUp:
+		return scrollBy(-1), false
+	case tcell.KeyDown:
+		return scrollBy(1), false
+	case tcell.KeyPgUp:
+		return scrollBy(-page), false
+	case tcell.KeyPgDn:
+		return scrollBy(page), false
+	case tcell.KeyHome:
+		return scrollBy(-len(helpEntries)), false
+	case tcell.KeyEnd:
+		return scrollBy(len(helpEntries)), false
 	case tcell.KeyRune:
 		if ev.Modifiers()&tcell.ModCtrl != 0 {
 			return DirtyNone, false
@@ -249,6 +270,10 @@ func (s *State) handleHelpKeyLocked(ev *tcell.EventKey) (DirtyFlags, bool) {
 		case "?", "h", "H", " ":
 			s.openOverlayLocked(OverlayNone)
 			return DirtyChrome, false
+		case "k":
+			return scrollBy(-1), false
+		case "j":
+			return scrollBy(1), false
 		case "b", "B":
 			s.openOverlayLocked(OverlayBookmarks)
 			return DirtyChrome, false
@@ -515,13 +540,13 @@ func (s *State) handleDragMouseLocked(x, y, w, h int, buttons tcell.ButtonMask, 
 			}
 			return DirtyNone
 		}
-		return s.startClickZoomAnimLocked(d.anchorVP.CenterAndZoom(x, y, w, h, 1.0/clickZoomFactor), "Max zoom reached (double-double limit)")
+		return s.startClickZoomAnimLocked(d.anchorVP.CenterAndZoom(x, y, w, h, 1.0/clickZoomFactor), "Max zoom")
 
 	case dragBoxPrimary:
 		if moved {
 			return s.applyBoxZoomLocked(d.anchorVP, d.startX, d.startY, x, y, w, h)
 		}
-		return s.startClickZoomAnimLocked(d.anchorVP.CenterAndZoom(x, y, w, h, 1.0/clickZoomFactor), "Max zoom reached (double-double limit)") | DirtyChrome
+		return s.startClickZoomAnimLocked(d.anchorVP.CenterAndZoom(x, y, w, h, 1.0/clickZoomFactor), "Max zoom") | DirtyChrome
 
 	case dragBoxSecondary:
 		if moved {
