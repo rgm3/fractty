@@ -263,6 +263,16 @@ func (s *State) setGlyphModeLocked(g palette.GlyphMode) {
 
 func (s *State) setColorModeLocked(m palette.ColorMode) {
 	s.caps.ColorMode = m
+	switch m {
+	case palette.ModeTrueColor:
+		s.caps.Colors = 1 << 24
+	case palette.Mode256:
+		s.caps.Colors = 256
+	case palette.ModeMono:
+		s.caps.Colors = 1
+	default:
+		s.caps.Colors = 16
+	}
 	s.colorMode.Store(uint32(m))
 }
 
@@ -390,12 +400,16 @@ func (s *State) ApplyStartupOptions(w, h int, opts config.Options) {
 		s.setManualMaxIterLocked(fractal.ClampManualMaxIter(opts.IterOverride))
 	}
 	s.background = opts.Background
-	if opts.HasDitherMode && s.caps.ColorMode != palette.ModeTrueColor {
-		s.ditherMode = opts.DitherMode
-	}
 	if opts.HasGlyphMode {
 		s.setGlyphModeLocked(opts.GlyphMode)
 		s.customGlyphs = opts.CustomGlyphs
+	}
+	if opts.HasDitherMode && s.caps.ColorMode != palette.ModeTrueColor {
+		if opts.DitherMode == palette.DitherMix && (s.caps.ColorMode == palette.ModeMono || !s.glyphMode.IsRamp()) {
+			s.ditherMode = palette.DefaultDitherForMode(s.caps.ColorMode)
+		} else {
+			s.ditherMode = opts.DitherMode
+		}
 	}
 	s.invert = opts.Invert
 	s.gen.Add(1)
@@ -404,8 +418,12 @@ func (s *State) ApplyStartupOptions(w, h int, opts config.Options) {
 
 // AdjustForResize updates the viewport aspect ratio when the terminal is resized.
 func (s *State) AdjustForResize(w, h int) {
+	if w <= 0 || h <= 0 {
+		return
+	}
 	s.mu.Lock()
 	s.setSizeLocked(w, h)
+	s.drag = dragSession{}
 	if !s.userMoved {
 		s.vp = fractal.DefaultViewportForSize(w, h, s.charAspect)
 	} else {
@@ -414,7 +432,11 @@ func (s *State) AdjustForResize(w, h int) {
 	if s.animActive {
 		s.animFrom = s.animFrom.WithAspect(w, h, s.charAspect)
 		s.animOverview = s.animOverview.WithAspect(w, h, s.charAspect)
-		s.animTo = s.animTo.WithAspect(w, h, s.charAspect)
+		if s.animToDefault {
+			s.animTo = fractal.DefaultViewportForSize(w, h, s.charAspect)
+		} else {
+			s.animTo = s.animTo.WithAspect(w, h, s.charAspect)
+		}
 	}
 	s.gen.Add(1)
 	s.mu.Unlock()

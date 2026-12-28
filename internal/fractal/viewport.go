@@ -281,18 +281,21 @@ func (v Viewport) CellToComplexDD(x, y, w, h int) (DD, DD) {
 }
 
 func (v Viewport) clampedScale(scale float64) float64 {
-	if scale <= 0 {
+	if scale <= 0 || scale == 1.0 || v.SpanX <= 0 || v.SpanY <= 0 {
 		return 1.0
 	}
-	newW := v.SpanX * scale
-	newH := v.SpanY * scale
-	if newW < MinViewportSpan || newH < MinViewportSpan {
+	if scale < 1.0 {
+		minScale := max(MinViewportSpan/v.SpanX, MinViewportSpan/v.SpanY)
+		if minScale >= 1.0 {
+			return 1.0
+		}
+		return max(scale, minScale)
+	}
+	maxScale := min(MaxViewportSpan/v.SpanX, MaxViewportSpan/v.SpanY)
+	if maxScale <= 1.0 {
 		return 1.0
 	}
-	if newW > MaxViewportSpan || newH > MaxViewportSpan {
-		return 1.0
-	}
-	return scale
+	return min(scale, maxScale)
 }
 
 // ZoomAtCenter scales the viewport around its center. scale < 1 zooms in, scale > 1 zooms out.

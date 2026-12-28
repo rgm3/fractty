@@ -17,7 +17,7 @@ resolution across `16-color`, `256-color`, and `truecolor` terminals.
 | Color mode | Default glyphs | Default dither | Default palette | Why |
 | --- | --- | --- | --- | --- |
 | `truecolor` (24-bit) | `quad` (`▟`, 2×2) | `none` | random non-grayscale | Full 24-bit gradients need no dithering; 2×2 blocks double horizontal sharpness for filaments and boundaries. |
-| `256-color` | `quad` (`▟`, 2×2) | `bayer` | random non-grayscale | 22–50 stop ramps (auto-quantized from truecolor stops, except 15-stop `ANSI16`) + Bayer smooth gradients while quadrants sharpen curves. |
+| `256-color` | `quad` (`▟`, 2×2) | `bayer` | random non-grayscale | Multi-stop auto-quantized ramps + Bayer smooth gradients while quadrants sharpen curves. |
 | `16-color` | `half` (`▄`, 1×2) | `bayer` | `ANSI16` | 16-color palettes have coarse transitions; half-blocks avoid harsh quantized quadrant cutoffs while Bayer maximizes tonal density. |
 | `mono` | `ascii` (density ramp) | `bayer` | n/a (plain text) | Teletype style output with no ANSI color escapes; Bayer dithers `half`/`quad`/`braille` escape gradients (`none` for a binary silhouette mask). |
 
@@ -26,18 +26,19 @@ Both flags default to `auto` and resolve from the active `palette.ColorMode`:
 - `--color auto|mono|16|256|truecolor`
 - `--glyphs auto|half|quad|braille|ascii|ascii-fine|"[...]"` (keys `g` / `G`)
   - `ascii`: classic 10-char ramp (` .:-=+*#%@`) with black `bg`.
-  - `ascii-fine`: 70-char Paul Bourke ramp with a subtly dimmed `bg` (20% of `fg`) in truecolor for a soft glow.
+  - `ascii-fine`: 70-char Paul Bourke ramp with a subtly dimmed `bg` in truecolor for a soft glow.
 - `--dither auto|none|bayer|mix` (keys `d` / `D`)
   - `none`: nearest ramp stop (keeps palette stops at dense deep-zoom edges without erasing filaments).
   - `bayer`: 8×8 world-anchored ordered dither (edge-shade dropout is skipped on ramp glyphs so text ramps keep 100% character coverage).
   - `mix`: in-cell glyph-density blend between adjacent ramp stops (available for `ascii`, `ascii-fine`, and custom ramps in 16- and 256-color modes).
 - `--invert` (keys `i` / `I`) — flips polarity: reverses both interior and exterior density on ramps (`t = 1 - t`), swaps `fg`/`bg` with `1 - frac` (and white interior) in `mix` mode, or flips cell `fg`/`bg` polarity on block glyphs.
 
-Bracketed custom ramps (e.g., `--glyphs "[ .:*]"` or `--glyphs "[.oO*0]"`)
-map clamped `log₂(smooth+1) / log₂(maxIter+1)` from sparse/exterior to
-dense/interior, with `\]` and `\\` escapes supported inside the brackets.
-A 2-character ramp (e.g., `--glyphs "[ *]"`) acts as a binary mask where the
-first character is exterior and the second is interior (flipped by `--invert`).
+Bracketed custom ramps (e.g., `--glyphs "[ .:*]"`, `--glyphs "[.oO*0]"`)
+map normalized `log₂(smooth+1)` across the frame's escape range (falling back to
+`maxIter` when too few pixels escape) from sparse/exterior to dense/interior,
+with `\]` and `\\` escapes supported inside the brackets. A 2-character ramp
+(e.g., `--glyphs "[ *]"`) acts as a binary mask where the first character is
+exterior and the second is interior (flipped by `--invert`).
 
 ## Algorithms
 
@@ -58,9 +59,10 @@ against a tiling 8×8 threshold matrix `bayer8x8[y&7][x&7]`:
   staying compact enough to resolve cleanly at terminal cell counts.
 - **Edge-shade dithering first (block glyphs only):** On `half`/`quad`/`braille`,
   distance-estimator shading (`EdgeShade`) is thresholded against an uncorrelated
-  Bayer threshold toward `color.Default` *before* picking a ramp stop. On ramp
-  glyphs (`ascii`, `ascii-fine`, `custom`), edge-shade dropout is skipped so
-  dense deep zooms do not drop ~45% of character cells to blanks.
+  Bayer threshold toward `color.Default` *before* picking a ramp stop, preserving
+  partial coverage along thin filaments. On ramp glyphs (`ascii`, `ascii-fine`,
+  `custom`), edge-shade dropout is skipped so dense deep zooms do not drop
+  character cells to blanks.
 
 ### 2. World-Space Anchoring for Pan Stability (`internal/ui/present.go`)
 
@@ -80,16 +82,12 @@ In 3D, Pope approximated this with `DitherOffset = ScreenSize * CameraRotation /
 different rates. On `fractty`'s flat 2D complex plane there is no depth
 parallax, so the offset is exact for translation:
 
-```go
-rem := math.Remainder(coord.Hi, 8*dx) + math.Remainder(coord.Lo, 8*dx)
-```
-
-`worldBayerOffset` reduces both `Hi` and `Lo` limbs of `SubpixelFracXToRealDD(0, w)`
-and `SubpixelFracYToImagDD(0, h)` modulo the exact power-of-two period `8 * step`
-before dividing by `step` and wrapping with `& 7`, preserving pan-stable offsets
-all the way down to `1e-28` double-double zooms without `int64` overflow. Zooming
-still changes scale, so the pattern re-anchors cleanly at each zoom level;
-panning at a fixed zoom is completely static.
+`worldBayerOffset` reduces both `Hi` and `Lo` limbs of the viewport's top-left
+subpixel coordinate modulo the exact power-of-two period `8 * step` before
+dividing by `step` and wrapping with `& 7`. This preserves pan-stable offsets
+across the full double-double zoom range without `int64` overflow. Zooming still
+changes scale, so the pattern re-anchors cleanly at each zoom level; panning at
+a fixed zoom is completely static.
 
 ### 3. 2×2 Quadrant Block Fitting (`QuadrantBlockCell`)
 
@@ -122,7 +120,7 @@ colors can appear together on screen.
 ### 5. Auto-Generated `Mode256` Ramps (`internal/palette/palette.go`)
 
 All built-in palettes except `ANSI16` generate their `ramp256` table at init
-time by sampling 512 points along their truecolor `stopsRGB`/`stopsHSV` curve,
+time by densely sampling their truecolor `stopsRGB`/`stopsHSV` curve,
 quantizing each sample to the nearest xterm-256 index (`16..231` 6×6×6 cube or
 `232..255` 24-step gray ramp) in linear RGB, and deduplicating consecutive
 repeats (including the wrap-around duplicate). Every adjacent pair in `ramp256`
@@ -142,8 +140,8 @@ inverted); when inverted, exterior cells swap `bg`/`fg` and flip `frac = 1 - fra
 
 ### Why dithering is a no-op in truecolor
 24-bit RGB already provides 16.7M colors alongside continuous smooth escape
-interpolation and 2×2 edge supersampling, so there is no quantization banding
-left for dithering to hide.
+interpolation and Quincunx edge anti-aliasing, so there is no quantization
+banding left for dithering to hide.
 
 In truecolor `pixelColor` always routes `ModeTrueColor` through `bufferPixelColor`, so
 `none` and `bayer` produce identical supersampled output.

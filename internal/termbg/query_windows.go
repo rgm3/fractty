@@ -84,7 +84,7 @@ func query(timeout time.Duration) ([]byte, error) {
 	deadline := time.Now().Add(timeout)
 	var reply []byte
 	recs := make([]inputRecord, 64)
-	for !hasDA1Reply(reply) {
+	for !hasDA1Reply(reply) && len(reply) < maxReplyBytes {
 		rem := time.Until(deadline)
 		if rem <= 0 {
 			return reply, windows.WAIT_TIMEOUT
@@ -101,8 +101,14 @@ func query(timeout time.Duration) ([]byte, error) {
 			return reply, err
 		}
 		for _, r := range recs[:n] {
+			if len(reply) >= maxReplyBytes {
+				break
+			}
 			if r.eventType == keyEvent && r.keyDown != 0 && r.unicodeChar != 0 && r.unicodeChar < 0x80 {
 				for range max(r.repeatCount, 1) {
+					if len(reply) >= maxReplyBytes {
+						break
+					}
 					reply = append(reply, byte(r.unicodeChar))
 				}
 			}

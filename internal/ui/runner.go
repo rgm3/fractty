@@ -519,7 +519,7 @@ func (u *uiPresenter) handleEvent(ev tcell.Event) (DirtyFlags, bool) {
 		return u.app.HandleFocusEvent(ev), false
 	case *tcell.EventResize:
 		u.s.Sync()
-		w, h := ev.Size()
+		w, h := u.s.Size()
 		u.app.AdjustForResize(w, h)
 		u.layer.valid = false
 		return DirtyView | DirtyShading | DirtyChrome, false
@@ -925,8 +925,9 @@ func (c *computeWorker) renderStaticFrame(snap RenderSnapshot, w, subH int) bool
 		}
 	}
 
+	workers := renderWorkers(c.curBuf.W, c.curBuf.H)
 	if isPreviewBoost || shouldHalfResPreview(c.curBuf) {
-		if ok, coarseComputed := fractal.CoarsePreview(c.curBuf, nil, isCancelled); ok && !isCancelled() {
+		if ok, coarseComputed := fractal.CoarsePreview(c.curBuf, workers, isCancelled); ok && !isCancelled() {
 			c.curBuf.MarkFullDirty()
 			c.curBufComputed += coarseComputed
 			c.app.UpdateAutoColorScalePreview(snap.Generation, c.curBuf)
@@ -940,7 +941,6 @@ func (c *computeWorker) renderStaticFrame(snap RenderSnapshot, w, subH int) bool
 		}
 	}
 
-	workers := renderWorkers(c.curBuf.W, c.curBuf.H)
 	completed, computed := fractal.RefineBufferParallel(c.curBuf, workers, progressivePublish, isCancelled)
 	c.curBufComputed += computed
 	if completed {
@@ -956,7 +956,9 @@ func (c *computeWorker) renderStaticFrame(snap RenderSnapshot, w, subH int) bool
 	if completed && !isCancelled() {
 		scaleChanged := c.app.UpdateAutoColorScale(snap.Generation, c.curBuf)
 		if computed > 0 || scaleChanged || c.frames.Version() == 0 {
-			c.publish(c.curBuf, true)
+			if c.frames.publish(c.curBuf, true) || scaleChanged {
+				c.notifyUI()
+			}
 		}
 	}
 	if completed && !c.curBuf.SSDone && !isCancelled() {

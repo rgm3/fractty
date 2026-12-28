@@ -785,3 +785,32 @@ func TestParallelFloodFillWithoutNewEvalsFlushesDirty(t *testing.T) {
 		t.Fatalf("expected dirty flush when tile interiors flood-fill with computed=0, got %d flushes", flushes)
 	}
 }
+
+func TestClampedScaleAllowsZoomBackFromAspectOverflow(t *testing.T) {
+	// Wide terminal at max zoom-out can leave SpanX > MaxViewportSpan; zooming
+	// back in must still be allowed while zooming further out stays blocked.
+	wide := NewViewportCenter(DDFromFloat(0), DDFromFloat(0), MaxViewportSpan*1.5, MaxViewportSpan)
+	if got := wide.ZoomAtCenter(2.0); got.SpanY != wide.SpanY {
+		t.Fatalf("expected zoom-out at MaxViewportSpan to be blocked, got SpanY=%v", got.SpanY)
+	}
+	if got := wide.ZoomAtCenter(0.5); got.SpanY >= wide.SpanY {
+		t.Fatalf("expected zoom-in when SpanX > MaxViewportSpan to succeed, got SpanY=%v (was %v)", got.SpanY, wide.SpanY)
+	}
+
+	// Narrow terminal at min zoom can leave SpanX < MinViewportSpan; zooming
+	// back out must still be allowed while zooming further in stays blocked.
+	narrow := NewViewportCenter(DDFromFloat(0), DDFromFloat(0), MinViewportSpan*0.5, MinViewportSpan)
+	if got := narrow.ZoomAtCenter(0.5); got.SpanY != narrow.SpanY {
+		t.Fatalf("expected zoom-in at MinViewportSpan to be blocked, got SpanY=%v", got.SpanY)
+	}
+	if got := narrow.ZoomAtCenter(2.0); got.SpanY <= narrow.SpanY {
+		t.Fatalf("expected zoom-out when SpanX < MinViewportSpan to succeed, got SpanY=%v (was %v)", got.SpanY, narrow.SpanY)
+	}
+
+	// Approaching the bound clamps cleanly onto MinViewportSpan instead of stopping short.
+	nearMin := NewViewportCenter(DDFromFloat(0), DDFromFloat(0), MinViewportSpan*1.2, MinViewportSpan*1.2)
+	got := nearMin.ZoomAtCenter(0.5)
+	if got.SpanY != MinViewportSpan {
+		t.Fatalf("expected clamped zoom-in to hit MinViewportSpan (%v), got %v", MinViewportSpan, got.SpanY)
+	}
+}

@@ -16,7 +16,7 @@ func TestCoarsePreviewMatchesFullRefineAndAvoidsDuplication(t *testing.T) {
 	}
 
 	buf := NewFrameBufferWithIter(w, h, vp, maxIter)
-	ok, coarseComputed := CoarsePreview(buf, nil, nil)
+	ok, coarseComputed := CoarsePreview(buf, 0, nil)
 	if !ok {
 		t.Fatal("CoarsePreview did not complete")
 	}
@@ -621,7 +621,7 @@ func TestCoarsePreviewPreservesExistingApproxNeighbors(t *testing.T) {
 	buf.Dists[1] = 4.0
 	buf.States[1] = PixelApprox
 
-	ok, _ := CoarsePreview(buf, nil, nil)
+	ok, _ := CoarsePreview(buf, 0, nil)
 	if !ok {
 		t.Fatal("CoarsePreview did not complete")
 	}
@@ -632,6 +632,16 @@ func TestCoarsePreviewPreservesExistingApproxNeighbors(t *testing.T) {
 	// Empty neighbor (0,1) should still receive the coarse splat.
 	if buf.States[buf.W] != PixelApprox {
 		t.Fatalf("expected empty neighbor (0,1) to be filled as PixelApprox, got %v", buf.States[buf.W])
+	}
+	// Stale SmoothUnresolved PixelApprox neighbor must be replaced when resolved.
+	buf2 := NewFrameBufferWithIter(8, 8, vp, 200)
+	buf2.Vals[1] = SmoothUnresolved
+	buf2.States[1] = PixelApprox
+	if ok, _ := CoarsePreview(buf2, 0, nil); !ok {
+		t.Fatal("CoarsePreview (unresolved neighbor) did not complete")
+	}
+	if buf2.Vals[1] == SmoothUnresolved {
+		t.Fatal("expected resolved CoarsePreview sample to replace stale SmoothUnresolved PixelApprox neighbor")
 	}
 }
 

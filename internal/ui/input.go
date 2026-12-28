@@ -117,7 +117,6 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 			return DirtyShading | DirtyChrome, false
 		case "g", "G":
 			oldScaleKey := s.subpixelKey.Load()
-			wasRamp := s.glyphMode.IsRamp()
 			n := palette.GlyphMode(palette.GlyphCount())
 			if s.customGlyphs == "" {
 				n-- // skip GlyphCustom when no custom ramp is configured
@@ -132,7 +131,7 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 			}
 			s.setStatusLocked(fmt.Sprintf("Glyphs: %s", s.glyphMode.Description()))
 			dirty := DirtyShading | DirtyChrome
-			if s.subpixelKey.Load() != oldScaleKey || (s.caps.ColorMode == palette.ModeTrueColor && wasRamp && !s.glyphMode.IsRamp() && s.glyphMode != palette.GlyphBraille) {
+			if s.subpixelKey.Load() != oldScaleKey {
 				dirty |= DirtyView
 			}
 			return dirty, false
@@ -398,7 +397,7 @@ func (s *State) HandleMouseEvent(ev *tcell.EventMouse, w, h int) DirtyFlags {
 		return s.handleWheelLocked(x, y, w, h, buttons, mods, ev.When())
 	}
 
-	if s.drag.mode == dragNone && buttons&(tcell.ButtonPrimary|tcell.ButtonSecondary) != 0 && s.inFocusGraceLocked(ev.When()) {
+	if s.drag.mode == dragNone && buttons&(tcell.ButtonPrimary|tcell.ButtonSecondary|tcell.ButtonMiddle) != 0 && s.inFocusGraceLocked(ev.When()) {
 		return DirtyNone
 	}
 

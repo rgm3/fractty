@@ -261,7 +261,7 @@ func RampGlyphRange(smooth float32, maxIter int, lo, hi float64, ramp []string, 
 // DitherMode selects how indexed-color terminals (16-color and 256-color)
 // quantize smooth gradients. All modes are pan-stable: each pixel depends
 // only on its world-space subpixel coordinate, never on scanline error state.
-// On truecolor terminals dithering is a no-op so 2x2 edge supersampling is
+// On truecolor terminals dithering is a no-op so Quincunx edge anti-aliasing is
 // always preserved.
 type DitherMode uint8
 

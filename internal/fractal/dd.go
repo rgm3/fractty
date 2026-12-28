@@ -142,6 +142,9 @@ func ParseDD(s string) (DD, error) {
 // Format formats a with prec digits after the decimal point, preserving all
 // ~31 significant digits of double-double precision.
 func (a DD) Format(prec int) string {
+	if math.IsNaN(a.Hi) || math.IsNaN(a.Lo) {
+		return "NaN"
+	}
 	var hi, lo, sum big.Float
 	hi.SetPrec(128).SetFloat64(a.Hi)
 	lo.SetPrec(128).SetFloat64(a.Lo)

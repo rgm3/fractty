@@ -23,6 +23,10 @@ import (
 // DefaultTimeout bounds how long Detect waits for the terminal to reply.
 const DefaultTimeout = 300 * time.Millisecond
 
+// maxReplyBytes caps how many bytes are buffered from the terminal before giving
+// up, avoiding unbounded growth if keys are held down during startup.
+const maxReplyBytes = 4096
+
 // querySeq asks for the default background color (OSC 11, ST-terminated),
 // followed by DA1 as a reply sentinel.
 const querySeq = "\x1b]11;?\x1b\\" + "\x1b[c"

@@ -110,9 +110,9 @@ func monoPixelOn(buf *fractal.FrameBuffer, i, x, y, offX, offY int, lo, hi float
 }
 
 // pixelColor returns the display color for subpixel (x, y) at linear index i.
-// Truecolor always routes through bufferPixelColor so 2x2 edge supersampling is
-// preserved regardless of DitherMode; indexed and monochrome modes apply 8x8
-// world-anchored Bayer dithering when DitherBayer is active.
+// Truecolor always routes through bufferPixelColor so Quincunx edge
+// anti-aliasing is preserved regardless of DitherMode; indexed and monochrome
+// modes apply 8x8 world-anchored Bayer dithering when DitherBayer is active.
 func pixelColor(buf *fractal.FrameBuffer, i, x, y, offX, offY int, monoLo, monoHi float64, pal palette.Palette, shading ShadingState, scale float64) color.Color {
 	if shading.ColorMode == palette.ModeMono {
 		if monoPixelOn(buf, i, x, y, offX, offY, monoLo, monoHi, shading) {
@@ -259,10 +259,10 @@ func (l *fractalLayer) restoreSelectionBorder(s tcell.Screen, sel SelectionBox) 
 	}
 	s.LockRegion(leftStart, y0, leftEnd-leftStart+1, y1-y0+1, false)
 	s.LockRegion(rightStart, y0, rightEnd-rightStart+1, y1-y0+1, false)
-	s.LockRegion(x0, y0, x1-x0+1, 1, false)
-	s.LockRegion(x0, y1, x1-x0+1, 1, false)
+	s.LockRegion(leftStart, y0, rightEnd-leftStart+1, 1, false)
+	s.LockRegion(leftStart, y1, rightEnd-leftStart+1, 1, false)
 
-	for x := x0; x <= x1; x++ {
+	for x := leftStart; x <= rightEnd; x++ {
 		l.restoreCell(s, x, y0)
 		if y1 != y0 {
 			l.restoreCell(s, x, y1)

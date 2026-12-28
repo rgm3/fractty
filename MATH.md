@@ -53,14 +53,13 @@ distance from the pixel to the set [[3]](#references):
 d ≈ |zₙ| · ln|zₙ| / |dzₙ|
 ```
 
-Pixels within a quarter pixel of the boundary are shaded toward the terminal's
-background color (detected via OSC 11 at startup or set with `--bg`, down to
-55% channel contrast on truecolor, or ANSI black on 16/256-color terminals), so
+Pixels very close to the boundary are shaded toward the terminal's background
+color (detected via OSC 11 at startup or set with `--bg` on truecolor), so
 filaments are drawn as connected dark lines without dulling deep-zoom colors. On
-truecolor terminals the same estimate also selects which pixels get Quincunx
-anti-aliasing (blending the already-computed pixel center at weight 1/2 with 4
-shared pixel corners at weight 1/8 each), and each sample is shaded before
-averaging. Tracking the derivative costs about 10% more time per pixel.
+truecolor terminals the same distance estimate also selects which pixels get
+Quincunx anti-aliasing (blending the already-computed pixel center with its 4
+shared pixel corners), and each sample is shaded before averaging. Tracking the
+derivative adds only modest overhead per iteration.
 
 ## Iteration limits
 
@@ -74,23 +73,21 @@ add pixels with a smaller font or bigger window.
 
 fractty picks the limit in two stages:
 
-1. **Base limit from effective resolution.** 500 iterations for the full view
-   on an 80x24 terminal (under 0.1% of those pixels escape later than that).
-   The limit doubles for every 10⁴× decrease in pixel size: about 1,000 at
-   10⁴× zoom, 2,000 at 10⁸×, and 4,000 at 10¹²×. A 240x70 terminal gets ~8%
-   more than an 80x24 one at the same zoom.
+1. **Base limit from effective resolution.** Starts at a modest baseline on an
+   80x24 terminal and doubles every few decades of decrease in pixel size
+   (around 500 at 1x, 1,000 at 10⁴×, 2,000 at 10⁸×, and 4,000 at 10¹²×). Larger
+   windows and smaller fonts automatically receive slightly higher limits.
 2. **Automatic boost from the rendered frame.** When a frame finishes,
-   fractty checks the escape times. Suppose more than 0.3% of pixels escaped
-   in the top quarter of the allowed range, or nothing escaped at all while
-   some orbits were still undecided. Then the escape-time distribution was cut
-   off and nearby pixels are probably misclassified. The limit doubles and the
-   frame is refined again, reusing every pixel that already escaped. The
-   boost carries over to deeper zooms and is dropped once you zoom out more
-   than 10×.
+   fractty checks how pixels terminated. If a notable share escaped near the
+   top of the allowed range, or nothing escaped at all while some orbits were
+   still undecided, the escape-time distribution was cut off and nearby pixels
+   are probably misclassified. The limit doubles and the frame is refined again,
+   reusing every pixel that already escaped. The boost carries over to deeper
+   zooms and is dropped once you zoom out by more than an order of magnitude.
 
-Automatic limits stay between 200 and 50,000. Use `--iter N` or `n` / `N`
-(10 to 50,000) to fix it by hand, and `0` (or `Home`, or any bookmark) to
-return to automatic mode.
+Automatic limits stay bounded within a safe default range (see `MinMaxIter` and
+`MaxMaxIter`). Use `--iter N` or `n` / `N` to fix the limit by hand, and `0`
+(or `Home`, or any bookmark) to return to automatic mode.
 
 ## Rendering shortcuts
 
@@ -107,8 +104,8 @@ return to automatic mode.
   no longer tell neighboring pixels apart. It allows zooms to about 10²⁸×.
 * **Progressive reuse**: pans keep already computed pixels and cached AA
   corners, zooms show an upscaled preview right away, and truecolor terminals
-  get Quincunx shared-corner anti-aliasing on edge pixels (by distance estimate
-  or sharp color change).
+  get Quincunx shared-corner anti-aliasing along boundary pixels (selected by
+  distance estimate or a set-boundary crossing).
 
 ## References
 

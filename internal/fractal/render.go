@@ -249,14 +249,18 @@ func RefineBufferParallel(buf *FrameBuffer, workers int, flush func(), isCancell
 }
 
 // CoarsePreview evaluates an aligned 2x2-strided subset of buf's exact subpixels
-// (every (2x, 2y)) using parallel Mariani-Silver subdivision, writing them into
-// buf as PixelExact and splatting non-exact neighbors as PixelApprox. Because
-// the preview samples sit on exact full-resolution pixel centers, the subsequent
-// RefineBuffer pass reuses all 25% of the preview work with zero duplication.
-// If flush is non-nil, it is invoked periodically during subdivision.
-func CoarsePreview(buf *FrameBuffer, flush func(), isCancelled func() bool) (bool, int) {
+// (every (2x, 2y)) using parallel Mariani-Silver subdivision across up to
+// workers goroutines, writing them into buf as PixelExact and splatting
+// non-exact neighbors as PixelApprox. Because the preview samples sit on exact
+// full-resolution pixel centers, the subsequent RefineBuffer pass reuses all
+// 25% of the preview work with zero duplication. Stale SmoothUnresolved
+// approximations are replaced when a boosted preview resolves them.
+func CoarsePreview(buf *FrameBuffer, workers int, isCancelled func() bool) (bool, int) {
 	if buf == nil || buf.W < 2 || buf.H < 2 {
 		return true, 0
+	}
+	if workers <= 0 {
+		workers = runtime.NumCPU()
 	}
 	cw := (buf.W + 1) / 2
 	ch := (buf.H + 1) / 2
@@ -278,7 +282,7 @@ func CoarsePreview(buf *FrameBuffer, flush func(), isCancelled func() bool) (boo
 
 	ev := newPixelEvaluator(buf)
 	ev.step = 2
-	completed, computed := refineBufferWithEvaluator(coarse, ev, runtime.NumCPU(), flush, isCancelled)
+	completed, computed := refineBufferWithEvaluator(coarse, ev, workers, nil, isCancelled)
 	if !completed {
 		return false, computed
 	}
@@ -315,7 +319,7 @@ func CoarsePreview(buf *FrameBuffer, flush func(), isCancelled func() bool) (boo
 						continue
 					}
 					nIdx := row + x
-					if buf.States[nIdx] == PixelEmpty {
+					if buf.States[nIdx] == PixelEmpty || (buf.States[nIdx] == PixelApprox && buf.Vals[nIdx] == SmoothUnresolved && v != SmoothUnresolved) {
 						buf.Vals[nIdx] = v
 						buf.Dists[nIdx] = d
 						buf.States[nIdx] = PixelApprox

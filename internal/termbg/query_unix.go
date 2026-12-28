@@ -28,8 +28,15 @@ func query(timeout time.Duration) ([]byte, error) {
 	}
 	defer term.Restore(fd, old)
 
-	if _, err := unix.Write(fd, []byte(querySeq)); err != nil {
-		return nil, err
+	for pending := []byte(querySeq); len(pending) > 0; {
+		nw, err := unix.Write(fd, pending)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		pending = pending[nw:]
 	}
 
 	deadline := time.Now().Add(timeout)
@@ -37,7 +44,7 @@ func query(timeout time.Duration) ([]byte, error) {
 	buf := make([]byte, 256)
 	pfd := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
 
-	for !hasDA1Reply(reply) {
+	for !hasDA1Reply(reply) && len(reply) < maxReplyBytes {
 		rem := time.Until(deadline)
 		if rem <= 0 {
 			return reply, os.ErrDeadlineExceeded
@@ -55,7 +62,8 @@ func query(timeout time.Duration) ([]byte, error) {
 		}
 		nr, err := unix.Read(fd, buf)
 		if nr > 0 {
-			reply = append(reply, buf[:nr]...)
+			keep := min(nr, maxReplyBytes-len(reply))
+			reply = append(reply, buf[:keep]...)
 		}
 		if errors.Is(err, unix.EINTR) {
 			continue

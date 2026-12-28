@@ -661,6 +661,15 @@ func TestMaxZoomReachedAlert(t *testing.T) {
 	app.vp = fractal.NewViewportCenter(fractal.DDFromFloat(-0.5), fractal.DDFromFloat(0.0), fractal.MinViewportSpan*1.1, fractal.MinViewportSpan*1.1)
 	app.mu.Unlock()
 
+	// First '+' clamps cleanly onto MinViewportSpan; once at the bound, '+' and
+	// WheelUp report the max-zoom alert.
+	if dirty, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "+", tcell.ModNone), w, h); dirty != (DirtyView | DirtyChrome) {
+		t.Fatalf("expected initial zoom-in to clamp to MinViewportSpan (DirtyView|DirtyChrome), got %v", dirty)
+	}
+	if vp := app.ViewportSnapshot(); vp.SpanY != fractal.MinViewportSpan {
+		t.Fatalf("expected clamped SpanY == MinViewportSpan (%v), got %v", fractal.MinViewportSpan, vp.SpanY)
+	}
+
 	dirty, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "+", tcell.ModNone), w, h)
 	if dirty != DirtyChrome {
 		t.Fatalf("expected DirtyChrome to show max zoom alert, got %v", dirty)
@@ -2548,7 +2557,7 @@ func TestPreviewAutoIterBoostDoesNotPolluteCache(t *testing.T) {
 	vp := app.ViewportSnapshot()
 	lowIter := app.Snapshot().MaxIter
 	previewBuf := fractal.NewFrameBufferWithIter(bufW, subH, vp, lowIter)
-	ok, computed := fractal.CoarsePreview(previewBuf, nil, nil)
+	ok, computed := fractal.CoarsePreview(previewBuf, 0, nil)
 	if !ok || computed == 0 {
 		t.Fatalf("CoarsePreview failed: ok=%v computed=%d", ok, computed)
 	}
@@ -2713,5 +2722,131 @@ func TestFocusEventsSuppressClickToFocus(t *testing.T) {
 	app.HandleMouseEvent(tcell.NewEventMouse(20, 6, tcell.ButtonPrimary, tcell.ModNone), w, h)
 	if d := app.HandleMouseEvent(tcell.NewEventMouse(20, 6, tcell.ButtonNone, tcell.ModNone), w, h); !d.Has(DirtyView) {
 		t.Fatalf("expected click after focus grace window to zoom, got %v", d)
+	}
+}
+
+func TestRestoreSelectionBorderWideCorners(t *testing.T) {
+	const sw, sh = 10, 5
+	scr := newMockScreen(sw, sh, 256)
+	scr.Clear()
+
+	var layer fractalLayer
+	layer.resize(sw, sh)
+	layer.wideRamp = 2
+	for y := range sh {
+		for x := 0; x < sw; x += 2 {
+			layer.set(x, y, "🌑", tcell.StyleDefault, false)
+			layer.set(x+1, y, " ", tcell.StyleDefault, true)
+		}
+	}
+	layer.valid = true
+
+	// Selection with odd left edge x0=3 (touches wide cell [2,3]) and even
+	// right edge x1=6 (touches wide cell [6,7]). Clearing must restore both
+	// outer half-cells on the top and bottom rows, not just interior rows.
+	sel := SelectionBox{Active: true, X0: 3, Y0: 1, X1: 6, Y1: 3}
+	drawSelectionBox(scr, sel, 2)
+	layer.restoreSelectionBorder(scr, sel)
+
+	for _, y := range []int{1, 2, 3} {
+		if ch, _, _ := scr.Get(2, y); ch != "🌑" {
+			t.Fatalf("row %d col 2 = %q, want restored wide glyph '🌑'", y, ch)
+		}
+		if ch, _, _ := scr.Get(6, y); ch != "🌑" {
+			t.Fatalf("row %d col 6 = %q, want restored wide glyph '🌑'", y, ch)
+		}
+	}
+}
+
+func TestRenderStaticFrameNotifiesUIWhenAutoColorScaleChangesWithoutDirtyBlocks(t *testing.T) {
+	const sw, sh = 20, 10
+	app := NewState()
+	app.SetCaps(palette.TerminalCaps{Colors: 256, ColorMode: palette.Mode256})
+	// Narrow deep-zoom viewport with a small escape spread so AutoColorScale
+	// boosts above 1.0x when UpdateAutoColorScale runs after refine.
+	app.ApplyStartupOptions(sw, sh, config.Options{
+		HasCustomCenter: true,
+		CenterRe:        fractal.DDFromFloat(-0.7436438870371587),
+		CenterIm:        fractal.DDFromFloat(0.13182590420531197),
+		Zoom:            1e4,
+		IterOverride:    1000,
+	})
+	snap := app.Snapshot()
+	sx, sy := snap.Overlay.GlyphMode.SubpixelScale()
+	bufW, subH := sw*sx, sh*sy
+
+	buf := fractal.NewFrameBufferWithIter(bufW, subH, snap.VP, snap.MaxIter)
+	fractal.RefineBuffer(buf, nil, nil)
+	buf.EnableDirtyTracking()
+	frames := &frameExchange{}
+	if !frames.publish(buf, true) {
+		t.Fatal("initial publish failed")
+	}
+	// Simulate RefineBufferParallel's final progressive flush having already
+	// published and cleared DirtyBlocks before UpdateAutoColorScale runs.
+	buf.ClearDirty()
+
+	notified := 0
+	worker := &computeWorker{
+		app:      app,
+		frames:   frames,
+		quit:     make(chan struct{}),
+		notifyUI: func() { notified++ },
+		cache:    fractal.NewFrameCache(fractal.DefaultFrameCacheBytes),
+		curBuf:   buf,
+	}
+
+	if !worker.renderStaticFrame(snap, bufW, subH) {
+		t.Fatal("renderStaticFrame did not complete")
+	}
+	if app.ShadingSnapshot().AutoColorScale <= 1.0 {
+		t.Skip("viewport spread did not trigger AutoColorScale > 1.0")
+	}
+	if notified == 0 {
+		t.Fatal("expected notifyUI() to be called when AutoColorScale changed even though frames.publish returned false")
+	}
+}
+
+func TestAdjustForResizeClearsDragGuardsZeroAndRefitsDefaultFlight(t *testing.T) {
+	app := NewState()
+	const w, h = 80, 24
+	app.ResetForSize(w, h)
+	origVP := app.ViewportSnapshot()
+	origGen := app.Generation()
+
+	// Non-positive resize is ignored without clobbering the overview viewport or bumping gen.
+	app.AdjustForResize(0, 0)
+	app.AdjustForResize(80, -5)
+	if app.ViewportSnapshot() != origVP || app.Generation() != origGen {
+		t.Fatalf("non-positive resize mutated state: vp=%+v (want %+v), gen=%d (want %d)",
+			app.ViewportSnapshot(), origVP, app.Generation(), origGen)
+	}
+
+	// Active drag session is cleared on resize so stale anchorVP/coords cannot leak.
+	app.HandleMouseEvent(tcell.NewEventMouse(10, 5, tcell.ButtonPrimary, tcell.ModAlt), w, h)
+	if !app.ChromeSnapshot().Selection.Active {
+		t.Fatal("expected active selection before resize")
+	}
+	app.AdjustForResize(100, 30)
+	if app.ChromeSnapshot().Selection.Active {
+		t.Fatal("expected AdjustForResize to clear active drag session")
+	}
+
+	// Resizing mid-flight to bookmark 0 (overview) across aspect regimes must
+	// refit AnimTo via DefaultViewportForSize rather than keeping the old SpanY.
+	app.ApplyStartupOptions(100, 30, config.Options{
+		HasCustomCenter: true,
+		CenterRe:        fractal.DDFromFloat(-0.75),
+		CenterIm:        fractal.DDFromFloat(0.1),
+		Zoom:            100,
+	})
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "0", tcell.ModNone), 100, 30)
+	if !app.Snapshot().Animating || !app.Snapshot().AnimToDefault {
+		t.Fatal("expected flight to bookmark 0 to be active")
+	}
+	app.AdjustForResize(30, 40) // narrow/tall: width-limited overview
+	wantTo := fractal.DefaultViewportForSize(30, 40, app.CharAspectRatio())
+	if got := app.Snapshot().AnimTo; got != wantTo {
+		t.Fatalf("AnimTo after resize = %+v, want DefaultViewportForSize %+v", got, wantTo)
 	}
 }
