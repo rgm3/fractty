@@ -439,9 +439,10 @@ func smoothToT(smooth float32, colorScale float64) float64 {
 	if colorScale <= 0 {
 		colorScale = 1.0
 	}
-	t := math.Mod(math.Log2(float64(smooth)+1.0)*LogColorFreq*colorScale, 1.0)
-	if t < 0 {
-		t += 1.0
+	x := math.Log2(float64(smooth)+1.0) * LogColorFreq * colorScale
+	t := x - math.Floor(x)
+	if t >= 1.0 {
+		t = 0
 	}
 	return t
 }
@@ -628,8 +629,10 @@ func sampleHSVValues(stops []hsvStop, t float64) (int32, int32, int32) {
 	} else if dh < -180.0 {
 		dh += 360.0
 	}
-	h := math.Mod(a.h+dh*frac, 360.0)
-	if h < 0 {
+	h := a.h + dh*frac
+	if h >= 360.0 {
+		h -= 360.0
+	} else if h < 0 {
 		h += 360.0
 	}
 	s := a.s + (b.s-a.s)*frac
@@ -639,22 +642,22 @@ func sampleHSVValues(stops []hsvStop, t float64) (int32, int32, int32) {
 
 func hsvToRGB(h, s, v float64) (int32, int32, int32) {
 	c := v * s
-	x := c * (1.0 - math.Abs(math.Mod(h/60.0, 2.0)-1.0))
 	m := v - c
+	h6 := h / 60.0
 	var r1, g1, b1 float64
 	switch {
-	case h < 60:
-		r1, g1, b1 = c, x, 0
-	case h < 120:
-		r1, g1, b1 = x, c, 0
-	case h < 180:
-		r1, g1, b1 = 0, c, x
-	case h < 240:
-		r1, g1, b1 = 0, x, c
-	case h < 300:
-		r1, g1, b1 = x, 0, c
+	case h6 < 1:
+		r1, g1, b1 = c, c*h6, 0
+	case h6 < 2:
+		r1, g1, b1 = c*(2.0-h6), c, 0
+	case h6 < 3:
+		r1, g1, b1 = 0, c, c*(h6-2.0)
+	case h6 < 4:
+		r1, g1, b1 = 0, c*(4.0-h6), c
+	case h6 < 5:
+		r1, g1, b1 = c*(h6-4.0), 0, c
 	default:
-		r1, g1, b1 = c, 0, x
+		r1, g1, b1 = c, 0, c*(6.0-h6)
 	}
 	return int32(math.Round((r1 + m) * 255.0)),
 		int32(math.Round((g1 + m) * 255.0)),
