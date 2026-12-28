@@ -24,6 +24,7 @@ func Run(s tcell.Screen, opts config.Options) {
 	s.SetTitle("fractty")
 	s.SetStyle(tcell.StyleDefault)
 	s.EnableMouse()
+	s.EnableFocus()
 	s.Clear()
 
 	quit := make(chan struct{})
@@ -514,6 +515,8 @@ func (u *uiPresenter) handleEvent(ev tcell.Event) (DirtyFlags, bool) {
 	case *tcell.EventMouse:
 		w, h := u.s.Size()
 		return u.app.HandleMouseEvent(ev, w, h), false
+	case *tcell.EventFocus:
+		return u.app.HandleFocusEvent(ev), false
 	case *tcell.EventResize:
 		u.s.Sync()
 		w, h := ev.Size()

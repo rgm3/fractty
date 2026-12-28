@@ -378,6 +378,9 @@ func (s *State) HandleMouseEvent(ev *tcell.EventMouse, w, h int) DirtyFlags {
 	// If an overlay is open, clicking dismisses it instead of zooming behind the dialog.
 	if s.activeOverlay != OverlayNone {
 		if buttons&(tcell.ButtonPrimary|tcell.ButtonSecondary) != 0 {
+			if s.inFocusGraceLocked(ev.When()) {
+				return DirtyNone
+			}
 			s.openOverlayLocked(OverlayNone)
 			s.drag = dragSession{}
 			return DirtyChrome
@@ -395,7 +398,46 @@ func (s *State) HandleMouseEvent(ev *tcell.EventMouse, w, h int) DirtyFlags {
 		return s.handleWheelLocked(x, y, w, h, buttons, mods, ev.When())
 	}
 
+	if s.drag.mode == dragNone && buttons&(tcell.ButtonPrimary|tcell.ButtonSecondary) != 0 && s.inFocusGraceLocked(ev.When()) {
+		return DirtyNone
+	}
+
 	return s.handleDragMouseLocked(x, y, w, h, buttons, mods)
+}
+
+// HandleFocusEvent updates window focus state so click-to-focus events do not
+// trigger accidental zooms or drags.
+func (s *State) HandleFocusEvent(ev *tcell.EventFocus) DirtyFlags {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !ev.Focused {
+		s.unfocused = true
+		if s.drag.mode != dragNone {
+			s.drag = dragSession{}
+			return DirtyChrome
+		}
+		return DirtyNone
+	}
+	s.unfocused = false
+	when := ev.When()
+	if when.IsZero() {
+		when = time.Now()
+	}
+	s.focusGainedAt = when
+	return DirtyNone
+}
+
+func (s *State) inFocusGraceLocked(now time.Time) bool {
+	if s.unfocused {
+		return true
+	}
+	if s.focusGainedAt.IsZero() {
+		return false
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	return now.Before(s.focusGainedAt.Add(focusClickGrace))
 }
 
 // handleDragMouseLocked drives the single active dragSession state machine:

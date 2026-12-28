@@ -57,6 +57,7 @@ func (m *mockScreen) SetSize(w, h int) {
 func (m *mockScreen) SetTitle(string)        {}
 func (m *mockScreen) SetStyle(tcell.Style)   {}
 func (m *mockScreen) EnableMouse(...tcell.MouseFlags) {}
+func (m *mockScreen) EnableFocus()                    {}
 func (m *mockScreen) Sync()                  {}
 func (m *mockScreen) Clear() {
 	for i := range m.cells {
@@ -2637,4 +2638,70 @@ func BenchmarkPresentFullVsDirty270x80Quad(b *testing.B) {
 			renderFractalLayerCellsDirty(scr, &layer, buf, shading, dirty, dw, dh)
 		}
 	})
+}
+
+func TestFocusEventsSuppressClickToFocus(t *testing.T) {
+	app := NewState()
+	const w, h = 80, 24
+	origVP := app.ViewportSnapshot()
+
+	// Active drag is cancelled when focus is lost.
+	app.HandleMouseEvent(tcell.NewEventMouse(10, 5, tcell.ButtonPrimary, tcell.ModAlt), w, h)
+	if !app.ChromeSnapshot().Selection.Active {
+		t.Fatalf("expected active selection marquee before blur")
+	}
+	if d := app.HandleFocusEvent(tcell.NewEventFocus(false)); d != DirtyChrome {
+		t.Fatalf("HandleFocusEvent(false) = %v, want DirtyChrome", d)
+	}
+	if app.ChromeSnapshot().Selection.Active {
+		t.Fatalf("expected blur to clear active selection marquee")
+	}
+
+	// Click while unfocused is ignored.
+	if d := app.HandleMouseEvent(tcell.NewEventMouse(20, 6, tcell.ButtonPrimary, tcell.ModNone), w, h); d != DirtyNone {
+		t.Fatalf("expected click press while unfocused to be ignored, got %v", d)
+	}
+	if d := app.HandleMouseEvent(tcell.NewEventMouse(20, 6, tcell.ButtonNone, tcell.ModNone), w, h); d != DirtyNone {
+		t.Fatalf("expected click release while unfocused to be ignored, got %v", d)
+	}
+	if app.ViewportSnapshot() != origVP || app.Snapshot().Animating {
+		t.Fatalf("click while unfocused mutated viewport")
+	}
+
+	// Click immediately after focus gain (within grace window) is ignored.
+	app.HandleFocusEvent(tcell.NewEventFocus(true))
+	if d := app.HandleMouseEvent(tcell.NewEventMouse(20, 6, tcell.ButtonPrimary, tcell.ModNone), w, h); d != DirtyNone {
+		t.Fatalf("expected click press during focus grace window to be ignored, got %v", d)
+	}
+	if d := app.HandleMouseEvent(tcell.NewEventMouse(20, 6, tcell.ButtonNone, tcell.ModNone), w, h); d != DirtyNone {
+		t.Fatalf("expected click release during focus grace window to be ignored, got %v", d)
+	}
+	if app.ViewportSnapshot() != origVP || app.Snapshot().Animating {
+		t.Fatalf("click during focus grace window mutated viewport")
+	}
+
+	// Help overlay is also protected from click-to-focus dismissal.
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "?", tcell.ModNone), w, h)
+	if !app.HelpVisible() {
+		t.Fatalf("expected help overlay to open")
+	}
+	if d := app.HandleMouseEvent(tcell.NewEventMouse(20, 6, tcell.ButtonPrimary, tcell.ModNone), w, h); d != DirtyNone {
+		t.Fatalf("expected overlay click during focus grace window to be ignored, got %v", d)
+	}
+	if !app.HelpVisible() {
+		t.Fatalf("expected help overlay to remain open during focus grace window")
+	}
+
+	// After the grace window expires, clicks work normally again.
+	app.mu.Lock()
+	app.focusGainedAt = time.Now().Add(-focusClickGrace - time.Millisecond)
+	app.mu.Unlock()
+	app.HandleMouseEvent(tcell.NewEventMouse(20, 6, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	if app.HelpVisible() {
+		t.Fatalf("expected overlay click after focus grace window to dismiss help")
+	}
+	app.HandleMouseEvent(tcell.NewEventMouse(20, 6, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	if d := app.HandleMouseEvent(tcell.NewEventMouse(20, 6, tcell.ButtonNone, tcell.ModNone), w, h); !d.Has(DirtyView) {
+		t.Fatalf("expected click after focus grace window to zoom, got %v", d)
+	}
 }

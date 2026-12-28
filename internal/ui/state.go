@@ -35,6 +35,7 @@ const (
 	bookmarkAnimFrameInterval = 45 * time.Millisecond
 	bookmarkAnimFrameBudget   = 500 * time.Millisecond
 	clickZoomAnimDuration     = 160 * time.Millisecond
+	focusClickGrace           = 150 * time.Millisecond
 
 	colorDensityRepeatWindow = 200 * time.Millisecond
 	colorDensityRampDelay    = 500 * time.Millisecond
@@ -194,6 +195,8 @@ type State struct {
 	activeOverlay OverlayKind
 	bookmarkIdx   int
 	showHUD       bool
+	unfocused     bool
+	focusGainedAt time.Time
 
 	animActive         bool
 	animToDefault      bool
