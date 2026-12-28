@@ -84,8 +84,9 @@ func newBrentCycleDetector() brentCycleDetector {
 	return brentCycleDetector{checkEvery: brentInitialPeriod}
 }
 
-// step checks whether (a, b) has returned within eps of the saved checkpoint
-// and periodically advances the checkpoint at doubling intervals.
+// step checks whether (a, b) has returned within eps (epsilon, a small
+// tolerance) of the saved checkpoint and periodically advances the checkpoint
+// at doubling intervals.
 func (d *brentCycleDetector) step(a, b float64) bool {
 	const eps = 1e-12
 	if math.Abs(a-d.oldA) < eps && math.Abs(b-d.oldB) < eps {
@@ -114,11 +115,19 @@ func newBrentCycleDetectorDD() brentCycleDetectorDD {
 }
 
 func (d *brentCycleDetectorDD) step(a, b DD) bool {
-	const eps = 1e-26
-	da := DDSub(a, d.oldA)
-	db := DDSub(b, d.oldB)
-	if math.Abs(da.Hi) < eps && math.Abs(db.Hi) < eps {
-		return true
+	const (
+		eps = 1e-26
+		// Inside EvalDEDD, |z| < BailoutSq + |c| < 260, so |Lo| <= 0.5*ulp(260)
+		// < 3e-14; a 1e-12 Hi-limb filter safely skips DDSub unless the full
+		// 106-bit coordinates could plausibly be within eps.
+		hiEps = 1e-12
+	)
+	if math.Abs(a.Hi-d.oldA.Hi) < hiEps && math.Abs(b.Hi-d.oldB.Hi) < hiEps {
+		da := DDSub(a, d.oldA)
+		db := DDSub(b, d.oldB)
+		if math.Abs(da.Hi) < eps && math.Abs(db.Hi) < eps {
+			return true
+		}
 	}
 	d.period++
 	if d.period >= d.checkEvery {

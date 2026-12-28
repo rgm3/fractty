@@ -10,7 +10,8 @@ import (
 )
 
 // DD is a double-double floating-point number represented as the unevaluated sum
-// Hi + Lo where |Lo| <= 0.5*ulp(Hi). It provides ~106 bits (~31 decimal digits)
+// Hi + Lo where |Lo| <= 0.5*ulp(Hi) (ulp: unit in the last place, the spacing
+// between adjacent float64 values). It provides ~106 bits (~31 decimal digits)
 // of significand precision with zero heap allocations using Dekker/Knuth
 // error-free transformations and hardware FMA.
 type DD struct {

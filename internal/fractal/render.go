@@ -5,7 +5,6 @@ package fractal
 
 import (
 	"cmp"
-	"math"
 	"runtime"
 	"slices"
 	"sync"
@@ -22,11 +21,9 @@ const (
 	// EdgeDistPx flags escaped pixels closer than this many pixels to the set
 	// boundary (by distance estimate) for Quincunx anti-aliasing: a filament
 	// passes through or right next to them, so a single sample is unreliable.
-	EdgeDistPx = 1.0
-
-	// edgeLogGradThreshold flags neighboring escaped pixels whose log2(smooth+1)
-	// values jump by more than this amount (steep palette gradient) for AA.
-	edgeLogGradThreshold = 0.35
+	// Deliberately aligned with palette.EdgeShadeWidthPx (0.25) so AA covers the
+	// same sub-pixel filament band that edge shading darkens.
+	EdgeDistPx = 0.25
 )
 
 // pixelEvaluator evaluates subpixels of a (w x h)-pixel rendering of vp,
@@ -563,35 +560,26 @@ func refineSubRect(
 
 // isEdgePixel identifies subpixels that benefit from Quincunx anti-aliasing. A
 // pixel is flagged if its distance estimate puts it within EdgeDistPx of the set
-// boundary, if any 4-connected neighbor crosses the set boundary (converged <->
-// escaped), or if a neighbor jumps by more than 0.35 in log2(smooth+1), which
-// corresponds to steep palette gradients where single-point sampling produces
-// aliasing ("snow").
+// boundary, or if any 4-connected neighbor crosses the set boundary (converged
+// <-> escaped).
 func isEdgePixel(buf *FrameBuffer, x, y int) bool {
 	idx := y*buf.W + x
 	v := buf.Vals[idx]
-	var lv float64
-	if v >= 0 {
-		if buf.Dists[idx] < EdgeDistPx {
-			return true
-		}
-		lv = math.Log2(float64(v) + 1.0)
+	if v >= 0 && buf.Dists[idx] < EdgeDistPx {
+		return true
 	}
-	dirs := [4][2]int{{-1, 0}, {1, 0}, {0, -1}, {0, 1}}
-	for _, d := range dirs {
-		nx, ny := x+d[0], y+d[1]
-		if nx < 0 || nx >= buf.W || ny < 0 || ny >= buf.H {
-			continue
-		}
-		nv := buf.Vals[ny*buf.W+nx]
-		if (v < 0) != (nv < 0) {
-			return true
-		}
-		if v >= 0 && nv >= 0 {
-			if math.Abs(lv-math.Log2(float64(nv)+1.0)) > edgeLogGradThreshold {
-				return true
-			}
-		}
+	inSet := v < 0
+	if x > 0 && (buf.Vals[idx-1] < 0) != inSet {
+		return true
+	}
+	if x+1 < buf.W && (buf.Vals[idx+1] < 0) != inSet {
+		return true
+	}
+	if y > 0 && (buf.Vals[idx-buf.W] < 0) != inSet {
+		return true
+	}
+	if y+1 < buf.H && (buf.Vals[idx+buf.W] < 0) != inSet {
+		return true
 	}
 	return false
 }
