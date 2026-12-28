@@ -581,16 +581,15 @@ func (s *State) applyZoomInLocked(newVP fractal.Viewport) DirtyFlags {
 	return DirtyView | DirtyChrome
 }
 
-// applyBoxZoomLocked commits a box-zoom selection, only reporting the double-double
-// zoom limit when a strictly sub-screen box was clamped at MinViewportSpan (not when
-// the user dragged across an entire axis of the terminal).
+// applyBoxZoomLocked animates a box-zoom selection via a short direct tween,
+// only reporting the double-double zoom limit when a strictly sub-screen box
+// was clamped at MinViewportSpan (not when the user dragged across an entire
+// axis of the terminal).
 func (s *State) applyBoxZoomLocked(anchor fractal.Viewport, x0, y0, x1, y1, w, h int) DirtyFlags {
 	newVP := anchor.ZoomToBox(x0, y0, x1, y1, w, h, s.charAspect)
 	if newVP != anchor {
-		s.vp = newVP
-		s.showViewStatusLocked()
-		s.markViewportChangedLocked()
-		return DirtyView | DirtyChrome
+		s.vp = anchor
+		return s.startDirectTweenLocked(newVP) | DirtyChrome
 	}
 	bx0, bx1 := min(x0, x1), max(x0, x1)
 	by0, by1 := min(y0, y1), max(y0, y1)
@@ -620,6 +619,10 @@ func (s *State) startClickZoomAnimLocked(newVP fractal.Viewport, limitMsg string
 		s.setStatusLocked(limitMsg)
 		return DirtyChrome
 	}
+	return s.startDirectTweenLocked(newVP)
+}
+
+func (s *State) startDirectTweenLocked(newVP fractal.Viewport) DirtyFlags {
 	s.animActive = true
 	s.animToDefault = false
 	s.animFromColorScale = max(s.autoColor.scale, 1.0)

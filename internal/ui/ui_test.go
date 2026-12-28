@@ -618,7 +618,11 @@ func TestBoxZoomClampsToLargerDimensionAndDrawsMarquee(t *testing.T) {
 		t.Fatalf("expected marquee to clear on release")
 	}
 
-	got := app.ViewportSnapshot()
+	snap := app.Snapshot()
+	if !snap.Animating || snap.AnimDuration != clickZoomAnimDuration {
+		t.Fatalf("expected box zoom tween (%v), got animating=%v dur=%v", clickZoomAnimDuration, snap.Animating, snap.AnimDuration)
+	}
+	got := snap.AnimTo
 	wantBoxH := (float64(19-4+1) / float64(h)) * orig.Height()
 	wantAspect := (float64(w) / float64(h)) * app.CharAspectRatio()
 	if !almostEqual(got.Height(), wantBoxH) {
@@ -635,7 +639,11 @@ func TestBoxZoomClampsToLargerDimensionAndDrawsMarquee(t *testing.T) {
 	app2.HandleMouseEvent(tcell.NewEventMouse(50, 12, tcell.ButtonSecondary, tcell.ModNone), w, h)
 	app2.HandleMouseEvent(tcell.NewEventMouse(50, 12, tcell.ButtonNone, tcell.ModNone), w, h)
 
-	got2 := app2.ViewportSnapshot()
+	snap2 := app2.Snapshot()
+	if !snap2.Animating || snap2.AnimDuration != clickZoomAnimDuration {
+		t.Fatalf("expected right-drag box zoom tween (%v), got animating=%v dur=%v", clickZoomAnimDuration, snap2.Animating, snap2.AnimDuration)
+	}
+	got2 := snap2.AnimTo
 	wantBoxW := (float64(50-10+1) / float64(w)) * orig2.Width()
 	if !almostEqual(got2.Width(), wantBoxW) {
 		t.Fatalf("wide right-drag box zoom width = %v, want %v", got2.Width(), wantBoxW)
@@ -1251,8 +1259,10 @@ func TestBoxZoomFreezesAnimationAndClearsOnOverlayDismiss(t *testing.T) {
 	app.HandleMouseEvent(tcell.NewEventMouse(60, 18, tcell.ButtonSecondary, tcell.ModNone), w, h)
 	app.HandleMouseEvent(tcell.NewEventMouse(60, 18, tcell.ButtonNone, tcell.ModNone), w, h)
 	want := midVP.ZoomToBox(20, 6, 60, 18, w, h, app.CharAspectRatio())
-	if app.ViewportSnapshot() != want {
-		t.Fatalf("box zoom during animation = %+v, want %+v", app.ViewportSnapshot(), want)
+	snap2 := app.Snapshot()
+	if !snap2.Animating || snap2.AnimFrom != midVP || snap2.AnimTo != want {
+		t.Fatalf("box zoom during animation = animating:%v from:%+v to:%+v, want from:%+v to:%+v",
+			snap2.Animating, snap2.AnimFrom, snap2.AnimTo, midVP, want)
 	}
 
 	// Opening an overlay mid-drag and clicking to dismiss must clear Selection.Active.
