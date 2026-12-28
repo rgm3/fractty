@@ -22,9 +22,9 @@ func TestCellToComplexMatchesSubpixelCenters(t *testing.T) {
 	for _, tc := range [][2]int{{0, 0}, {39, 11}, {40, 12}, {79, 23}} {
 		cx, cy := tc[0], tc[1]
 		re, im := vp.CellToComplex(cx, cy, w, h)
-		gotRe := vp.SubpixelXToReal(cx, w)
-		topIm := vp.SubpixelYToImag(cy*2, h*2)
-		botIm := vp.SubpixelYToImag(cy*2+1, h*2)
+		gotRe := vp.SubpixelXToRealDD(cx, w).Float64()
+		topIm := vp.SubpixelYToImagDD(cy*2, h*2).Float64()
+		botIm := vp.SubpixelYToImagDD(cy*2+1, h*2).Float64()
 		midIm := (topIm + botIm) / 2.0
 
 		if !almostEqual(re, gotRe) {
@@ -75,10 +75,10 @@ func TestCardioidBulbAndPeriodicityMatchReference(t *testing.T) {
 	vp := DefaultViewport()
 	const grid = 60
 	for x := range grid {
-		ca := vp.SubpixelXToReal(x, grid)
+		ca := vp.SubpixelXToRealDD(x, grid).Float64()
 		for y := range grid {
-			cb := vp.SubpixelYToImag(y, grid)
-			got := Eval(ca, cb, DefaultMaxIter)
+			cb := vp.SubpixelYToImagDD(y, grid).Float64()
+			got, _ := EvalDE(ca, cb, DefaultMaxIter)
 			want := naiveEval(ca, cb, DefaultMaxIter)
 			if (got < 0) != (want < 0) || (got >= 0 && math.Abs(float64(got-want)) > 1e-4) {
 				t.Fatalf("point (%v, %v): got %v, want %v", ca, cb, got, want)
@@ -253,14 +253,14 @@ func TestDoubleDoublePrecisionAndDeepZoom(t *testing.T) {
 		t.Fatalf("dd (1 + 1e-22) - 1 = %e, want %e", diff, tiny)
 	}
 
-	// Verify EvalDD matches float64 Eval across a test grid.
+	// Verify EvalDEDD matches float64 EvalDE across a test grid.
 	vp := DefaultViewport()
 	for x := range 20 {
-		re := vp.SubpixelXToReal(x, 20)
+		re := vp.SubpixelXToRealDD(x, 20).Float64()
 		for y := range 20 {
-			im := vp.SubpixelYToImag(y, 20)
-			v1 := Eval(re, im, DefaultMaxIter)
-			v2 := EvalDD(DDFromFloat(re), DDFromFloat(im), DefaultMaxIter)
+			im := vp.SubpixelYToImagDD(y, 20).Float64()
+			v1, _ := EvalDE(re, im, DefaultMaxIter)
+			v2, _ := EvalDEDD(DDFromFloat(re), DDFromFloat(im), DefaultMaxIter)
 			if (v1 < 0) != (v2 < 0) || (v1 >= 0 && math.Abs(float64(v1-v2)) > 1e-4) {
 				t.Fatalf("dd mismatch at (%v,%v): dd=%v vs f64=%v", re, im, v2, v1)
 			}

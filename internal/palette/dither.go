@@ -202,12 +202,6 @@ func ParseGlyphMode(val string) (mode GlyphMode, custom []string, isAuto bool, e
 	}
 }
 
-// RampGlyph maps a smooth escape value to a grapheme cluster in ramp ordered from
-// sparse (dark) to dense (bright) using [0, log2(maxIter+1)] as the range.
-func RampGlyph(smooth float32, maxIter int, ramp []string, invert bool) string {
-	return RampGlyphRange(smooth, maxIter, 0, 0, ramp, invert)
-}
-
 // RampGlyphRange maps a smooth escape value to a grapheme cluster in ramp
 // ordered from sparse (dark) to dense (bright). When hi > lo, exterior values
 // are normalized against the frame's [lo, hi] log2(smooth+1) range (clamped to
@@ -462,13 +456,6 @@ func colorLinearRGB(c color.Color, bg RGB) (float64, float64, float64) {
 	return srgbToLin[uint8(r)], srgbToLin[uint8(g)], srgbToLin[uint8(b)]
 }
 
-// QuadrantBlockCell packs 4 subpixel colors (UL, UR, LL, LR) into one Unicode
-// 2x2 quadrant glyph with a single (bg, fg) color pair, assuming a black
-// default terminal background. See QuadrantBlockCellBG to supply a custom bg.
-func QuadrantBlockCell(ul, ur, ll, lr color.Color) (string, color.Color, color.Color) {
-	return QuadrantBlockCellBG(ul, ur, ll, lr, RGB{})
-}
-
 // QuadrantBlockCellBG packs 4 subpixel colors (UL, UR, LL, LR) into one Unicode
 // 2x2 quadrant glyph with a single (bg, fg) color pair. Because a terminal cell
 // can display only two colors, it chooses the farthest-apart pair in linear RGB
@@ -543,26 +530,19 @@ var brailleGlyphs = func() [256]string {
 	return t
 }()
 
-// brailleDotBits maps a row-major 2x4 subpixel grid (index = row*2 + col)
+// BrailleDotBits maps a row-major 2x4 subpixel grid (index = row*2 + col)
 // to the Unicode Braille Patterns (U+2800..U+28FF) dot bitmask:
 //
-//	col0  col1
-//	0x01  0x08  row 0 (dots 1, 4)
-//	0x02  0x10  row 1 (dots 2, 5)
-//	0x04  0x20  row 2 (dots 3, 6)
-//	0x40  0x80  row 3 (dots 7, 8)
-var brailleDotBits = [8]rune{
+//	col0      col1
+//	0x01 (⠁)  0x08 (⠈)  row 0 (dots 1, 4)
+//	0x02 (⠂)  0x10 (⠐)  row 1 (dots 2, 5)
+//	0x04 (⠄)  0x20 (⠠)  row 2 (dots 3, 6)
+//	0x40 (⡀)  0x80 (⢀)  row 3 (dots 7, 8)
+var BrailleDotBits = [8]rune{
 	0x01, 0x08,
 	0x02, 0x10,
 	0x04, 0x20,
 	0x40, 0x80,
-}
-
-// BrailleBlockCell packs 8 subpixel colors in row-major order (2 columns x 4 rows)
-// into one Unicode Braille glyph (U+2800..U+28FF) with a single (bg, fg) pair,
-// assuming a black default terminal background. See BrailleBlockCellBG.
-func BrailleBlockCell(cs [8]color.Color) (string, color.Color, color.Color) {
-	return BrailleBlockCellBG(cs, RGB{})
 }
 
 // brailleDotArea approximates the fraction of a terminal cell filled by all 8
@@ -663,7 +643,7 @@ func BrailleBlockCellBG(cs [8]color.Color, termBG RGB) (string, color.Color, col
 		dfr, dfg, dfb := lk[0]-fl[0], lk[1]-fl[1], lk[2]-fl[2]
 		dbr, dbg, dbb := lk[0]-bl[0], lk[1]-bl[1], lk[2]-bl[2]
 		if c == fg || dfr*dfr+dfg*dfg+dfb*dfb < dbr*dbr+dbg*dbg+dbb*dbb {
-			mask |= brailleDotBits[k]
+			mask |= BrailleDotBits[k]
 			if fgCount == 0 {
 				fgFirst = c
 			} else if c != fgFirst {

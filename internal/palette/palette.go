@@ -463,12 +463,6 @@ func smoothToT(smooth float32, colorScale float64) float64 {
 	return t
 }
 
-// ColorForSmooth maps a continuous smooth escape value to a terminal color
-// appropriate for the active palette, terminal ColorMode, and colorScale.
-func (p Palette) ColorForSmooth(smooth float32, mode ColorMode, colorScale float64) color.Color {
-	return p.ColorForSmoothShaded(smooth, 1.0, mode, colorScale, RGB{})
-}
-
 // EdgeShadeWidthPx is the distance (in pixels) from the set boundary over which
 // distance-estimator shading fades from EdgeShadeFloor to full brightness.
 // Keeping the width tight (0.25 px) and the floor at 0.55 (~30% linear light in

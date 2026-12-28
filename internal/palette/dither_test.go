@@ -97,19 +97,19 @@ func TestRampGlyphAndInvert(t *testing.T) {
 		t.Fatalf("GlyphWidth(✌🏼) = %d, want 2", got)
 	}
 	// On dark terminals, in-set stays dark/empty by default and flips bright when inverted.
-	if got := RampGlyph(-1, 500, ramp, false); got != " " {
-		t.Fatalf("in-set RampGlyph = %q, want ' '", got)
+	if got := RampGlyphRange(-1, 500, 0, 0, ramp, false); got != " " {
+		t.Fatalf("in-set RampGlyphRange = %q, want ' '", got)
 	}
-	if got := RampGlyph(-1, 500, ramp, true); got != "*" {
-		t.Fatalf("inverted in-set RampGlyph = %q, want '*'", got)
+	if got := RampGlyphRange(-1, 500, 0, 0, ramp, true); got != "*" {
+		t.Fatalf("inverted in-set RampGlyphRange = %q, want '*'", got)
 	}
 	// Exterior flips polarity when inverted so invert has a visible effect even
 	// on zoomed views with no interior bulb.
-	if got := RampGlyph(0, 500, ramp, false); got != " " {
-		t.Fatalf("fast-escape RampGlyph = %q, want ' '", got)
+	if got := RampGlyphRange(0, 500, 0, 0, ramp, false); got != " " {
+		t.Fatalf("fast-escape RampGlyphRange = %q, want ' '", got)
 	}
-	if got := RampGlyph(0, 500, ramp, true); got != "*" {
-		t.Fatalf("inverted fast-escape RampGlyph = %q, want '*'", got)
+	if got := RampGlyphRange(0, 500, 0, 0, ramp, true); got != "*" {
+		t.Fatalf("inverted fast-escape RampGlyphRange = %q, want '*'", got)
 	}
 	// Frame-range normalization spans the full ramp regardless of high maxIter.
 	if got := RampGlyphRange(3, 10000, 1.0, 5.0, ramp, false); got != "." {
@@ -136,8 +136,8 @@ func TestRampGlyphTwoCharBinaryMask(t *testing.T) {
 		{"fast-escape inverted", 0, true, "*"},
 		{"high-escape inverted", 499, true, "*"},
 	} {
-		if got := RampGlyph(tc.smooth, 500, ramp, tc.invert); got != tc.want {
-			t.Fatalf("%s: RampGlyph(%v, 500, %q, %v) = %q, want %q", tc.name, tc.smooth, strings.Join(ramp, ""), tc.invert, got, tc.want)
+		if got := RampGlyphRange(tc.smooth, 500, 0, 0, ramp, tc.invert); got != tc.want {
+			t.Fatalf("%s: RampGlyphRange(%v, 500, 0, 0, %q, %v) = %q, want %q", tc.name, tc.smooth, strings.Join(ramp, ""), tc.invert, got, tc.want)
 		}
 	}
 }
@@ -192,14 +192,14 @@ func TestBayerDitherRangeAndStability(t *testing.T) {
 }
 
 func TestQuadrantBlockCell(t *testing.T) {
-	if ch, bg, fg := QuadrantBlockCell(color.Blue, color.Blue, color.Blue, color.Blue); ch != " " || bg != color.Blue || fg != color.Blue {
+	if ch, bg, fg := QuadrantBlockCellBG(color.Blue, color.Blue, color.Blue, color.Blue, RGB{}); ch != " " || bg != color.Blue || fg != color.Blue {
 		t.Fatalf("uniform quadrant = (%q, %v, %v)", ch, bg, fg)
 	}
-	ch, bg, fg := QuadrantBlockCell(color.Black, color.White, color.Black, color.Black)
+	ch, bg, fg := QuadrantBlockCellBG(color.Black, color.White, color.Black, color.Black, RGB{})
 	if ch != "▝" || bg != color.Black || fg != color.White {
 		t.Fatalf("UR quadrant = (%q, %v, %v), want (▝, Black, White)", ch, bg, fg)
 	}
-	ch, bg, fg = QuadrantBlockCell(color.White, color.Black, color.Black, color.White)
+	ch, bg, fg = QuadrantBlockCellBG(color.White, color.Black, color.Black, color.White, RGB{})
 	if ch != "▞" || bg != color.White || fg != color.Black {
 		t.Fatalf("diag quadrant = (%q, %v, %v), want (▞, White, Black)", ch, bg, fg)
 	}
@@ -226,7 +226,7 @@ func TestQuadrantBlockCell(t *testing.T) {
 
 func TestBrailleBlockCell(t *testing.T) {
 	allBlue := [8]color.Color{color.Blue, color.Blue, color.Blue, color.Blue, color.Blue, color.Blue, color.Blue, color.Blue}
-	if ch, bg, fg := BrailleBlockCell(allBlue); ch != " " || bg != color.Blue || fg != color.Blue {
+	if ch, bg, fg := BrailleBlockCellBG(allBlue, RGB{}); ch != " " || bg != color.Blue || fg != color.Blue {
 		t.Fatalf("uniform braille = (%q, %v, %v)", ch, bg, fg)
 	}
 	// Only top-left (dot 1 = 0x01) and bottom-right (dot 8 = 0x80) set -> U+2881 ('⢁').
@@ -236,7 +236,7 @@ func TestBrailleBlockCell(t *testing.T) {
 		color.Black, color.Black,
 		color.Black, color.White,
 	}
-	ch, bg, fg := BrailleBlockCell(diag)
+	ch, bg, fg := BrailleBlockCellBG(diag, RGB{})
 	want := string(rune(0x2800 | 0x01 | 0x80))
 	if ch != want || bg != color.Black || fg != color.White {
 		t.Fatalf("diag braille = (%q, %v, %v), want (%q, Black, White)", ch, bg, fg, want)

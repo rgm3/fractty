@@ -14,10 +14,10 @@ func TestPalettesAcrossColorModes(t *testing.T) {
 	for i := range Count() {
 		pal := At(i)
 		for _, mode := range modes {
-			if got := pal.ColorForSmooth(-1.0, mode, DefaultColorScale); got != color.Default {
+			if got := pal.ColorForSmoothShaded(-1.0, 1.0, mode, DefaultColorScale, RGB{}); got != color.Default {
 				t.Fatalf("palette %s (%s): converged color = %v, want Default", pal.Name, mode, got)
 			}
-			c := pal.ColorForSmooth(12.5, mode, DefaultColorScale)
+			c := pal.ColorForSmoothShaded(12.5, 1.0, mode, DefaultColorScale, RGB{})
 			if c == color.Default {
 				t.Fatalf("palette %s (%s): unexpected default color for escaped point", pal.Name, mode)
 			}
@@ -65,7 +65,7 @@ func TestPalettesAcrossColorModes(t *testing.T) {
 	mixed := [4]float32{-1.0, -1.0, 10.0, 10.0}
 	ones := [4]float64{1, 1, 1, 1}
 	cMixed := At(0).ColorForSmoothQuincunx(10.0, 1.0, mixed, ones, DefaultColorScale, RGB{})
-	cFull := At(0).ColorForSmooth(10.0, ModeTrueColor, DefaultColorScale)
+	cFull := At(0).ColorForSmoothShaded(10.0, 1.0, ModeTrueColor, DefaultColorScale, RGB{})
 	if cMixed == color.Black || cMixed == cFull {
 		t.Fatalf("expected blended intermediate RGB color, got %v (full=%v)", cMixed, cFull)
 	}
@@ -92,10 +92,10 @@ func TestEdgeShade(t *testing.T) {
 	}
 	// Undithered indexed modes keep their palette stop at EdgeShadeFloor so dense
 	// deep-zoom filaments stay visible instead of erasing to color.Default.
-	if got := pal.ColorForSmoothShaded(10, EdgeShadeFloor, Mode256, DefaultColorScale, RGB{}); got != pal.ColorForSmooth(10, Mode256, DefaultColorScale) {
-		t.Fatalf("256-color near-boundary pixel = %v, want palette stop %v", got, pal.ColorForSmooth(10, Mode256, DefaultColorScale))
+	if got := pal.ColorForSmoothShaded(10, EdgeShadeFloor, Mode256, DefaultColorScale, RGB{}); got != pal.ColorForSmoothShaded(10, 1.0, Mode256, DefaultColorScale, RGB{}) {
+		t.Fatalf("256-color near-boundary pixel = %v, want palette stop %v", got, pal.ColorForSmoothShaded(10, 1.0, Mode256, DefaultColorScale, RGB{}))
 	}
-	if got := pal.ColorForSmoothShaded(10, 1, Mode256, DefaultColorScale, RGB{}); got != pal.ColorForSmooth(10, Mode256, DefaultColorScale) {
+	if got := pal.ColorForSmoothShaded(10, 1, Mode256, DefaultColorScale, RGB{}); got != pal.ColorForSmoothShaded(10, 1.0, Mode256, DefaultColorScale, RGB{}) {
 		t.Fatalf("unshaded 256-color pixel changed: %v", got)
 	}
 }
@@ -127,7 +127,7 @@ func TestEdgeBlendTowardBackground(t *testing.T) {
 	if got := pal.ColorForSmoothShaded(10, 0, ModeTrueColor, DefaultColorScale, bg); got != color.NewRGBColor(bg.R, bg.G, bg.B) {
 		t.Fatalf("shade 0 = %v, want bg %+v", got, bg)
 	}
-	if a, b := pal.ColorForSmoothShaded(10, 1, ModeTrueColor, DefaultColorScale, bg), pal.ColorForSmooth(10, ModeTrueColor, DefaultColorScale); a != b {
+	if a, b := pal.ColorForSmoothShaded(10, 1, ModeTrueColor, DefaultColorScale, bg), pal.ColorForSmoothShaded(10, 1.0, ModeTrueColor, DefaultColorScale, RGB{}); a != b {
 		t.Fatalf("shade 1 changed with bg: %v vs %v", a, b)
 	}
 	// Interior stays color.Default so it follows the terminal theme on both dark and light backgrounds.

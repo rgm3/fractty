@@ -165,12 +165,6 @@ func DistanceEstimate(magSq, dzRe, dzIm float64) float64 {
 	return math.Sqrt(magSq) * 0.5 * math.Log(magSq) / dz
 }
 
-// Eval evaluates the smooth Mandelbrot escape value at c = ca + cb*i. See EvalDE.
-func Eval(ca, cb float64, limit int) float32 {
-	v, _ := EvalDE(ca, cb, limit)
-	return v
-}
-
 // EvalDE evaluates c = ca + cb*i using float64 arithmetic with cardioid/bulb
 // short-circuiting and Brent's cycle detection. It returns the smooth escape
 // value and, for escaping points, the distance estimate to the set boundary in
@@ -202,13 +196,6 @@ func EvalDE(ca, cb float64, limit int) (float32, float64) {
 		}
 	}
 	return SmoothUnresolved, 0
-}
-
-// EvalDD evaluates the smooth Mandelbrot escape value at c = ca + cb*i in
-// double-double precision. See EvalDEDD.
-func EvalDD(ca, cb DD, limit int) float32 {
-	v, _ := EvalDEDD(ca, cb, limit)
-	return v
 }
 
 // EvalDEDD is the double-double (~106-bit) counterpart of EvalDE for deep
