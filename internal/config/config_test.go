@@ -15,11 +15,33 @@ import (
 
 func TestParseCenterAndBookmarks(t *testing.T) {
 	re, im, err := ParseCenter(" -0.7436438870371587 , 0.13182590420531197 ")
-	if err != nil || math.Abs(re-(-0.7436438870371587)) > 1e-12 || math.Abs(im-0.13182590420531197) > 1e-12 {
+	if err != nil || math.Abs(re.Float64()-(-0.7436438870371587)) > 1e-12 || math.Abs(im.Float64()-0.13182590420531197) > 1e-12 {
 		t.Fatalf("ParseCenter failed: re=%v im=%v err=%v", re, im, err)
+	}
+	// Deep-zoom HUD coordinates must round-trip past float64 precision.
+	const deepReStr = "-1.2691105037217689476055387"
+	const deepImStr = "-0.1802284350963585009514812"
+	deepRe, deepIm, err := ParseCenter(deepReStr + "," + deepImStr)
+	if err != nil {
+		t.Fatalf("ParseCenter deep failed: %v", err)
+	}
+	if deepRe.Lo == 0 || deepIm.Lo == 0 {
+		t.Fatalf("expected non-zero DD Lo component for deep coordinates: re=%+v im=%+v", deepRe, deepIm)
+	}
+	if got := deepRe.Format(25); got != deepReStr {
+		t.Fatalf("deepRe round-trip = %s, want %s", got, deepReStr)
+	}
+	if got := deepIm.Format(25); got != deepImStr {
+		t.Fatalf("deepIm round-trip = %s, want %s", got, deepImStr)
 	}
 	if _, _, err := ParseCenter("bad"); err == nil {
 		t.Fatalf("expected ParseCenter error on malformed input")
+	}
+	if _, _, err := ParseCenter("NaN,0"); err == nil {
+		t.Fatalf("expected ParseCenter error on NaN")
+	}
+	if _, _, err := ParseCenter("Inf,0"); err == nil {
+		t.Fatalf("expected ParseCenter error on Inf")
 	}
 
 	if bm, ok := FindBookmark("SEAHORSE"); !ok || bm.Name != "seahorse" {

@@ -68,19 +68,22 @@ func isFinite(x float64) bool {
 	return !math.IsNaN(x) && !math.IsInf(x, 0)
 }
 
-// ParseCenter parses a "re,im" coordinate string.
-func ParseCenter(val string) (float64, float64, error) {
+// ParseCenter parses a "re,im" coordinate string into double-double values,
+// preserving full ~31-digit precision for deep-zoom coordinates.
+func ParseCenter(val string) (fractal.DD, fractal.DD, error) {
 	parts := strings.Split(strings.TrimSpace(val), ",")
 	if len(parts) != 2 {
-		return 0, 0, fmt.Errorf("center must be in re,im format (e.g. -0.088,0.654)")
+		return fractal.DD{}, fractal.DD{}, fmt.Errorf("center must be in re,im format (e.g. -0.088,0.654)")
 	}
-	re, err := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
-	if err != nil || !isFinite(re) {
-		return 0, 0, fmt.Errorf("invalid real coordinate %q", parts[0])
+	reStr := strings.TrimSpace(parts[0])
+	re, err := fractal.ParseDD(reStr)
+	if err != nil {
+		return fractal.DD{}, fractal.DD{}, fmt.Errorf("invalid real coordinate %q", parts[0])
 	}
-	im, err := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
-	if err != nil || !isFinite(im) {
-		return 0, 0, fmt.Errorf("invalid imaginary coordinate %q", parts[1])
+	imStr := strings.TrimSpace(parts[1])
+	im, err := fractal.ParseDD(imStr)
+	if err != nil {
+		return fractal.DD{}, fractal.DD{}, fmt.Errorf("invalid imaginary coordinate %q", parts[1])
 	}
 	return re, im, nil
 }
@@ -117,8 +120,8 @@ type Options struct {
 	Invert          bool   // --invert: flip ramp/cell polarity (e.g. cardioid as sparse or dense)
 	PaletteIndex    int    // -1 means use terminal default
 	HasCustomCenter bool
-	CenterRe        float64
-	CenterIm        float64
+	CenterRe        fractal.DD
+	CenterIm        fractal.DD
 	Zoom            float64
 	IterOverride    int
 	HasCharAspect   bool        // true when --aspect was provided
@@ -303,7 +306,7 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 			return Options{}, fmt.Errorf("unknown bookmark %q (available: %s)", *bookmarkFlag, strings.Join(BookmarkNames(), ", "))
 		}
 		if !bm.IsDefault {
-			opts.CenterRe, opts.CenterIm = bm.Re, bm.Im
+			opts.CenterRe, opts.CenterIm = fractal.DDFromFloat(bm.Re), fractal.DDFromFloat(bm.Im)
 			opts.HasCustomCenter = true
 			if opts.Zoom <= 0 {
 				opts.Zoom = bm.Zoom

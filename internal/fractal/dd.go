@@ -4,6 +4,7 @@
 package fractal
 
 import (
+	"fmt"
 	"math"
 	"math/big"
 )
@@ -96,6 +97,30 @@ func DDSqr(a DD) DD {
 // only increments the binary exponent, it is exact with no rounding error.
 func DDMul2(a DD) DD {
 	return DD{Hi: 2.0 * a.Hi, Lo: 2.0 * a.Lo}
+}
+
+// ParseDD parses a base-10 floating-point string into a double-double value,
+// preserving full ~31-digit precision. It rejects NaN, Inf, and malformed input.
+func ParseDD(s string) (DD, error) {
+	f, _, err := big.ParseFloat(s, 10, 128, big.ToNearestEven)
+	if err != nil {
+		return DD{}, err
+	}
+	if f.IsInf() {
+		return DD{}, fmt.Errorf("value out of range: %q", s)
+	}
+	hi, _ := f.Float64()
+	if math.IsNaN(hi) || math.IsInf(hi, 0) {
+		return DD{}, fmt.Errorf("value out of range: %q", s)
+	}
+	var hiBig, rem big.Float
+	hiBig.SetPrec(128).SetFloat64(hi)
+	rem.SetPrec(128).Sub(f, &hiBig)
+	lo, _ := rem.Float64()
+	if math.IsNaN(lo) || math.IsInf(lo, 0) {
+		lo = 0
+	}
+	return quickTwoSum(hi, lo), nil
 }
 
 // Format formats a with prec digits after the decimal point, preserving all

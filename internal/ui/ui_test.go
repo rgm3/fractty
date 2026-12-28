@@ -756,8 +756,8 @@ func TestPaletteCyclingColorDensityIterationsAndStartupOptions(t *testing.T) {
 	// Startup options test.
 	app.ApplyStartupOptions(80, 24, config.Options{
 		HasCustomCenter: true,
-		CenterRe:        -0.7436,
-		CenterIm:        0.1318,
+		CenterRe:        fractal.DDFromFloat(-0.7436),
+		CenterIm:        fractal.DDFromFloat(0.1318),
 		Zoom:            1000,
 		PaletteIndex:    palette.IndexByName("Fire"),
 		IterOverride:    3500,

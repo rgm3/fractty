@@ -93,6 +93,13 @@ func DefaultViewportForSize(w, h int, charAspect float64) Viewport {
 // ViewportFromCenterZoom creates a Viewport centered at (re, im) with the given
 // magnification factor relative to the default vertical span.
 func ViewportFromCenterZoom(re, im, zoom float64, w, h int, charAspect float64) Viewport {
+	return ViewportFromCenterDDZoom(DDFromFloat(re), DDFromFloat(im), zoom, w, h, charAspect)
+}
+
+// ViewportFromCenterDDZoom creates a Viewport centered at double-double
+// coordinates (re, im) with the given magnification factor relative to the
+// default vertical span.
+func ViewportFromCenterDDZoom(re, im DD, zoom float64, w, h int, charAspect float64) Viewport {
 	if zoom <= 0 {
 		zoom = 1.0
 	}
@@ -102,7 +109,7 @@ func ViewportFromCenterZoom(re, im, zoom float64, w, h int, charAspect float64) 
 		screenAspect = screenAspectRatio(w, h, charAspect)
 	}
 	spanX := max(spanY*screenAspect, MinViewportSpan)
-	return NewViewportCenter(DDFromFloat(re), DDFromFloat(im), spanX, spanY)
+	return NewViewportCenter(re, im, spanX, spanY)
 }
 
 // Width returns the real-axis span of the viewport.

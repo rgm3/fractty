@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/rgm3/fractty/internal/config"
+	"github.com/rgm3/fractty/internal/fractal"
 	"github.com/rgm3/fractty/internal/palette"
 )
 
@@ -210,8 +211,8 @@ func TestApplyStartupOptionsLowIterAndAspect(t *testing.T) {
 	app := NewState()
 	app.ApplyStartupOptions(132, 60, config.Options{
 		HasCustomCenter: true,
-		CenterRe:        -0.75,
-		CenterIm:        0,
+		CenterRe:        fractal.DDFromFloat(-0.75),
+		CenterIm:        fractal.DDFromFloat(0),
 		Zoom:            1.15,
 		IterOverride:    24,
 		HasCharAspect:   true,

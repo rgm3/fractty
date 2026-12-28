@@ -371,7 +371,7 @@ func (s *State) ApplyStartupOptions(w, h int, opts config.Options) {
 		s.charAspect = min(max(opts.CharAspect, fractal.MinCharAspect), fractal.MaxCharAspect)
 	}
 	if opts.HasCustomCenter {
-		s.vp = fractal.ViewportFromCenterZoom(opts.CenterRe, opts.CenterIm, opts.Zoom, w, h, s.charAspect)
+		s.vp = fractal.ViewportFromCenterDDZoom(opts.CenterRe, opts.CenterIm, opts.Zoom, w, h, s.charAspect)
 		s.userMoved = true
 	} else if opts.Zoom > 0 {
 		s.vp = fractal.ViewportFromCenterZoom(fractal.DefaultCenterRe, fractal.DefaultCenterIm, opts.Zoom, w, h, s.charAspect)
