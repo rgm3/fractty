@@ -180,13 +180,12 @@ func presentOverlayFast(s tcell.Screen, layer *fractalLayer, overlay OverlayStat
 }
 
 func isSelectionOnlyChange(prev, cur ChromeState) bool {
-	return prev.ShowHelp == cur.ShowHelp &&
-		prev.ShowBookmarks == cur.ShowBookmarks &&
+	return prev.Overlay == cur.Overlay &&
 		prev.BookmarkIdx == cur.BookmarkIdx &&
 		prev.Status == cur.Status &&
 		prev.HUD == cur.HUD &&
 		prev.Selection != cur.Selection &&
-		!cur.ShowHelp && !cur.ShowBookmarks
+		cur.Overlay == OverlayNone
 }
 
 // coalesceMouseEvent drains immediately queued mouse-motion events with the
@@ -532,8 +531,7 @@ func (u *uiPresenter) shouldDeferForView(cur ChromeState) bool {
 	if !u.viewPending || u.dirty.Has(DirtyShading) || !u.hasPresented {
 		return false
 	}
-	return cur.ShowHelp == u.lastChrome.ShowHelp &&
-		cur.ShowBookmarks == u.lastChrome.ShowBookmarks &&
+	return cur.Overlay == u.lastChrome.Overlay &&
 		cur.BookmarkIdx == u.lastChrome.BookmarkIdx &&
 		cur.Selection == u.lastChrome.Selection
 }

@@ -87,15 +87,23 @@ type ShadingState struct {
 	Background     palette.RGB // terminal background (--bg) that edges blend toward in truecolor
 }
 
+// OverlayKind identifies which modal overlay, if any, is currently open.
+type OverlayKind uint8
+
+const (
+	OverlayNone OverlayKind = iota
+	OverlayHelp
+	OverlayBookmarks
+)
+
 // ChromeState holds pure UI overlay state composited on top of fractalLayer.
 // Changing it requires neither Mandelbrot math nor subpixel shading.
 type ChromeState struct {
-	ShowHelp      bool
-	ShowBookmarks bool
-	BookmarkIdx   int
-	Status        string
-	HUD           string // pinned coordinate & zoom readout when showHUD is enabled
-	Selection     SelectionBox
+	Overlay     OverlayKind
+	BookmarkIdx int
+	Status      string
+	HUD         string // pinned coordinate & zoom readout when showHUD is enabled
+	Selection   SelectionBox
 }
 
 // OverlayState combines ShadingState and ChromeState for presentation helpers
@@ -183,8 +191,7 @@ type State struct {
 	iterBonus     int
 	charAspect    float64
 	scrW, scrH    int // last known terminal size in cells (iteration limits depend on resolution)
-	showHelp      bool
-	showBookmarks bool
+	activeOverlay OverlayKind
 	bookmarkIdx   int
 	showHUD       bool
 
@@ -424,18 +431,36 @@ func (s *State) ViewportSnapshot() fractal.Viewport {
 	return s.vp
 }
 
-// HelpVisible reports whether the help overlay is currently open.
-func (s *State) HelpVisible() bool {
+// ActiveOverlay returns the currently open modal overlay, or OverlayNone.
+func (s *State) ActiveOverlay() OverlayKind {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.showHelp
+	return s.activeOverlay
+}
+
+func (s *State) openOverlayLocked(kind OverlayKind) {
+	s.activeOverlay = kind
+	if kind != OverlayNone {
+		s.drag = dragSession{}
+	}
+}
+
+func (s *State) toggleOverlayLocked(kind OverlayKind) {
+	if s.activeOverlay == kind {
+		s.activeOverlay = OverlayNone
+		return
+	}
+	s.openOverlayLocked(kind)
+}
+
+// HelpVisible reports whether the help overlay is currently open.
+func (s *State) HelpVisible() bool {
+	return s.ActiveOverlay() == OverlayHelp
 }
 
 // BookmarksVisible reports whether the bookmarks chooser overlay is currently open.
 func (s *State) BookmarksVisible() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.showBookmarks
+	return s.ActiveOverlay() == OverlayBookmarks
 }
 
 // ShadingSnapshot returns a consistent copy of the fractal shading state.
@@ -507,12 +532,11 @@ func (s *State) chromeLocked(now time.Time) ChromeState {
 		hud = s.vp.FormatStatus()
 	}
 	return ChromeState{
-		ShowHelp:      s.showHelp,
-		ShowBookmarks: s.showBookmarks,
-		BookmarkIdx:   s.bookmarkIdx,
-		Status:        s.activeStatusLocked(now),
-		HUD:           hud,
-		Selection:     s.drag.selectionBox(),
+		Overlay:     s.activeOverlay,
+		BookmarkIdx: s.bookmarkIdx,
+		Status:      s.activeStatusLocked(now),
+		HUD:         hud,
+		Selection:   s.drag.selectionBox(),
 	}
 }
 
@@ -691,8 +715,7 @@ func (s *State) AutoTuneIterations(gen uint64, stats fractal.IterStats) bool {
 }
 
 func (s *State) startBookmarkAnimationLocked(bm config.Bookmark, w, h int) {
-	s.showBookmarks = false
-	s.showHelp = false
+	s.activeOverlay = OverlayNone
 	s.drag = dragSession{}
 	prevColorScale := max(s.autoColor.scale, 1.0)
 	s.resetIterModeLocked()

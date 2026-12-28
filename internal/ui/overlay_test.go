@@ -1,0 +1,384 @@
+// SPDX-FileCopyrightText: 2022-2026 Roland G. McIntosh
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package ui
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/gdamore/tcell/v3"
+
+	"github.com/rgm3/fractty/internal/config"
+)
+
+func TestOverlayKindTransitions(t *testing.T) {
+	app := NewState()
+	const w, h = 80, 24
+
+	if got := app.ActiveOverlay(); got != OverlayNone || app.HelpVisible() || app.BookmarksVisible() {
+		t.Fatalf("initial overlay = %v (help=%v bookmarks=%v), want OverlayNone", got, app.HelpVisible(), app.BookmarksVisible())
+	}
+
+	// Start a box-zoom drag; opening an overlay must clear the active drag.
+	app.HandleMouseEvent(tcell.NewEventMouse(10, 5, tcell.ButtonPrimary, tcell.ModAlt), w, h)
+	if !app.ChromeSnapshot().Selection.Active {
+		t.Fatalf("expected active selection marquee before opening overlay")
+	}
+
+	dirty, quit := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "?", tcell.ModNone), w, h)
+	if dirty != DirtyChrome || quit || app.ActiveOverlay() != OverlayHelp || !app.HelpVisible() || app.BookmarksVisible() {
+		t.Fatalf("after '?': dirty=%v quit=%v overlay=%v", dirty, quit, app.ActiveOverlay())
+	}
+	if app.ChromeSnapshot().Selection.Active {
+		t.Fatalf("expected opening OverlayHelp to clear active drag selection")
+	}
+
+	// Switch directly from Help -> Bookmarks via 'b'.
+	dirty, quit = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "b", tcell.ModNone), w, h)
+	if dirty != DirtyChrome || quit || app.ActiveOverlay() != OverlayBookmarks || app.HelpVisible() || !app.BookmarksVisible() {
+		t.Fatalf("after 'b' from help: dirty=%v quit=%v overlay=%v", dirty, quit, app.ActiveOverlay())
+	}
+
+	// Switch directly from Bookmarks -> Help via F1.
+	dirty, quit = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyF1, "", tcell.ModNone), w, h)
+	if dirty != DirtyChrome || quit || app.ActiveOverlay() != OverlayHelp {
+		t.Fatalf("after F1 from bookmarks: dirty=%v quit=%v overlay=%v", dirty, quit, app.ActiveOverlay())
+	}
+
+	// F1 again toggles Help closed.
+	dirty, quit = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyF1, "", tcell.ModNone), w, h)
+	if dirty != DirtyChrome || quit || app.ActiveOverlay() != OverlayNone {
+		t.Fatalf("after second F1: dirty=%v quit=%v overlay=%v", dirty, quit, app.ActiveOverlay())
+	}
+
+	// Open Bookmarks, switch to Help via 'h', close via Enter.
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "b", tcell.ModNone), w, h)
+	if app.ActiveOverlay() != OverlayBookmarks {
+		t.Fatalf("expected OverlayBookmarks, got %v", app.ActiveOverlay())
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "h", tcell.ModNone), w, h)
+	if app.ActiveOverlay() != OverlayHelp {
+		t.Fatalf("expected OverlayHelp after 'h', got %v", app.ActiveOverlay())
+	}
+	dirty, quit = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone), w, h)
+	if dirty != DirtyChrome || quit || app.ActiveOverlay() != OverlayNone {
+		t.Fatalf("after Enter in help: dirty=%v quit=%v overlay=%v", dirty, quit, app.ActiveOverlay())
+	}
+
+	// Open Bookmarks, close via 'b'.
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "b", tcell.ModNone), w, h)
+	dirty, quit = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "b", tcell.ModNone), w, h)
+	if dirty != DirtyChrome || quit || app.ActiveOverlay() != OverlayNone {
+		t.Fatalf("after second 'b': dirty=%v quit=%v overlay=%v", dirty, quit, app.ActiveOverlay())
+	}
+
+	// Open Bookmarks, dismiss via mouse click.
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "b", tcell.ModNone), w, h)
+	if d := app.HandleMouseEvent(tcell.NewEventMouse(5, 5, tcell.ButtonPrimary, tcell.ModNone), w, h); d != DirtyChrome {
+		t.Fatalf("expected DirtyChrome on click dismissal, got %v", d)
+	}
+	if app.ActiveOverlay() != OverlayNone {
+		t.Fatalf("expected mouse click to dismiss bookmarks, got %v", app.ActiveOverlay())
+	}
+}
+
+func TestHandleListKey(t *testing.T) {
+	tests := []struct {
+		name       string
+		ev         *tcell.EventKey
+		curIdx     int
+		count      int
+		wantIdx    int
+		wantAction listKeyAction
+	}{
+		{
+			name:       "up wraps from zero",
+			ev:         tcell.NewEventKey(tcell.KeyUp, "", tcell.ModNone),
+			curIdx:     0,
+			count:      5,
+			wantIdx:    4,
+			wantAction: listActionMove,
+		},
+		{
+			name:       "down wraps from last",
+			ev:         tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone),
+			curIdx:     4,
+			count:      5,
+			wantIdx:    0,
+			wantAction: listActionMove,
+		},
+		{
+			name:       "k moves up",
+			ev:         tcell.NewEventKey(tcell.KeyRune, "k", tcell.ModNone),
+			curIdx:     2,
+			count:      5,
+			wantIdx:    1,
+			wantAction: listActionMove,
+		},
+		{
+			name:       "j moves down",
+			ev:         tcell.NewEventKey(tcell.KeyRune, "j", tcell.ModNone),
+			curIdx:     2,
+			count:      5,
+			wantIdx:    3,
+			wantAction: listActionMove,
+		},
+		{
+			name:       "home jumps to first",
+			ev:         tcell.NewEventKey(tcell.KeyHome, "", tcell.ModNone),
+			curIdx:     3,
+			count:      5,
+			wantIdx:    0,
+			wantAction: listActionMove,
+		},
+		{
+			name:       "end jumps to last",
+			ev:         tcell.NewEventKey(tcell.KeyEnd, "", tcell.ModNone),
+			curIdx:     1,
+			count:      5,
+			wantIdx:    4,
+			wantAction: listActionMove,
+		},
+		{
+			name:       "enter confirms current",
+			ev:         tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone),
+			curIdx:     3,
+			count:      5,
+			wantIdx:    3,
+			wantAction: listActionConfirm,
+		},
+		{
+			name:       "space confirms current",
+			ev:         tcell.NewEventKey(tcell.KeyRune, " ", tcell.ModNone),
+			curIdx:     2,
+			count:      5,
+			wantIdx:    2,
+			wantAction: listActionConfirm,
+		},
+		{
+			name:       "digit quick-pick in range",
+			ev:         tcell.NewEventKey(tcell.KeyRune, "4", tcell.ModNone),
+			curIdx:     0,
+			count:      5,
+			wantIdx:    4,
+			wantAction: listActionConfirm,
+		},
+		{
+			name:       "digit quick-pick out of range ignored",
+			ev:         tcell.NewEventKey(tcell.KeyRune, "9", tcell.ModNone),
+			curIdx:     2,
+			count:      5,
+			wantIdx:    2,
+			wantAction: listActionNone,
+		},
+		{
+			name:       "escape cancels",
+			ev:         tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone),
+			curIdx:     2,
+			count:      5,
+			wantIdx:    2,
+			wantAction: listActionCancel,
+		},
+		{
+			name:       "backspace cancels",
+			ev:         tcell.NewEventKey(tcell.KeyBackspace, "", tcell.ModNone),
+			curIdx:     2,
+			count:      5,
+			wantIdx:    2,
+			wantAction: listActionCancel,
+		},
+		{
+			name:       "ctrl-j ignored",
+			ev:         tcell.NewEventKey(tcell.KeyRune, "j", tcell.ModCtrl),
+			curIdx:     2,
+			count:      5,
+			wantIdx:    2,
+			wantAction: listActionNone,
+		},
+		{
+			name:       "empty list down stays zero",
+			ev:         tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone),
+			curIdx:     0,
+			count:      0,
+			wantIdx:    0,
+			wantAction: listActionMove,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gotIdx, gotAction := handleListKey(tc.ev, tc.curIdx, tc.count)
+			if gotIdx != tc.wantIdx || gotAction != tc.wantAction {
+				t.Fatalf("handleListKey() = (%d, %v), want (%d, %v)", gotIdx, gotAction, tc.wantIdx, tc.wantAction)
+			}
+		})
+	}
+}
+
+func TestDrawListModalScrollsOnShortScreen(t *testing.T) {
+	items := make([]listModalItem, 10)
+	for i := range items {
+		items[i] = listModalItem{
+			Key:   fmt.Sprintf("%d", i),
+			Label: fmt.Sprintf("Item%02d", i),
+			Desc:  fmt.Sprintf("Desc %d", i),
+		}
+	}
+
+	rowText := func(scr *mockScreen, y int) string {
+		var sb strings.Builder
+		w, _ := scr.Size()
+		for x := range w {
+			ch, _, _ := scr.Get(x, y)
+			sb.WriteString(ch)
+		}
+		return sb.String()
+	}
+
+	// Screen height 8 -> x0=1, y0=0, w=46, h=8, visible=5 item rows (rows 1..5), right border at x=46.
+	const sw, sh = 50, 8
+	const rightBorderX = 46
+
+	// Selection at top (0): window [0..4], down indicator only.
+	scr := newMockScreen(sw, sh, 256)
+	drawListModal(scr, listModalSpec{
+		Title:       " Test List ",
+		Footer:      "footer",
+		Items:       items,
+		SelectedIdx: 0,
+		BoxW:        46,
+		LabelWidth:  10,
+	}, 1)
+	if ch, _, _ := scr.Get(rightBorderX, 1); ch == "▲" {
+		t.Fatalf("unexpected up indicator at top of list")
+	}
+	if ch, _, _ := scr.Get(rightBorderX, 5); ch != "▼" {
+		t.Fatalf("expected down indicator '▼' at (%d,5), got %q", rightBorderX, ch)
+	}
+	if !strings.Contains(rowText(scr, 1), "▸ 0") || !strings.Contains(rowText(scr, 1), "Item00") {
+		t.Fatalf("row 1 = %q, expected selected Item00", rowText(scr, 1))
+	}
+
+	// Selection in middle (5): window [3..7], both ▲ and ▼ shown, Item05 centered on row 3.
+	scr.Clear()
+	drawListModal(scr, listModalSpec{
+		Title:       " Test List ",
+		Footer:      "footer",
+		Items:       items,
+		SelectedIdx: 5,
+		BoxW:        46,
+		LabelWidth:  10,
+	}, 1)
+	if ch, _, _ := scr.Get(rightBorderX, 1); ch != "▲" {
+		t.Fatalf("expected up indicator '▲' at (%d,1), got %q", rightBorderX, ch)
+	}
+	if ch, _, _ := scr.Get(rightBorderX, 5); ch != "▼" {
+		t.Fatalf("expected down indicator '▼' at (%d,5), got %q", rightBorderX, ch)
+	}
+	if !strings.Contains(rowText(scr, 1), "Item03") {
+		t.Fatalf("row 1 = %q, expected Item03 at top of centered window", rowText(scr, 1))
+	}
+	if !strings.Contains(rowText(scr, 3), "▸ 5") || !strings.Contains(rowText(scr, 3), "Item05") {
+		t.Fatalf("row 3 = %q, expected centered selected Item05", rowText(scr, 3))
+	}
+	if !strings.Contains(rowText(scr, 5), "Item07") {
+		t.Fatalf("row 5 = %q, expected Item07 at bottom of centered window", rowText(scr, 5))
+	}
+
+	// Selection at bottom (9): window [5..9], up indicator only.
+	scr.Clear()
+	drawListModal(scr, listModalSpec{
+		Title:       " Test List ",
+		Footer:      "footer",
+		Items:       items,
+		SelectedIdx: 9,
+		BoxW:        46,
+		LabelWidth:  10,
+	}, 1)
+	if ch, _, _ := scr.Get(rightBorderX, 1); ch != "▲" {
+		t.Fatalf("expected up indicator '▲' at (%d,1), got %q", rightBorderX, ch)
+	}
+	if ch, _, _ := scr.Get(rightBorderX, 5); ch == "▼" {
+		t.Fatalf("unexpected down indicator at bottom of list")
+	}
+	if !strings.Contains(rowText(scr, 5), "▸ 9") || !strings.Contains(rowText(scr, 5), "Item09") {
+		t.Fatalf("row 5 = %q, expected selected Item09", rowText(scr, 5))
+	}
+}
+
+func TestPutClippedWideGlyphClippingAndLocking(t *testing.T) {
+	scr := newMockScreen(10, 3, 256)
+	scr.Clear()
+	borderX := 5
+	scr.Put(borderX, 1, "│", defaultOverlayTheme.border)
+
+	// "ab界cd": 'a' at 1, 'b' at 2, '界' (width 2) at 3..4 fits before maxX=5,
+	// then 'c' would start at 5 == maxX so it stops without touching borderX.
+	putClipped(scr, 1, 1, borderX, "ab界cd", defaultOverlayTheme.desc)
+
+	if ch, _, _ := scr.Get(1, 1); ch != "a" {
+		t.Fatalf("cell (1,1) = %q, want 'a'", ch)
+	}
+	if ch, _, _ := scr.Get(2, 1); ch != "b" {
+		t.Fatalf("cell (2,1) = %q, want 'b'", ch)
+	}
+	if ch, _, _ := scr.Get(3, 1); ch != "界" {
+		t.Fatalf("cell (3,1) = %q, want '界'", ch)
+	}
+	// mockScreen.Put returns putW=1 while GlyphWidth("界")=2, so continuation
+	// cell (4,1) must be blanked and locked.
+	if ch, _, _ := scr.Get(4, 1); ch != " " {
+		t.Fatalf("continuation cell (4,1) = %q, want ' '", ch)
+	}
+	if !scr.locked[1*scr.w+4] {
+		t.Fatalf("expected continuation cell (4,1) to be locked")
+	}
+	if ch, _, _ := scr.Get(borderX, 1); ch != "│" {
+		t.Fatalf("border cell (%d,1) = %q, want intact '│'", borderX, ch)
+	}
+
+	// Wide glyph that would cross maxX (only 1 cell left at col 4 before maxX=5)
+	// must NOT be written at all.
+	scr.Clear()
+	scr.Put(borderX, 1, "│", defaultOverlayTheme.border)
+	putClipped(scr, 1, 1, borderX, "abc界", defaultOverlayTheme.desc)
+
+	if ch, _, _ := scr.Get(3, 1); ch != "c" {
+		t.Fatalf("cell (3,1) = %q, want 'c'", ch)
+	}
+	if ch, _, _ := scr.Get(4, 1); ch != " " {
+		t.Fatalf("cell (4,1) = %q, want ' ' (wide glyph must not overflow maxX)", ch)
+	}
+	if ch, _, _ := scr.Get(borderX, 1); ch != "│" {
+		t.Fatalf("border cell (%d,1) = %q, want intact '│'", borderX, ch)
+	}
+
+	if got := textCellWidth("ab界"); got != 4 {
+		t.Fatalf("textCellWidth(%q) = %d, want 4", "ab界", got)
+	}
+}
+
+func TestDrawBookmarksOverlayFitsAllDescriptions(t *testing.T) {
+	const sw, sh = 80, 24
+	scr := newMockScreen(sw, sh, 256)
+	scr.Clear()
+	drawBookmarksOverlay(scr, 0, 1)
+
+	for i, bm := range config.BuiltinBookmarks {
+		y := 2 + i // y0=1, top border at row 1, items start at row 2
+		var row strings.Builder
+		for x := range sw {
+			ch, _, _ := scr.Get(x, y)
+			row.WriteString(ch)
+		}
+		text := row.String()
+		if !strings.Contains(text, bm.Name) {
+			t.Fatalf("bookmark %d row %q missing name %q", i, text, bm.Name)
+		}
+		if !strings.Contains(text, bm.Desc) {
+			t.Fatalf("bookmark %d row %q clipped description %q", i, text, bm.Desc)
+		}
+	}
+}

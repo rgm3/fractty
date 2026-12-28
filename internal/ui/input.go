@@ -29,77 +29,37 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 		stepMult = fastPanMultiplier
 	}
 
+	// Global shortcuts that work regardless of active overlay.
 	switch ev.Key() {
 	case tcell.KeyCtrlC:
 		return DirtyNone, true
-	case tcell.KeyEscape:
-		if s.showBookmarks {
-			s.showBookmarks = false
-			return DirtyChrome, false
-		}
-		if s.showHelp {
-			s.showHelp = false
-			return DirtyChrome, false
-		}
-		return DirtyNone, true
 	case tcell.KeyF1:
-		s.showHelp = !s.showHelp
-		if s.showHelp {
-			s.showBookmarks = false
-			s.drag = dragSession{}
-		}
+		s.toggleOverlayLocked(OverlayHelp)
 		return DirtyChrome, false
-	case tcell.KeyBackspace:
-		if s.showBookmarks {
-			s.showBookmarks = false
-			return DirtyChrome, false
-		}
-		if s.showHelp {
-			s.showHelp = false
-			return DirtyChrome, false
-		}
-	case tcell.KeyEnter:
-		if s.showBookmarks {
-			if len(config.BuiltinBookmarks) > 0 {
-				idx := min(max(s.bookmarkIdx, 0), len(config.BuiltinBookmarks)-1)
-				s.startBookmarkAnimationLocked(config.BuiltinBookmarks[idx], w, h)
-				return DirtyView | DirtyChrome, false
-			}
-			s.showBookmarks = false
-			return DirtyChrome, false
-		}
-		if s.showHelp {
-			s.showHelp = false
-			return DirtyChrome, false
-		}
 	case tcell.KeyRune:
-		str := ev.Str()
+		if ev.Modifiers()&tcell.ModCtrl != 0 && (ev.Str() == "c" || ev.Str() == "C") {
+			return DirtyNone, true
+		}
+	}
+
+	if s.activeOverlay != OverlayNone {
+		return s.handleOverlayKeyLocked(ev, w, h)
+	}
+
+	switch ev.Key() {
+	case tcell.KeyEscape:
+		return DirtyNone, true
+	case tcell.KeyRune:
 		if ev.Modifiers()&tcell.ModCtrl != 0 {
-			if str == "c" || str == "C" {
-				return DirtyNone, true
-			}
 			return DirtyNone, false
 		}
-		if s.showBookmarks {
-			return s.handleBookmarkRuneLocked(str, w, h)
-		}
-		if s.showHelp {
-			return s.handleHelpRuneLocked(str)
-		}
+		str := ev.Str()
 		switch str {
 		case "?", "h", "H":
-			s.showHelp = !s.showHelp
-			if s.showHelp {
-				s.showBookmarks = false
-				s.drag = dragSession{}
-			}
+			s.toggleOverlayLocked(OverlayHelp)
 			return DirtyChrome, false
 		case "b", "B":
-			s.showBookmarks = !s.showBookmarks
-			if s.showBookmarks {
-				s.showHelp = false
-				s.drag = dragSession{}
-			}
+			s.toggleOverlayLocked(OverlayBookmarks)
 			return DirtyChrome, false
 		case " ":
 			s.showHUD = !s.showHUD
@@ -232,133 +192,175 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 			}
 		}
 	case tcell.KeyUp:
-		if s.showHelp {
-			return DirtyNone, false
-		}
-		if s.showBookmarks {
-			n := len(config.BuiltinBookmarks)
-			if n > 0 {
-				s.bookmarkIdx = (s.bookmarkIdx - 1 + n) % n
-			}
-			return DirtyChrome, false
-		}
 		s.vp = fractal.PanViewport(s.vp, 0, -stepMult, w, h)
 		s.showViewStatusLocked()
 		s.markViewportChangedLocked()
 		return DirtyView | DirtyChrome, false
 	case tcell.KeyDown:
-		if s.showHelp {
-			return DirtyNone, false
-		}
-		if s.showBookmarks {
-			n := len(config.BuiltinBookmarks)
-			if n > 0 {
-				s.bookmarkIdx = (s.bookmarkIdx + 1) % n
-			}
-			return DirtyChrome, false
-		}
 		s.vp = fractal.PanViewport(s.vp, 0, stepMult, w, h)
 		s.showViewStatusLocked()
 		s.markViewportChangedLocked()
 		return DirtyView | DirtyChrome, false
 	case tcell.KeyLeft:
-		if s.showHelp || s.showBookmarks {
-			return DirtyNone, false
-		}
 		s.vp = fractal.PanViewport(s.vp, -stepMult, 0, w, h)
 		s.showViewStatusLocked()
 		s.markViewportChangedLocked()
 		return DirtyView | DirtyChrome, false
 	case tcell.KeyRight:
-		if s.showHelp || s.showBookmarks {
-			return DirtyNone, false
-		}
 		s.vp = fractal.PanViewport(s.vp, stepMult, 0, w, h)
 		s.showViewStatusLocked()
 		s.markViewportChangedLocked()
 		return DirtyView | DirtyChrome, false
 	case tcell.KeyHome:
-		if s.showHelp {
-			return DirtyNone, false
-		}
-		if s.showBookmarks {
-			s.bookmarkIdx = 0
-			return DirtyChrome, false
-		}
 		if len(config.BuiltinBookmarks) > 0 {
 			s.bookmarkIdx = 0
 			s.startBookmarkAnimationLocked(config.BuiltinBookmarks[0], w, h)
 			return DirtyView | DirtyChrome, false
 		}
 	case tcell.KeyPgUp:
-		if s.showHelp || s.showBookmarks {
-			return DirtyNone, false
-		}
 		return s.applyZoomInLocked(s.vp.ZoomAtCenter(1.0 / keyZoomFactor)), false
 	case tcell.KeyPgDn:
-		if s.showHelp || s.showBookmarks {
-			return DirtyNone, false
-		}
 		return s.applyZoomOutLocked(s.vp.ZoomAtCenter(keyZoomFactor)), false
 	}
 
 	return DirtyNone, false
 }
 
-func (s *State) handleHelpRuneLocked(str string) (DirtyFlags, bool) {
-	switch str {
-	case "?", "h", "H", " ":
-		s.showHelp = false
+func (s *State) handleOverlayKeyLocked(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) {
+	switch s.activeOverlay {
+	case OverlayHelp:
+		return s.handleHelpKeyLocked(ev)
+	case OverlayBookmarks:
+		return s.handleBookmarksKeyLocked(ev, w, h)
+	default:
+		return DirtyNone, false
+	}
+}
+
+func (s *State) handleHelpKeyLocked(ev *tcell.EventKey) (DirtyFlags, bool) {
+	switch ev.Key() {
+	case tcell.KeyEscape, tcell.KeyBackspace, tcell.KeyEnter:
+		s.openOverlayLocked(OverlayNone)
 		return DirtyChrome, false
-	case "b", "B":
-		s.showHelp = false
-		s.showBookmarks = true
-		return DirtyChrome, false
-	case "q":
-		return DirtyNone, true
+	case tcell.KeyRune:
+		if ev.Modifiers()&tcell.ModCtrl != 0 {
+			return DirtyNone, false
+		}
+		switch ev.Str() {
+		case "?", "h", "H", " ":
+			s.openOverlayLocked(OverlayNone)
+			return DirtyChrome, false
+		case "b", "B":
+			s.openOverlayLocked(OverlayBookmarks)
+			return DirtyChrome, false
+		case "q":
+			return DirtyNone, true
+		}
 	}
 	return DirtyNone, false
 }
 
-func (s *State) handleBookmarkRuneLocked(str string, w, h int) (DirtyFlags, bool) {
-	n := len(config.BuiltinBookmarks)
-	switch str {
-	case "b", "B":
-		s.showBookmarks = false
-		return DirtyChrome, false
-	case "?", "h", "H":
-		s.showBookmarks = false
-		s.showHelp = true
-		return DirtyChrome, false
-	case "q":
-		return DirtyNone, true
-	case "k":
-		if n > 0 {
-			s.bookmarkIdx = (s.bookmarkIdx - 1 + n) % n
+type listKeyAction uint8
+
+const (
+	listActionNone listKeyAction = iota
+	listActionMove
+	listActionConfirm
+	listActionCancel
+)
+
+func handleListKey(ev *tcell.EventKey, curIdx, count int) (int, listKeyAction) {
+	clamp := func(idx int) int {
+		if count <= 0 {
+			return 0
 		}
-		return DirtyChrome, false
-	case "j":
-		if n > 0 {
-			s.bookmarkIdx = (s.bookmarkIdx + 1) % n
+		return min(max(idx, 0), count-1)
+	}
+	switch ev.Key() {
+	case tcell.KeyEscape, tcell.KeyBackspace:
+		return curIdx, listActionCancel
+	case tcell.KeyEnter:
+		return clamp(curIdx), listActionConfirm
+	case tcell.KeyUp:
+		if count <= 0 {
+			return 0, listActionMove
 		}
-		return DirtyChrome, false
-	case " ":
-		if n > 0 {
-			idx := min(max(s.bookmarkIdx, 0), n-1)
-			s.startBookmarkAnimationLocked(config.BuiltinBookmarks[idx], w, h)
-			return DirtyView | DirtyChrome, false
+		return (clamp(curIdx) - 1 + count) % count, listActionMove
+	case tcell.KeyDown:
+		if count <= 0 {
+			return 0, listActionMove
 		}
-		s.showBookmarks = false
-		return DirtyChrome, false
-	default:
-		if len(str) == 1 && str[0] >= '0' && str[0] <= '9' {
-			idx := int(str[0] - '0')
-			if idx < n {
-				s.bookmarkIdx = idx
-				s.startBookmarkAnimationLocked(config.BuiltinBookmarks[idx], w, h)
-				return DirtyView | DirtyChrome, false
+		return (clamp(curIdx) + 1) % count, listActionMove
+	case tcell.KeyHome:
+		return 0, listActionMove
+	case tcell.KeyEnd:
+		if count <= 0 {
+			return 0, listActionMove
+		}
+		return count - 1, listActionMove
+	case tcell.KeyRune:
+		if ev.Modifiers()&tcell.ModCtrl != 0 {
+			return curIdx, listActionNone
+		}
+		str := ev.Str()
+		switch str {
+		case "k":
+			if count <= 0 {
+				return 0, listActionMove
+			}
+			return (clamp(curIdx) - 1 + count) % count, listActionMove
+		case "j":
+			if count <= 0 {
+				return 0, listActionMove
+			}
+			return (clamp(curIdx) + 1) % count, listActionMove
+		case " ":
+			return clamp(curIdx), listActionConfirm
+		default:
+			if len(str) == 1 && str[0] >= '0' && str[0] <= '9' {
+				idx := int(str[0] - '0')
+				if idx < count {
+					return idx, listActionConfirm
+				}
 			}
 		}
+	}
+	return curIdx, listActionNone
+}
+
+func (s *State) handleBookmarksKeyLocked(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) {
+	if ev.Key() == tcell.KeyRune && ev.Modifiers()&tcell.ModCtrl == 0 {
+		switch ev.Str() {
+		case "b", "B":
+			s.openOverlayLocked(OverlayNone)
+			return DirtyChrome, false
+		case "?", "h", "H":
+			s.openOverlayLocked(OverlayHelp)
+			return DirtyChrome, false
+		case "q":
+			return DirtyNone, true
+		}
+	}
+
+	n := len(config.BuiltinBookmarks)
+	nextIdx, action := handleListKey(ev, s.bookmarkIdx, n)
+	switch action {
+	case listActionCancel:
+		s.openOverlayLocked(OverlayNone)
+		return DirtyChrome, false
+	case listActionMove:
+		if n > 0 {
+			s.bookmarkIdx = nextIdx
+		}
+		return DirtyChrome, false
+	case listActionConfirm:
+		if n > 0 {
+			s.bookmarkIdx = nextIdx
+			s.startBookmarkAnimationLocked(config.BuiltinBookmarks[nextIdx], w, h)
+			return DirtyView | DirtyChrome, false
+		}
+		s.openOverlayLocked(OverlayNone)
+		return DirtyChrome, false
 	}
 	return DirtyNone, false
 }
@@ -374,10 +376,9 @@ func (s *State) HandleMouseEvent(ev *tcell.EventMouse, w, h int) DirtyFlags {
 	mods := ev.Modifiers()
 
 	// If an overlay is open, clicking dismisses it instead of zooming behind the dialog.
-	if s.showHelp || s.showBookmarks {
+	if s.activeOverlay != OverlayNone {
 		if buttons&(tcell.ButtonPrimary|tcell.ButtonSecondary) != 0 {
-			s.showHelp = false
-			s.showBookmarks = false
+			s.openOverlayLocked(OverlayNone)
 			s.drag = dragSession{}
 			return DirtyChrome
 		}

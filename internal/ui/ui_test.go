@@ -516,7 +516,7 @@ func TestDrawHelpOverlayRendersBoxAndTitle(t *testing.T) {
 	scr := newMockScreen(80, 24, 256)
 	buf := fractal.NewFrameBuffer(80, 48, fractal.DefaultViewport())
 	PresentBuffer(scr, buf, OverlayState{
-		ChromeState: ChromeState{ShowHelp: true},
+		ChromeState: ChromeState{Overlay: OverlayHelp},
 		ShadingState: ShadingState{
 			PaletteIdx: 0,
 			ColorMode:  palette.Mode256,
@@ -1874,7 +1874,7 @@ func TestPresentOverlaysDrawsHelpWithoutClearingBackground(t *testing.T) {
 	scr.Put(0, 0, "X", tcell.StyleDefault)
 	scr.Show()
 
-	PresentOverlays(scr, OverlayState{ChromeState: ChromeState{ShowHelp: true}})
+	PresentOverlays(scr, OverlayState{ChromeState: ChromeState{Overlay: OverlayHelp}})
 
 	// Existing background cell outside the help box must stay intact.
 	ch, _, _ := scr.Get(0, 0)
@@ -1946,7 +1946,7 @@ func TestFractalLayerRestoresCellsOnOverlayAndBoxZoomUpdates(t *testing.T) {
 
 	// Open help, then close it; every cell must match orig again.
 	ovHelp := baseOv
-	ovHelp.ShowHelp = true
+	ovHelp.Overlay = OverlayHelp
 	presentOverlayFast(scr, &layer, ovHelp)
 	presentOverlayFast(scr, &layer, baseOv)
 	for y := range sh {
