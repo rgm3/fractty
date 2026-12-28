@@ -707,10 +707,7 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 							fg = c
 						}
 					}
-					ch := " "
-					if mask != 0 {
-						ch = string(0x2800 | mask)
-					}
+					ch := palette.BrailleGlyph(int(mask))
 					putStyled(x, row, ch, color.Default, fg)
 					continue
 				}

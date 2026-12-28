@@ -521,6 +521,21 @@ func QuadrantBlockCellBG(ul, ur, ll, lr color.Color, termBG RGB) (string, color.
 	return quadrantGlyphs[mask], bg, fg
 }
 
+// BrailleGlyph returns the Unicode Braille character for an 8-bit dot mask
+// (0 returns a space). Precomputed to avoid per-cell string allocations.
+func BrailleGlyph(mask int) string {
+	return brailleGlyphs[mask&0xff]
+}
+
+var brailleGlyphs = func() [256]string {
+	var t [256]string
+	t[0] = " "
+	for i := 1; i < 256; i++ {
+		t[i] = string(rune(0x2800 | i))
+	}
+	return t
+}()
+
 // brailleDotBits maps a row-major 2x4 subpixel grid (index = row*2 + col)
 // to the Unicode Braille Patterns (U+2800..U+28FF) dot bitmask:
 //
@@ -730,5 +745,5 @@ func BrailleBlockCellBG(cs [8]color.Color, termBG RGB) (string, color.Color, col
 			bgMean, fgMean = fgMean, bgMean
 		}
 	}
-	return string(0x2800 | mask), bgMean, fgMean
+	return brailleGlyphs[mask&0xff], bgMean, fgMean
 }
