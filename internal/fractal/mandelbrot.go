@@ -230,7 +230,7 @@ func EvalDEDD(ca, cb DD, limit int) (float32, float64) {
 			return SmoothEscape(i, magSq), DistanceEstimate(magSq, da, db)
 		}
 		da, db = 2*(a.Hi*da-b.Hi*db)+1, 2*(a.Hi*db+b.Hi*da)
-		a, b = DDAdd(DDSub(as, bs), ca), DDAdd(DDMul2(DDMul(a, b)), cb)
+		a, b = ddAddFast(ddSubFast(as, bs), ca), ddAddFast(DDMul2(DDMul(a, b)), cb)
 		if cycle.step(a, b) {
 			return SmoothConverged, 0
 		}

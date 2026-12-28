@@ -80,6 +80,21 @@ func DDSub(a, b DD) DD {
 	return DDAdd(a, b.Neg())
 }
 
+// ddAddFast returns a + b using Hida-Li-Bailey "sloppy" double-double addition
+// (one twoSum + one quickTwoSum, 10 FP ops instead of 20). It preserves ~105
+// bits of precision (well above MinViewportSpan = 1e-28) and inlines cleanly
+// inside EvalDEDD.
+func ddAddFast(a, b DD) DD {
+	s := twoSum(a.Hi, b.Hi)
+	s.Lo += a.Lo + b.Lo
+	return quickTwoSum(s.Hi, s.Lo)
+}
+
+// ddSubFast returns a - b using sloppy double-double subtraction.
+func ddSubFast(a, b DD) DD {
+	return ddAddFast(a, b.Neg())
+}
+
 // DDMul returns a * b in double-double precision.
 func DDMul(a, b DD) DD {
 	p := twoProd(a.Hi, b.Hi)
