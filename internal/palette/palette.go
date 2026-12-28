@@ -106,6 +106,11 @@ type hsvStop struct {
 	h, s, v float64 // h in [0, 360), s and v in [0, 1]
 }
 
+// trueColorLUTSize is the power-of-two resolution of each palette's
+// precomputed truecolor lookup table (4096 stops = 12 KB per palette, finer
+// than 1 LSB per 8-bit RGB channel between stops).
+const trueColorLUTSize = 4096
+
 // Palette defines a smooth fractal color scheme across truecolor, 256-color,
 // and 16-color terminals.
 type Palette struct {
@@ -114,6 +119,7 @@ type Palette struct {
 	stopsHSV []hsvStop
 	ramp256  []int
 	ramp16   []color.Color
+	lut      *[trueColorLUTSize]rgbStop
 }
 
 var allPalettes = []Palette{
@@ -323,11 +329,21 @@ func buildRamp256(p Palette) []int {
 	return ramp
 }
 
+func buildTrueColorLUT(p Palette) *[trueColorLUTSize]rgbStop {
+	lut := new([trueColorLUTSize]rgbStop)
+	for i := range lut {
+		r, g, b := p.evalTrueColor((float64(i) + 0.5) / float64(trueColorLUTSize))
+		lut[i] = rgbStop{r: uint8(r), g: uint8(g), b: uint8(b)}
+	}
+	return lut
+}
+
 func init() {
 	for i := range allPalettes {
 		if allPalettes[i].Name != "ANSI16" {
 			allPalettes[i].ramp256 = buildRamp256(allPalettes[i])
 		}
+		allPalettes[i].lut = buildTrueColorLUT(allPalettes[i])
 	}
 }
 
@@ -524,11 +540,19 @@ func (p Palette) ColorForSmoothShaded(smooth float32, shade float64, mode ColorM
 	}
 }
 
-func (p Palette) sampleTrueColor(t float64) (int32, int32, int32) {
+func (p Palette) evalTrueColor(t float64) (int32, int32, int32) {
 	if len(p.stopsHSV) > 0 {
 		return sampleHSVValues(p.stopsHSV, t)
 	}
 	return sampleRGBValues(p.stopsRGB, t)
+}
+
+func (p Palette) sampleTrueColor(t float64) (int32, int32, int32) {
+	if p.lut != nil {
+		s := p.lut[int(t*trueColorLUTSize)&(trueColorLUTSize-1)]
+		return int32(s.r), int32(s.g), int32(s.b)
+	}
+	return p.evalTrueColor(t)
 }
 
 func (p Palette) rgbForSmooth(smooth float32, colorScale float64) (int32, int32, int32) {
