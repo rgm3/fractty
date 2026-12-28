@@ -54,6 +54,15 @@ Unicode/emoji character sets, and more command-line examples.
 brew install rgm3/tap/fractty
 ```
 
+### Debian, Ubuntu & WSL2 (APT)
+
+```sh
+curl -fsSL https://rgm3.github.io/fractty/pubkey.gpg | sudo gpg --dearmor -o /etc/apt/keyrings/fractty.gpg
+echo "deb [signed-by=/etc/apt/keyrings/fractty.gpg] https://rgm3.github.io/fractty stable main" | sudo tee /etc/apt/sources.list.d/fractty.list
+sudo apt update
+sudo apt install fractty
+```
+
 ### Pre-built Binaries & Packages
 
 Download archives (`.tar.gz` / `.zip`), Linux packages (`.deb` / `.rpm` / `.apk`),
@@ -115,4 +124,4 @@ See [Rendering shortcuts](MATH.md#rendering-shortcuts).
 
 ## AI Usage Disclosure
 
-Parts of this repository—including interactive mouse/viewport fixes, rendering optimizations, double-double precision, color palettes, CLI flags, and unit tests—were developed with the assistance of Google Gemini (via Antigravity). All generated code was reviewed, tested, and verified by the maintainer.
+I started this project over 9 years ago, before LLM coding assistance existed. As you can see from the commit history, Google Gemini has helped me add fixes and features much faster than I could have on my own. Parts of this repo (including interactive mouse/viewport fixes, rendering optimizations, double-double precision, color palettes, CLI flags, and unit tests) were developed with our clippy overlords. I reviewed, tested, and verified all generated code, and worked hard to de-slop it to keep it understandable, maintainable, and clean.

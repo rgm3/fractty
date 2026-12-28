@@ -47,6 +47,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+          WINGET_GITHUB_TOKEN: ${{ secrets.WINGET_GITHUB_TOKEN }}
           GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
           GORELEASER_PREVIOUS_TAG: ${{ steps.prev_tag.outputs.tag }}
 
@@ -60,3 +61,82 @@ jobs:
             dist/*.rpm
             dist/*.apk
             dist/checksums.txt
+
+      - name: Upload .deb artifacts for APT repo
+        if: "!contains(github.ref_name, '-')"
+        uses: actions/upload-artifact@v4
+        with:
+          name: deb-packages
+          path: dist/*.deb
+          if-no-files-found: error
+
+  apt-repo:
+    needs: goreleaser
+    if: "!contains(github.ref_name, '-')"
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout gh-pages
+        uses: actions/checkout@v5
+        with:
+          ref: gh-pages
+          path: gh-pages
+
+      - name: Download .deb artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: deb-packages
+          path: gh-pages/pool/main
+
+      - name: Install dpkg-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dpkg-dev apt-utils
+
+      - name: Import GPG key
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+          APT_GPG_KEY_ID: ${{ secrets.APT_GPG_KEY_ID }}
+        run: |
+          if [ -z "$APT_GPG_PRIVATE_KEY" ] || [ -z "$APT_GPG_KEY_ID" ]; then
+            echo "::error::APT_GPG_PRIVATE_KEY and APT_GPG_KEY_ID secrets must be set"
+            exit 1
+          fi
+          printf '%s\n' "$APT_GPG_PRIVATE_KEY" | gpg --batch --import
+          gpg --armor --export "$APT_GPG_KEY_ID" > gh-pages/pubkey.gpg
+
+      - name: Generate and sign APT metadata
+        env:
+          APT_GPG_KEY_ID: ${{ secrets.APT_GPG_KEY_ID }}
+        run: |
+          cd gh-pages
+          touch .nojekyll
+          for arch in amd64 arm64; do
+            mkdir -p "dists/stable/main/binary-${arch}"
+            dpkg-scanpackages --arch "${arch}" pool/main /dev/null > "dists/stable/main/binary-${arch}/Packages"
+            gzip -n -9 -k -f "dists/stable/main/binary-${arch}/Packages"
+          done
+          cd dists/stable
+          apt-ftparchive \
+            -o APT::FTPArchive::Release::Origin="fractty" \
+            -o APT::FTPArchive::Release::Label="fractty" \
+            -o APT::FTPArchive::Release::Suite="stable" \
+            -o APT::FTPArchive::Release::Codename="stable" \
+            -o APT::FTPArchive::Release::Architectures="amd64 arm64" \
+            -o APT::FTPArchive::Release::Components="main" \
+            -o APT::FTPArchive::Release::Description="fractty APT repository" \
+            release . > Release
+          gpg --batch --yes --default-key "$APT_GPG_KEY_ID" -abs -o Release.gpg Release
+          gpg --batch --yes --default-key "$APT_GPG_KEY_ID" --clearsign -o InRelease Release
+
+      - name: Commit and push gh-pages
+        run: |
+          cd gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .nojekyll pubkey.gpg pool/ dists/
+          if git diff --cached --quiet; then
+            echo "No APT repository changes to commit."
+            exit 0
+          fi
+          git commit -m "apt: publish ${GITHUB_REF_NAME}"
+          git push origin gh-pages

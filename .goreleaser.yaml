@@ -153,36 +153,25 @@ homebrew_casks:
             run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/fractty"]
           end
 
-# Enable once the corresponding repos / tokens are created:
-#
-# scoops:
-#   - name: fractty
-#     repository:
-#       owner: rgm3
-#       name: scoop-bucket
-#       token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
-#     homepage: https://github.com/rgm3/fractty
-#     description: Interactive Mandelbrot set explorer in your terminal
-#     license: GPL-3.0-or-later
-#
-# winget:
-#   - name: fractty
-#     publisher: rgm3
-#     package_identifier: rgm3.fractty
-#     short_description: Interactive Mandelbrot set explorer in your terminal
-#     license: GPL-3.0-or-later
-#     homepage: https://github.com/rgm3/fractty
-#     repository:
-#       owner: rgm3
-#       name: winget-pkgs
-#       branch: "fractty-{{.Version}}"
-#       pull_request:
-#         enabled: true
-#         base:
-#           owner: microsoft
-#           name: winget-pkgs
-#           branch: master
-#       token: "{{ .Env.WINGET_GITHUB_TOKEN }}"
+winget:
+  - name: fractty
+    publisher: rgm3
+    package_identifier: rgm3.fractty
+    short_description: Interactive Mandelbrot set explorer in your terminal
+    license: GPL-3.0-or-later
+    homepage: https://github.com/rgm3/fractty
+    skip_upload: auto
+    repository:
+      owner: rgm3
+      name: winget-pkgs
+      branch: "fractty-{{.Version}}"
+      pull_request:
+        enabled: true
+        base:
+          owner: microsoft
+          name: winget-pkgs
+          branch: master
+      token: "{{ .Env.WINGET_GITHUB_TOKEN }}"
 
 changelog:
   sort: asc
