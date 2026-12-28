@@ -14,7 +14,6 @@ import (
 )
 
 type overlayTheme struct {
-	selection tcell.Style
 	pill      tcell.Style
 	border    tcell.Style
 	title     tcell.Style
@@ -32,7 +31,6 @@ type overlayTheme struct {
 }
 
 var defaultOverlayTheme = overlayTheme{
-	selection: tcell.StyleDefault.Background(color.Black).Foreground(color.Yellow).Bold(true),
 	pill:      tcell.StyleDefault.Background(color.Black).Foreground(color.Yellow).Bold(true),
 	border:    tcell.StyleDefault.Background(color.Black).Foreground(color.Aqua),
 	title:     tcell.StyleDefault.Background(color.Black).Foreground(color.Yellow).Bold(true),
@@ -79,7 +77,7 @@ func drawOverlays(s tcell.Screen, overlay OverlayState, wideRamp int, includeSel
 	chrome := overlay.ChromeState
 	theme := overlayThemeForMode(overlay.ColorMode)
 	if includeSelection && chrome.Selection.Active {
-		drawSelectionBox(s, chrome.Selection, wideRamp)
+		drawSelectionBox(s, chrome.Selection, wideRamp, overlay.ColorMode, overlay.Background)
 	}
 	if chrome.Status != "" {
 		drawStatusPill(s, chrome.Status, wideRamp)
@@ -192,7 +190,37 @@ func drawBox(s tcell.Screen, x0, y0, w, h int, borderStyle, fillStyle tcell.Styl
 	}
 }
 
-func drawSelectionBox(s tcell.Screen, sel SelectionBox, cellWidth int) {
+// rgbLuminance returns the ITU-R BT.709 relative luminance of an 8-bit sRGB
+// triple in [0, 1].
+func rgbLuminance(r, g, b int32) float64 {
+	return (0.2126*float64(r) + 0.7152*float64(g) + 0.0722*float64(b)) / 255.0
+}
+
+// selectionCellStyle returns a box-zoom border style that preserves the
+// underlying cell's background color for a transparent look while picking a
+// contrasting foreground across all palettes and dark/light terminal themes.
+func selectionCellStyle(ch string, base tcell.Style, mode palette.ColorMode, termBG palette.RGB) tcell.Style {
+	if mode == palette.ModeMono {
+		return tcell.StyleDefault.Bold(true).Reverse(ch == "█")
+	}
+	bg := base.GetBackground()
+	var r, g, b int32
+	if bg == color.Default || !bg.Valid() {
+		bg = color.Default
+		r, g, b = termBG.R, termBG.G, termBG.B
+	} else {
+		r, g, b = bg.RGB()
+	}
+	// Switch from yellow to black on warm/bright backgrounds (luma >= 0.45)
+	// so the marquee stays legible over orange/yellow/white bands and light themes.
+	fg := color.Yellow
+	if rgbLuminance(r, g, b) >= 0.45 {
+		fg = color.Black
+	}
+	return tcell.StyleDefault.Background(bg).Foreground(fg).Bold(true)
+}
+
+func drawSelectionBox(s tcell.Screen, sel SelectionBox, cellWidth int, mode palette.ColorMode, termBG palette.RGB) {
 	sw, sh := s.Size()
 	if sw <= 0 || sh <= 0 {
 		return
@@ -216,23 +244,26 @@ func drawSelectionBox(s tcell.Screen, sel SelectionBox, cellWidth int) {
 	clearWideEdges(s, x0, x1, y0, y1, sw, cellWidth)
 	s.LockRegion(x0, y0, x1-x0+1, 1, false)
 	s.LockRegion(x0, y1, x1-x0+1, 1, false)
-	st := defaultOverlayTheme.selection
+	putBorder := func(x, y int, ch string) {
+		underCh, underSt, _ := s.Get(x, y)
+		s.Put(x, y, ch, selectionCellStyle(underCh, underSt, mode, termBG))
+	}
 	if x0 == x1 && y0 == y1 {
-		s.Put(x0, y0, string(tcell.RunePlus), st)
+		putBorder(x0, y0, string(tcell.RunePlus))
 		return
 	}
 	for x := x0 + 1; x < x1; x++ {
-		s.Put(x, y0, string(tcell.RuneHLine), st)
-		s.Put(x, y1, string(tcell.RuneHLine), st)
+		putBorder(x, y0, string(tcell.RuneHLine))
+		putBorder(x, y1, string(tcell.RuneHLine))
 	}
 	for y := y0 + 1; y < y1; y++ {
-		s.Put(x0, y, string(tcell.RuneVLine), st)
-		s.Put(x1, y, string(tcell.RuneVLine), st)
+		putBorder(x0, y, string(tcell.RuneVLine))
+		putBorder(x1, y, string(tcell.RuneVLine))
 	}
-	s.Put(x0, y0, string(tcell.RuneULCorner), st)
-	s.Put(x1, y0, string(tcell.RuneURCorner), st)
-	s.Put(x0, y1, string(tcell.RuneLLCorner), st)
-	s.Put(x1, y1, string(tcell.RuneLRCorner), st)
+	putBorder(x0, y0, string(tcell.RuneULCorner))
+	putBorder(x1, y0, string(tcell.RuneURCorner))
+	putBorder(x0, y1, string(tcell.RuneLLCorner))
+	putBorder(x1, y1, string(tcell.RuneLRCorner))
 }
 
 func drawStatusPill(s tcell.Screen, msg string, cellWidth int) {
@@ -269,8 +300,8 @@ var helpEntries = []helpEntry{
 	{key: "Left click", desc: "Center & zoom in (2x)"},
 	{key: "Right click", desc: "Zoom out at cursor (2x)"},
 	{key: "Left drag", desc: "Pan smoothly"},
-	{key: "Box zoom", desc: "Right drag or Alt/Ctrl+Left drag"},
-	{key: "Wheel", desc: "Zoom (Alt: density, Alt+mid: auto)"},
+	{key: "Box zoom", desc: "Right drag or Alt/Ctrl/Cmd+Left drag"},
+	{key: "Wheel", desc: "Zoom (Alt/Cmd: density, Alt+mid: auto)"},
 	{key: "---", desc: ""},
 	{key: "Help", desc: "? / h (toggle)"},
 	{key: "Quit", desc: "q / Ctrl+C / Esc"},

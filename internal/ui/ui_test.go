@@ -1884,6 +1884,127 @@ func TestPresentSelectionDeltaMovesAndClearsWithoutGhosting(t *testing.T) {
 	}
 }
 
+func TestSelectionCellStyleTransparencyAndContrast(t *testing.T) {
+	darkBG := palette.RGB{R: 16, G: 16, B: 24}
+	lightBG := palette.RGB{R: 253, G: 246, B: 227}
+
+	tests := []struct {
+		name      string
+		underCh   string
+		underSt   tcell.Style
+		mode      palette.ColorMode
+		termBG    palette.RGB
+		wantBG    color.Color
+		wantFG    color.Color
+		wantRev   bool
+	}{
+		{
+			name:    "dark rgb bg keeps bg and uses yellow fg",
+			underCh: "▄",
+			underSt: tcell.StyleDefault.Background(color.NewRGBColor(10, 20, 60)).Foreground(color.White),
+			mode:    palette.ModeTrueColor,
+			termBG:  darkBG,
+			wantBG:  color.NewRGBColor(10, 20, 60),
+			wantFG:  color.Yellow,
+		},
+		{
+			name:    "bright yellow bg keeps bg and flips to black fg",
+			underCh: "▄",
+			underSt: tcell.StyleDefault.Background(color.NewRGBColor(240, 220, 40)).Foreground(color.Black),
+			mode:    palette.ModeTrueColor,
+			termBG:  darkBG,
+			wantBG:  color.NewRGBColor(240, 220, 40),
+			wantFG:  color.Black,
+		},
+		{
+			name:    "warm orange bg flips to black fg",
+			underCh: "▄",
+			underSt: tcell.StyleDefault.Background(color.NewRGBColor(255, 140, 0)),
+			mode:    palette.ModeTrueColor,
+			termBG:  darkBG,
+			wantBG:  color.NewRGBColor(255, 140, 0),
+			wantFG:  color.Black,
+		},
+		{
+			name:    "default bg on dark theme stays transparent with yellow fg",
+			underCh: " ",
+			underSt: tcell.StyleDefault,
+			mode:    palette.ModeTrueColor,
+			termBG:  darkBG,
+			wantBG:  color.Default,
+			wantFG:  color.Yellow,
+		},
+		{
+			name:    "default bg on light theme stays transparent with black fg",
+			underCh: " ",
+			underSt: tcell.StyleDefault,
+			mode:    palette.ModeTrueColor,
+			termBG:  lightBG,
+			wantBG:  color.Default,
+			wantFG:  color.Black,
+		},
+		{
+			name:    "mono empty cell is bold non-reversed",
+			underCh: " ",
+			underSt: tcell.StyleDefault,
+			mode:    palette.ModeMono,
+			termBG:  darkBG,
+			wantBG:  color.Default,
+			wantFG:  color.Default,
+			wantRev: false,
+		},
+		{
+			name:    "mono full block cell is bold reversed",
+			underCh: "█",
+			underSt: tcell.StyleDefault,
+			mode:    palette.ModeMono,
+			termBG:  darkBG,
+			wantBG:  color.Default,
+			wantFG:  color.Default,
+			wantRev: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := selectionCellStyle(tc.underCh, tc.underSt, tc.mode, tc.termBG)
+			if got.GetBackground() != tc.wantBG {
+				t.Errorf("bg = %v, want %v", got.GetBackground(), tc.wantBG)
+			}
+			if got.GetForeground() != tc.wantFG {
+				t.Errorf("fg = %v, want %v", got.GetForeground(), tc.wantFG)
+			}
+			if got.HasBold() != true {
+				t.Errorf("expected bold style")
+			}
+			if got.HasReverse() != tc.wantRev {
+				t.Errorf("reverse = %v, want %v", got.HasReverse(), tc.wantRev)
+			}
+		})
+	}
+}
+
+func TestDrawSelectionBoxInheritsUnderlyingBackgrounds(t *testing.T) {
+	scr := newMockScreen(10, 6, 1<<24)
+	darkCell := tcell.StyleDefault.Background(color.NewRGBColor(10, 10, 40)).Foreground(color.White)
+	brightCell := tcell.StyleDefault.Background(color.NewRGBColor(250, 240, 180)).Foreground(color.Black)
+	scr.Put(2, 1, "▄", darkCell)
+	scr.Put(3, 1, "▄", brightCell)
+	scr.Put(4, 1, " ", tcell.StyleDefault)
+
+	drawSelectionBox(scr, SelectionBox{Active: true, X0: 2, Y0: 1, X1: 4, Y1: 3}, 1, palette.ModeTrueColor, palette.RGB{R: 255, G: 255, B: 255})
+
+	if _, st, _ := scr.Get(2, 1); st.GetBackground() != color.NewRGBColor(10, 10, 40) || st.GetForeground() != color.Yellow {
+		t.Fatalf("dark corner (2,1) style = bg:%v fg:%v, want bg:(10,10,40) fg:yellow", st.GetBackground(), st.GetForeground())
+	}
+	if _, st, _ := scr.Get(3, 1); st.GetBackground() != color.NewRGBColor(250, 240, 180) || st.GetForeground() != color.Black {
+		t.Fatalf("bright edge (3,1) style = bg:%v fg:%v, want bg:(250,240,180) fg:black", st.GetBackground(), st.GetForeground())
+	}
+	if _, st, _ := scr.Get(4, 1); st.GetBackground() != color.Default || st.GetForeground() != color.Black {
+		t.Fatalf("light-theme default corner (4,1) style = bg:%v fg:%v, want bg:default fg:black", st.GetBackground(), st.GetForeground())
+	}
+}
+
 
 func TestDirtyFlagsClassification(t *testing.T) {
 	const w, h = 80, 24
@@ -2578,7 +2699,7 @@ func TestRestoreSelectionBorderWideCorners(t *testing.T) {
 	// right edge x1=6 (touches wide cell [6,7]). Clearing must restore both
 	// outer half-cells on the top and bottom rows, not just interior rows.
 	sel := SelectionBox{Active: true, X0: 3, Y0: 1, X1: 6, Y1: 3}
-	drawSelectionBox(scr, sel, 2)
+	drawSelectionBox(scr, sel, 2, palette.ModeTrueColor, palette.RGB{})
 	layer.restoreSelectionBorder(scr, sel)
 
 	for _, y := range []int{1, 2, 3} {

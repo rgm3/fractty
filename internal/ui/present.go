@@ -182,11 +182,13 @@ type cachedCell struct {
 // overlay-only updates (help, bookmarks, HUD, status pills, box-zoom marquee)
 // can blit and composite overlays with zero subpixel resampling.
 type fractalLayer struct {
-	w, h     int
-	wideRamp int
-	cells    []cachedCell
-	valid    bool
-	lastSel  SelectionBox
+	w, h      int
+	wideRamp  int
+	colorMode palette.ColorMode
+	termBG    palette.RGB
+	cells     []cachedCell
+	valid     bool
+	lastSel   SelectionBox
 }
 
 func (l *fractalLayer) resize(w, h int) {
@@ -297,7 +299,7 @@ func presentSelectionDelta(s tcell.Screen, layer *fractalLayer, chrome ChromeSta
 	}
 	layer.restoreSelectionBorder(s, layer.lastSel)
 	if chrome.Selection.Active {
-		drawSelectionBox(s, chrome.Selection, layer.wideRamp)
+		drawSelectionBox(s, chrome.Selection, layer.wideRamp, layer.colorMode, layer.termBG)
 	}
 	if chrome.Status != "" {
 		drawStatusPill(s, chrome.Status, layer.wideRamp)
@@ -384,6 +386,8 @@ func renderFractalLayerCells(s tcell.Screen, layer *fractalLayer, buf *fractal.F
 		return 0
 	}
 	layer.wideRamp = wideRamp
+	layer.colorMode = shading.ColorMode
+	layer.termBG = shading.Background
 	layer.valid = true
 	return wideRamp
 }
