@@ -462,15 +462,6 @@ func colorLinearRGB(c color.Color, bg RGB) (float64, float64, float64) {
 	return srgbToLin[uint8(r)], srgbToLin[uint8(g)], srgbToLin[uint8(b)]
 }
 
-func linearColorDist2(a, b color.Color, bg RGB) float64 {
-	ar, ag, ab := colorLinearRGB(a, bg)
-	br, bgc, bb := colorLinearRGB(b, bg)
-	dr := ar - br
-	dg := ag - bgc
-	db := ab - bb
-	return dr*dr + dg*dg + db*db
-}
-
 // QuadrantBlockCell packs 4 subpixel colors (UL, UR, LL, LR) into one Unicode
 // 2x2 quadrant glyph with a single (bg, fg) color pair, assuming a black
 // default terminal background. See QuadrantBlockCellBG to supply a custom bg.
@@ -491,20 +482,36 @@ func QuadrantBlockCellBG(ul, ur, ll, lr color.Color, termBG RGB) (string, color.
 	}
 
 	cs := [4]color.Color{ul, ur, ll, lr}
-	bg, fg := cs[0], cs[1]
+	var lin [4][3]float64
+	for i, c := range cs {
+		r, g, b := colorLinearRGB(c, termBG)
+		lin[i] = [3]float64{r, g, b}
+	}
+
+	bgIdx, fgIdx := 0, 1
 	bestDist := -1.0
 	for i := range 4 {
+		ai := lin[i]
 		for j := i + 1; j < 4; j++ {
-			if d := linearColorDist2(cs[i], cs[j], termBG); d > bestDist {
+			bj := lin[j]
+			dr := ai[0] - bj[0]
+			dg := ai[1] - bj[1]
+			db := ai[2] - bj[2]
+			if d := dr*dr + dg*dg + db*db; d > bestDist {
 				bestDist = d
-				bg, fg = cs[i], cs[j]
+				bgIdx, fgIdx = i, j
 			}
 		}
 	}
 
+	bg, fg := cs[bgIdx], cs[fgIdx]
+	bl, fl := lin[bgIdx], lin[fgIdx]
 	mask := 0
 	for k, c := range cs {
-		if c == fg || linearColorDist2(c, fg, termBG) < linearColorDist2(c, bg, termBG) {
+		lk := lin[k]
+		dfr, dfg, dfb := lk[0]-fl[0], lk[1]-fl[1], lk[2]-fl[2]
+		dbr, dbg, dbb := lk[0]-bl[0], lk[1]-bl[1], lk[2]-bl[2]
+		if c == fg || dfr*dfr+dfg*dfg+dfb*dfb < dbr*dbr+dbg*dbg+dbb*dbb {
 			mask |= 1 << k
 		}
 	}
