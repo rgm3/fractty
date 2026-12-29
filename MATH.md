@@ -3,6 +3,14 @@
 This document covers the mathematics, coloring, and rendering techniques behind
 [fractty](README.md).
 
+- [The Mandelbrot set](#the-mandelbrot-set)
+- [Escape time and smooth coloring](#escape-time-and-smooth-coloring)
+- [Filaments and distance estimation](#filaments-and-distance-estimation)
+- [Iteration limits](#iteration-limits)
+- [Rendering shortcuts](#rendering-shortcuts)
+- [Perturbation theory](#perturbation-theory)
+- [References](#references)
+
 ## The Mandelbrot set
 
 For every complex number *c*, iterate the quadratic map z ↦ z² + c starting
@@ -91,21 +99,90 @@ Automatic limits stay bounded within a safe default range (see `MinMaxIter` and
 
 ## Rendering shortcuts
 
+To stay interactive on the CPU, fractty combines several classic shortcuts:
+
 * **[Cardioid and period-2 bulb checking](https://mathr.co.uk/blog/2022-11-19_cardioid_and_bulb_checking.html)** [[4]](#references)
   spots the two largest interior regions in O(1) without iterating.
 * **[Brent's cycle detection](https://www.geeksforgeeks.org/dsa/brents-cycle-detection-algorithm/)** [[5]](#references)
   stops orbits that have settled into an attracting cycle (any smaller bulb),
   so most interior pixels finish early.
-* **[Mariani–Silver subdivision](https://ricomariani.medium.com/the-mariani-silver-algorithm-for-drawing-the-mandelbrot-set-a71e31bc20b6)** [[6]](#references):
-  the Mandelbrot set is connected and has no holes, so a rectangle whose whole
-  border is black is filled black without computing its inside.
+* **[Mariani–Silver subdivision](https://ricomariani.medium.com/the-mariani-silver-algorithm-for-drawing-the-mandelbrot-set-a71e31bc20b6)** [[6]](#references)
+  exploits the fact that the Mandelbrot set is connected and has no holes: any
+  rectangle whose whole border is black is filled black without computing its
+  inside.
 * **[Double-double arithmetic](https://en.wikipedia.org/wiki/Quadruple-precision_floating-point_format#Double-double_arithmetic)** [[7]](#references)
-  (~106-bit) takes over below a 10⁻¹² view span, where float64 coordinates can
+  (~106-bit) takes over below a 10⁻¹² view span, where `float64` coordinates can
   no longer tell neighboring pixels apart. It allows zooms to about 10²⁸×.
-* **Progressive reuse**: pans keep already computed pixels and cached AA
-  corners, zooms show an upscaled preview right away, and truecolor terminals
-  get Quincunx shared-corner anti-aliasing along boundary pixels (selected by
-  distance estimate or a set-boundary crossing).
+* **[Perturbation theory](#perturbation-theory)** [[8]](#references)[[9]](#references)[[10]](#references)
+  keeps those deep zooms fast by running double-double math on a single
+  reference orbit per frame and tracking nearby pixels as small `float64`
+  offsets.
+* **Progressive reuse** keeps already computed pixels and cached AA corners on
+  pan, shows an upscaled preview right away on zoom, and applies Quincunx
+  shared-corner anti-aliasing along boundary pixels on truecolor terminals.
+
+## Perturbation theory
+
+At deep zooms (below a 10⁻¹² view span), running double-double arithmetic from
+scratch for every pixel gets expensive quickly. **Perturbation theory**
+[[8]](#references)[[9]](#references)[[10]](#references) takes advantage of the
+observation that in a deep zoom, every pixel on screen is very close to the
+center of the view, so its orbit stays close to the center's orbit for most of
+its iterations.
+
+Instead of computing a full high-precision orbit for every pixel, fractty
+computes **one** double-double *reference orbit* Zₙ at the viewport center c₀,
+then tracks each nearby pixel c = c₀ + Δc only as a tiny offset (delta)
+δₙ = zₙ − Zₙ from that reference:
+
+```text
+zₙ₊₁ = (Zₙ + δₙ)² + (c₀ + Δc)
+     = (Zₙ² + c₀) + 2·Zₙ·δₙ + δₙ² + Δc
+     = Zₙ₊₁       + 2·Zₙ·δₙ + δₙ² + Δc
+```
+
+Subtracting the reference orbit cancels the large Zₙ² term analytically, leaving
+only the small delta:
+
+```text
+δₙ₊₁ = 2·Zₙ·δₙ + δₙ² + Δc
+```
+
+Because we never subtract two large, nearly equal numbers, standard hardware
+`float64` keeps full precision for δₙ even when neighboring pixels differ by
+only 10⁻²⁸.
+
+| Method | Cost (W × H pixels, N iterations, K× DD overhead) |
+| :--- | :--- |
+| Double-double per pixel | O(K · N · W · H) |
+| Perturbation (fractty) | O(K · N + N · W · H) |
+| Perturbation + series approximation | O(K · N + (N − M) · W · H) |
+
+In practice this yields roughly a **3× speedup** in deep zooms on the CPU,
+without arbitrary-precision bigfloats or GPU code.
+
+### Glitches and rebasing
+
+Perturbation can lose accuracy ("glitch") when a pixel's orbit drifts far from
+the reference orbit and passes near zero—classically flagged by Pauldelbrot's
+heuristic |Zₙ + δₙ| ≪ |Zₙ|. Many renderers detect glitches after a pass and
+recompute those pixels against extra reference orbits.
+
+To stay simple and threshold-free, fractty uses **Zhuoran's rebasing**
+[[11]](#references) instead: whenever the reconstructed point z = Zₙ + δₙ is
+closer to zero than the offset δₙ is (|z| < |δₙ|), or the reference orbit ends,
+it resets δₙ = z and restarts from Z₀ = 0. That keeps the error small using just
+one read-only reference orbit shared across all CPU workers.
+
+### Series approximation (not used)
+
+Ultra-deep zoomers often layer **series approximation** on top of perturbation
+[[8]](#references)[[9]](#references)[[10]](#references), expanding δₙ as a
+Taylor polynomial in Δc (δₙ ≈ AₙΔc + BₙΔc² + CₙΔc³ + …) to skip the first M
+iterations across the whole frame at once. fractty intentionally stops at
+single-reference rebased perturbation: series approximation relies on probe
+points and heuristic accuracy thresholds, and within the 10⁻²⁸ double-double
+limit the simpler algorithm is already fast enough.
 
 ## References
 
@@ -133,7 +210,16 @@ Automatic limits stay bounded within a safe default range (see `MinMaxIter` and
    Overview: Wikipedia, *"Quadruple-precision floating-point format §
    Double-double arithmetic,"*
    <https://en.wikipedia.org/wiki/Quadruple-precision_floating-point_format#Double-double_arithmetic>
-8. Wikipedia, *"Plotting algorithms for the Mandelbrot set,"*
-   <https://en.wikipedia.org/wiki/Plotting_algorithms_for_the_Mandelbrot_set>;
+8. Wikipedia, *"Plotting algorithms for the Mandelbrot set § Perturbation theory
+   and series approximation,"*
+   <https://en.wikipedia.org/wiki/Plotting_algorithms_for_the_Mandelbrot_set#Perturbation_theory_and_series_approximation>;
    *"Mandelbrot set,"* <https://en.wikipedia.org/wiki/Mandelbrot_set>;
    *"Julia set,"* <https://en.wikipedia.org/wiki/Julia_set>.
+9. P. Thompson, *"Perturbation Theory and the Mandelbrot Set,"* 2022.
+   <https://philthompson.me/2022/Perturbation-Theory-and-the-Mandelbrot-set.html>
+10. K. I. Martin, *"Superfractalthing Maths"* (`sft_maths.pdf`), 2013
+    (archived copy linked from Thompson [[9]](#references)).
+11. Zhuoran, *"Another solution to perturbation glitches,"* FractalForums,
+    Dec. 2021. Overview: C. Heiland-Allen, *"Deep zoom theory and practice
+    (again),"* mathr.co.uk, Feb. 21, 2022.
+    <https://mathr.co.uk/blog/2022-02-21_deep_zoom_theory_and_practice_again.html>

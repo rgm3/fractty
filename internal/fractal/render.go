@@ -36,17 +36,30 @@ type pixelEvaluator struct {
 	deep     bool
 	invPixel float64 // pixels per complex-plane unit
 	step     int     // subpixel stride (1 for full-res, 2 for aligned half-res)
+	ref      *refOrbit
 }
 
 func newPixelEvaluator(buf *FrameBuffer) pixelEvaluator {
+	deep := buf.VP.NeedsDeepPrecisionForSize(buf.W, buf.H)
+	// For deep zooms, compute one double-double reference orbit at the viewport
+	// center and share it read-only across all workers so individual pixels can
+	// track tiny offsets in fast float64 (see perturbation.go).
+	var ref *refOrbit
+	if deep && buf.MaxIter > 0 && !inMainCardioidOrBulbStrict(buf.VP.CX.Hi, buf.VP.CY.Hi) {
+		r := newRefOrbit(buf.VP.CX, buf.VP.CY, buf.MaxIter)
+		if r.maxRef > 0 {
+			ref = r
+		}
+	}
 	return pixelEvaluator{
 		vp:       buf.VP,
 		w:        buf.W,
 		h:        buf.H,
 		limit:    buf.MaxIter,
-		deep:     buf.VP.NeedsDeepPrecisionForSize(buf.W, buf.H),
+		deep:     deep,
 		invPixel: 1.0 / buf.PixelSize(),
 		step:     1,
+		ref:      ref,
 	}
 }
 
@@ -57,14 +70,20 @@ func (e pixelEvaluator) at(x, y int) (float32, float32) {
 
 // atFrac evaluates a fractional subpixel coordinate (pixel centers are at +0.5).
 func (e pixelEvaluator) atFrac(px, py float64) (float32, float32) {
-	re := e.vp.SubpixelFracXToRealDD(px, e.w)
-	im := e.vp.SubpixelFracYToImagDD(py, e.h)
 	var v float32
 	var dist float64
-	if e.deep {
-		v, dist = EvalDEDD(re, im, e.limit)
+	if e.ref != nil {
+		dca := (px/float64(e.w) - 0.5) * e.vp.SpanX
+		dcb := (py/float64(e.h) - 0.5) * e.vp.SpanY
+		v, dist = e.ref.eval(dca, dcb, e.limit)
 	} else {
-		v, dist = EvalDE(re.Float64(), im.Float64(), e.limit)
+		re := e.vp.SubpixelFracXToRealDD(px, e.w)
+		im := e.vp.SubpixelFracYToImagDD(py, e.h)
+		if e.deep {
+			v, dist = EvalDEDD(re, im, e.limit)
+		} else {
+			v, dist = EvalDE(re.Float64(), im.Float64(), e.limit)
+		}
 	}
 	return v, float32(min(dist*e.invPixel, MaxDistPx))
 }

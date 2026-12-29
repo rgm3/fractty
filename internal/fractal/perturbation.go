@@ -1,0 +1,169 @@
+// SPDX-FileCopyrightText: 2022-2026 Roland G. McIntosh
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package fractal
+
+import "math"
+
+// Perturbation theory speeds up deep Mandelbrot zooms by computing a single
+// high-precision reference orbit once per frame (at the viewport center c0) and
+// tracking every nearby pixel as a small offset from that reference using fast
+// standard float64 math, rather than running slow double-double arithmetic from
+// scratch on every pixel.
+//
+// If Z_n is the reference orbit for c0 and z_n = Z_n + δ_n is a nearby pixel's
+// orbit for c = c0 + Δc, then:
+//
+//	z_{n+1} = (Z_n + δ_n)² + (c0 + Δc)
+//	        = (Z_n² + c0) + 2·Z_n·δ_n + δ_n² + Δc
+//	        = Z_{n+1}     + 2·Z_n·δ_n + δ_n² + Δc
+//
+// Subtracting the reference orbit cancels the huge Z_n² term analytically, so
+// only the tiny delta survives:
+//
+//	δ_{n+1} = 2·Z_n·δ_n + δ_n² + Δc
+//
+// Because we never subtract two large, nearly equal numbers, float64 keeps full
+// precision for δ even when neighboring pixels differ by only 1e-28. With W*H
+// pixels, N iterations, and double-double costing K× more than float64, total
+// work drops from O(K·N·W·H) to O(K·N + N·W·H).
+//
+// When a pixel's dynamics diverge from the reference (especially near zero),
+// classic perturbation renderers detect "glitches" after the fact using
+// Pauldelbrot's heuristic (|Z_n + δ_n| << |Z_n|) and recompute those pixels with
+// extra reference orbits. Instead, we use Zhuoran's rebasing: whenever the
+// reconstructed iterate z is closer to zero than δ is (|z| < |δ|), or the
+// reference orbit runs out, we reset δ = z and restart at Z_0 = 0. That needs
+// no arbitrary glitch threshold and only one reference orbit per frame.
+
+// refPoint stores one iterate Z_n of the double-double reference orbit, rounded
+// to float64 for fast perturbation evaluation.
+type refPoint struct {
+	re, im float64
+}
+
+// refOrbit holds a single Mandelbrot reference orbit computed in double-double
+// precision at the viewport center (cx, cy). Workers read it concurrently with
+// zero allocations and no synchronization.
+type refOrbit struct {
+	cx, cy DD
+	pts    []refPoint
+	maxRef int // index of the last valid iterate in pts (len(pts) - 1)
+	limit  int
+}
+
+// newRefOrbit computes the Mandelbrot orbit of c0 = (cx, cy) in double-double
+// precision up to limit iterations, stopping early if the orbit escapes past
+// BailoutSq.
+func newRefOrbit(cx, cy DD, limit int) *refOrbit {
+	if limit <= 0 {
+		return &refOrbit{cx: cx, cy: cy, pts: []refPoint{{}}, limit: limit}
+	}
+	pts := make([]refPoint, 0, min(limit, 1024))
+	var a, b DD
+	for range limit {
+		as := DDSqr(a)
+		bs := DDSqr(b)
+		magSq := as.Hi + bs.Hi
+		if magSq > BailoutSq {
+			break
+		}
+		pts = append(pts, refPoint{re: a.Hi, im: b.Hi})
+		a, b = ddAddFast(ddSubFast(as, bs), cx), ddAddFast(DDMul2(DDMul(a, b)), cy)
+	}
+	if len(pts) == 0 {
+		pts = append(pts, refPoint{})
+	}
+	return &refOrbit{
+		cx:     cx,
+		cy:     cy,
+		pts:    pts,
+		maxRef: len(pts) - 1,
+		limit:  limit,
+	}
+}
+
+// eval evaluates a pixel at offset (dca, dcb) from the reference center c0 by
+// tracking only its small delta δ from the precomputed reference orbit in
+// float64, down to MinViewportSpan (1e-28). It returns the smooth escape value
+// and exterior distance estimate, matching EvalDEDD's contract.
+func (r *refOrbit) eval(dca, dcb float64, limit int) (float32, float64) {
+	// If the reference escaped immediately (pts only holds Z_0 = 0), fall back
+	// to direct double-double evaluation for this pixel.
+	if r.maxRef == 0 {
+		return EvalDEDD(DDAddFloat(r.cx, dca), DDAddFloat(r.cy, dcb), limit)
+	}
+	if inMainCardioidOrBulbStrict(r.cx.Hi+dca, r.cy.Hi+dcb) {
+		return SmoothConverged, 0
+	}
+
+	pts := r.pts
+	maxRef := r.maxRef
+
+	var dr, di float64 // perturbation delta δ = z - Z_{refIter}
+	var da, db float64 // orbit derivative dz/dc for distance estimation
+	refIter := 0
+
+	// Brent's cycle detection adapted for perturbation. Checking the full z = Z + δ
+	// in float64 would lose δ's precision when |δ| is tiny (e.g. 1e-20), falsely
+	// marking slowly escaping boundary points as periodic. Requiring the same
+	// refIter cancels Z identically (z_i - z_old = δ_i - δ_old), and scaling the
+	// tolerance by |Δc| keeps distinct deep-zoom orbits from colliding.
+	deltaMag := math.Hypot(dca, dcb)
+	checkCycle := deltaMag > 0
+	cycleTol := 1e-12 * deltaMag
+	var oldDr, oldDi float64
+	oldRef := -1
+	period := 0
+	checkEvery := brentInitialPeriod
+
+	for i := range limit {
+		// Reconstruct the pixel's true iterate z = Z_{refIter} + δ to test
+		// escape and drive the distance-estimate derivative.
+		rp := pts[refIter]
+		zr, zi := rp.re, rp.im
+		fr := zr + dr
+		fi := zi + di
+		magSq := fr*fr + fi*fi
+		if magSq > BailoutSq {
+			return SmoothEscape(i, magSq), DistanceEstimate(magSq, da, db)
+		}
+
+		if checkCycle {
+			if refIter == oldRef &&
+				math.Abs(dr-oldDr) < cycleTol && math.Abs(di-oldDi) < cycleTol {
+				return SmoothConverged, 0
+			}
+			period++
+			if period >= checkEvery {
+				period = 0
+				oldRef = refIter
+				oldDr, oldDi = dr, di
+				checkEvery *= 2
+			}
+		}
+
+		// Zhuoran rebasing: if the full iterate is closer to zero than δ is
+		// (or the reference orbit has ended), restart from Z_0 = 0 with δ = z.
+		// This prevents perturbation glitches with no magic threshold and only
+		// one reference orbit.
+		if magSq < dr*dr+di*di || refIter == maxRef {
+			dr, di = fr, fi
+			zr, zi = 0, 0
+			refIter = 0
+		}
+
+		da, db = 2*(fr*da-fi*db)+1, 2*(fr*db+fi*da)
+
+		// Advance δ_{n+1} = (2·Z + δ)·δ + Δc. Factoring out δ avoids computing
+		// (Z + δ)² - Z², preserving precision when |δ| is very small.
+		tr := 2*zr + dr
+		ti := 2*zi + di
+		nr := tr*dr - ti*di + dca
+		ni := tr*di + ti*dr + dcb
+		dr, di = nr, ni
+		// Safe without a bounds check: r.maxRef == 0 returned early above.
+		refIter++
+	}
+	return SmoothUnresolved, 0
+}
