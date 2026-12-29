@@ -170,6 +170,29 @@ func (f *optionalPrintFlag) Set(s string) error {
 
 // normalizePrintFlag rewrites "--print WxH" to "--print=WxH" so standard
 // flag parsing treats the optional dimension as the flag value.
+func writeWrappedList(w io.Writer, items []string, indent string, width int) {
+	line := indent
+	for i, item := range items {
+		tok := item
+		if i < len(items)-1 {
+			tok += ","
+		}
+		if line == indent {
+			line += tok
+			continue
+		}
+		if len(line)+1+len(tok) > width {
+			fmt.Fprintln(w, line)
+			line = indent + tok
+		} else {
+			line += " " + tok
+		}
+	}
+	if line != indent {
+		fmt.Fprintln(w, line)
+	}
+}
+
 func normalizePrintFlag(args []string) []string {
 	out := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
@@ -223,11 +246,13 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 		fmt.Fprintf(stderr, "  --glyphs <mode>      Glyphs: auto, half, quad, braille, ascii, ascii-fine, or \"[...]\" (default \"auto\")\n")
 		fmt.Fprintf(stderr, "  --attrs <mode>       SGR attributes (dim/bold): auto, on, off (default \"auto\")\n")
 		fmt.Fprintf(stderr, "  --invert             Invert set interior glyph or cell foreground/background\n")
-		fmt.Fprintf(stderr, "  --palette <name>     Initial palette (%s)\n", strings.Join(palette.Names(), ", "))
+		fmt.Fprintf(stderr, "  --palette <name>     Initial color palette (default: random)\n")
+		writeWrappedList(stderr, palette.Names(), "                       ", 100)
 		fmt.Fprintf(stderr, "  --center <re,im>     Center coordinate (e.g. --center -0.088,0.654)\n")
 		fmt.Fprintf(stderr, "  --zoom <factor>      Zoom magnification relative to default view (e.g. --zoom 1e4)\n")
 		fmt.Fprintf(stderr, "  --rotate <deg>       Clockwise rotation in degrees (e.g. --rotate 45)\n")
-		fmt.Fprintf(stderr, "  --bookmark <name>    Jump to a built-in location (%s)\n", strings.Join(BookmarkNames(), ", "))
+		fmt.Fprintf(stderr, "  --bookmark <name>    Jump to a built-in location\n")
+		writeWrappedList(stderr, BookmarkNames(), "                       ", 100)
 		fmt.Fprintf(stderr, "  --iter <n>           Fix max iterations (%d..%d) instead of auto-tuning\n", fractal.MinManualIter, fractal.MaxMaxIter)
 		fmt.Fprintf(stderr, "  --aspect <ratio>     Cell width:height ratio (%.2f..%.2f, default %.2f; 0.60 for line printers)\n", fractal.MinCharAspect, fractal.MaxCharAspect, fractal.DefaultCharAspect)
 		fmt.Fprintf(stderr, "  --bg <RRGGBB>        Terminal background for edge blending (default: auto-detect; e.g. --bg 282828)\n")

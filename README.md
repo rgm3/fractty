@@ -33,11 +33,35 @@ Iterations are tuned automatically (see [MATH.md](MATH.md#iteration-limits));
 
 ### Command-Line Flags
 
-Run `fractty --help` for all options (`--color`, `--dither`, `--glyphs`,
-`--invert`, `--palette`, `--center`, `--zoom`, `--rotate`, `--bookmark`, `--iter`,
-`--aspect`, `--bg`, `--print [WxH]`). Built-in bookmarks:
-`overview`, `seahorse`, `elephant`, `triple-spiral`, `seahorse-deep`,
-`minibrot`, `dendrite`, `feigenbaum`, `spiral`, `needle-chasm`.
+```text
+fractty - interactive Mandelbrot set explorer in your terminal
+
+Usage: fractty [options]
+
+Options:
+  --color <mode>       Color mode: auto, mono, 16, 256, or truecolor (default "auto")
+  --dither <mode>      Dithering for mono/16/256-color: auto, none, bayer, mix (default "auto")
+  --glyphs <mode>      Glyphs: auto, half, quad, braille, ascii, ascii-fine, or "[...]" (default "auto")
+  --attrs <mode>       SGR attributes (dim/bold): auto, on, off (default "auto")
+  --invert             Invert set interior glyph or cell foreground/background
+  --palette <name>     Initial color palette (default: random)
+                       Ocean, Fire, Twilight, Emerald, Spectrum, Grayscale, Aurora, Sunset, ANSI16,
+                       GameBoy, CGA, AmberCRT, GreenCRT, C64, PICO8, Viridis, Inferno, Plasma
+  --center <re,im>     Center coordinate (e.g. --center -0.088,0.654)
+  --zoom <factor>      Zoom magnification relative to default view (e.g. --zoom 1e4)
+  --rotate <deg>       Clockwise rotation in degrees (e.g. --rotate 45)
+  --bookmark <name>    Jump to a built-in location
+                       overview, seahorse, elephant, triple-spiral, seahorse-deep, minibrot,
+                       dendrite, feigenbaum, spiral, needle-chasm
+  --iter <n>           Fix max iterations (10..100000) instead of auto-tuning
+  --aspect <ratio>     Cell width:height ratio (0.25..1.00, default 0.50; 0.60 for line printers)
+  --bg <RRGGBB>        Terminal background for edge blending (default: auto-detect; e.g. --bg 282828)
+  --print [WxH]        Render one frame and exit, optionally at WxH cells (e.g. 80x23)
+  --version            Print version information and exit
+  --help, -h           Show this help message and exit
+
+Press '?' or 'h' inside fractty for interactive keyboard and mouse controls.
+```
 
 ```sh
 fractty --bookmark seahorse
@@ -96,11 +120,19 @@ Brent's cycle detection, and double-double deep-zoom arithmetic.
 
 ## FAQ
 
+### Why am I getting 256 colors instead of truecolor?
+
+If you are confident your terminal supports 24-bit color, run with
+`COLORTERM=truecolor fractty` (or export `COLORTERM=truecolor` in your shell
+profile). You can also force it just for fractty with `--color truecolor`.
+
 ### Why does the picture refine again after it looks finished?
 
-The frame looked under-iterated, so fractty doubled the iteration limit (the
-status line shows `Auto iterations: N`). Only pixels that had not escaped are
-recomputed. See [Iteration limits](MATH.md#iteration-limits).
+On truecolor terminals, fractty runs a Quincunx anti-aliasing pass after the
+initial preview, which can be noticeably slow in large windows. If a frame
+still looks under-iterated, fractty also doubles the iteration limit and
+recomputes only the pixels that had not escaped. See
+[Iteration limits](MATH.md#iteration-limits).
 
 ### Why do deep zooms get slower?
 
