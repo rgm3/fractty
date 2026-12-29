@@ -80,29 +80,50 @@ func worldBayerOffset(vp fractal.Viewport, w, h int) (int, int) {
 		bayerAxisOffset(vp.SubpixelFracYToImagDD(0, h), dy)
 }
 
+func applyCellAttr(st tcell.Style, attr palette.CellAttr) tcell.Style {
+	if attr&palette.AttrDim != 0 {
+		st = st.Dim(true)
+	}
+	if attr&palette.AttrBold != 0 {
+		st = st.Bold(true)
+	}
+	return st
+}
+
+// monoSubpixelT returns the normalized [0, 1] escape brightness for subpixel i
+// in monochrome mode, using precomputed (lo, invSpan) to avoid per-subpixel
+// floating-point divisions.
+func monoSubpixelT(buf *fractal.FrameBuffer, i int, lo, invSpan float64, invert bool) float64 {
+	var t float64
+	if buf.States[i] != fractal.PixelEmpty && buf.Vals[i] >= 0 {
+		lv := math.Log2(float64(buf.Vals[i]) + 1.0)
+		t = (lv - lo) * invSpan
+		t = min(max(t, 0.0), 1.0)
+	}
+	if invert {
+		t = 1.0 - t
+	}
+	return t
+}
+
+func monoRangeScale(buf *fractal.FrameBuffer, lo, hi float64) (float64, float64) {
+	if hi > lo {
+		return lo, 1.0 / (hi - lo)
+	}
+	return 0.0, 1.0 / math.Log2(float64(max(buf.MaxIter, 2))+1.0)
+}
+
 // monoPixelOn decides whether a monochrome subpixel at (x, y) is lit.
 // With DitherBayer, escaped pixels are normalized against the frame's
 // [lo, hi] log2(smooth+1) range and compared against the world-anchored 8x8
 // Bayer matrix so deep zooms with no visible interior still render full detail.
 // With DitherNone, it falls back to a crisp binary escaped-vs-interior mask.
 func monoPixelOn(buf *fractal.FrameBuffer, i, x, y, offX, offY int, lo, hi float64, shading ShadingState) bool {
-	var on bool
-	if buf.States[i] != fractal.PixelEmpty && buf.Vals[i] >= 0 {
-		if shading.DitherMode == palette.DitherBayer {
-			lv := math.Log2(float64(buf.Vals[i]) + 1.0)
-			var t float64
-			if hi > lo {
-				t = (lv - lo) / (hi - lo)
-			} else {
-				denom := math.Log2(float64(max(buf.MaxIter, 2)) + 1.0)
-				t = lv / denom
-			}
-			t = min(max(t, 0.0), 1.0)
-			on = t > palette.BayerThreshold(x+offX, y+offY)
-		} else {
-			on = true
-		}
+	if shading.DitherMode == palette.DitherBayer {
+		mLo, mInv := monoRangeScale(buf, lo, hi)
+		return monoSubpixelT(buf, i, mLo, mInv, shading.Invert) > palette.BayerThreshold(x+offX, y+offY)
 	}
+	on := buf.States[i] != fractal.PixelEmpty && buf.Vals[i] >= 0
 	if shading.Invert {
 		on = !on
 	}
@@ -122,6 +143,18 @@ func pixelColor(buf *fractal.FrameBuffer, i, x, y, offX, offY int, monoLo, monoH
 	}
 	var c color.Color
 	switch {
+	case shading.ColorMode == palette.ModeTrueColor && pal.IsDiscrete():
+		if buf.States[i] == fractal.PixelEmpty {
+			c = color.Default
+		} else if shading.DitherMode == palette.DitherBayer {
+			shade := palette.EdgeShade(buf.Dists[i])
+			if shading.GlyphMode.IsRamp() {
+				shade = 1.0
+			}
+			c = pal.ColorForSmoothBayer(buf.Vals[i], shade, x+offX, y+offY, shading.ColorMode, scale, shading.Background)
+		} else {
+			c = pal.ColorForSmoothDiscrete(buf.Vals[i], scale)
+		}
 	case shading.ColorMode == palette.ModeTrueColor:
 		c = bufferPixelColor(buf, i, x, y, pal, shading, scale)
 	case buf.States[i] == fractal.PixelEmpty:
@@ -186,6 +219,10 @@ type fractalLayer struct {
 	wideRamp  int
 	colorMode palette.ColorMode
 	termBG    palette.RGB
+	monoLo    float64
+	monoHi    float64
+	monoOffX  int
+	monoOffY  int
 	cells     []cachedCell
 	valid     bool
 	lastSel   SelectionBox
@@ -364,12 +401,92 @@ func (c captureSink) LockRegion(x, y, w, h int, lock bool) {
 
 // PresentBuffer renders buf and any active UI overlays onto s using tcell/v3 Put APIs.
 func PresentBuffer(s tcell.Screen, buf *fractal.FrameBuffer, overlay OverlayState) {
-	wideRamp := renderFractalCells(s, buf, overlay.ShadingState)
+	wideRamp, _ := renderFractalCells(s, buf, overlay.ShadingState)
 	if wideRamp == 0 {
 		return
 	}
 	drawOverlays(s, overlay, wideRamp, true)
 	s.Show()
+}
+
+type monoFrameCache struct {
+	lo, hi     float64
+	offX, offY int
+}
+
+func putMonoBrailleCell(s cellSink, buf *fractal.FrameBuffer, x, row, x0, x1, y0, y1, y2, y3, offX, offY int, mLo, mInv float64, invert bool) {
+	coords := [8][2]int{
+		{x0, y0}, {x1, y0},
+		{x0, y1}, {x1, y1},
+		{x0, y2}, {x1, y2},
+		{x0, y3}, {x1, y3},
+	}
+	var ts [8]float64
+	var sum float64
+	for k, pt := range coords {
+		t := monoSubpixelT(buf, pt[1]*buf.W+pt[0], mLo, mInv, invert)
+		ts[k] = t
+		sum += t
+	}
+	attr, scale := palette.MonoCellTier(sum * 0.125)
+	var mask rune
+	for k, pt := range coords {
+		if ts[k]*scale > palette.BayerThreshold(pt[0]+offX, pt[1]+offY) {
+			mask |= palette.BrailleDotBits[k]
+		}
+	}
+	ch := palette.BrailleGlyph(int(mask))
+	if ch == " " {
+		attr = palette.AttrNone
+	}
+	s.Put(x, row, ch, applyCellAttr(tcell.StyleDefault, attr))
+}
+
+func putMonoQuadCell(s cellSink, buf *fractal.FrameBuffer, x, row, leftX, rightX, topY, botY, offX, offY int, mLo, mInv float64, invert bool) {
+	coords := [4][2]int{
+		{leftX, topY}, {rightX, topY},
+		{leftX, botY}, {rightX, botY},
+	}
+	var ts [4]float64
+	var sum float64
+	for k, pt := range coords {
+		t := monoSubpixelT(buf, pt[1]*buf.W+pt[0], mLo, mInv, invert)
+		ts[k] = t
+		sum += t
+	}
+	attr, scale := palette.MonoCellTier(sum * 0.25)
+	mask := 0
+	for k, pt := range coords {
+		if ts[k]*scale > palette.BayerThreshold(pt[0]+offX, pt[1]+offY) {
+			mask |= 1 << k
+		}
+	}
+	ch := palette.QuadrantGlyph(mask)
+	if ch == " " {
+		attr = palette.AttrNone
+	}
+	s.Put(x, row, ch, applyCellAttr(tcell.StyleDefault, attr))
+}
+
+func putMonoHalfCell(s cellSink, buf *fractal.FrameBuffer, x, row, bx, topY, botY, offX, offY int, mLo, mInv float64, invert bool) {
+	tTop := monoSubpixelT(buf, topY*buf.W+bx, mLo, mInv, invert)
+	tBot := monoSubpixelT(buf, botY*buf.W+bx, mLo, mInv, invert)
+	attr, scale := palette.MonoCellTier(0.5 * (tTop + tBot))
+	topOn := tTop*scale > palette.BayerThreshold(bx+offX, topY+offY)
+	botOn := tBot*scale > palette.BayerThreshold(bx+offX, botY+offY)
+	ch := " "
+	switch {
+	case topOn && botOn:
+		ch = "█"
+	case topOn:
+		ch = "▀"
+	case botOn:
+		ch = "▄"
+	}
+	if ch == " " {
+		attr = palette.AttrNone
+	}
+	s.Put(x, row, ch, applyCellAttr(tcell.StyleDefault, attr))
 }
 
 // renderFractalLayerCells writes buf's fractal pass onto both s and layer
@@ -381,13 +498,15 @@ func renderFractalLayerCells(s tcell.Screen, layer *fractalLayer, buf *fractal.F
 		return 0
 	}
 	layer.resize(sw, sh)
-	wideRamp := renderFractalCells(captureSink{s: s, layer: layer}, buf, shading)
+	wideRamp, mc := renderFractalCells(captureSink{s: s, layer: layer}, buf, shading)
 	if wideRamp == 0 {
 		return 0
 	}
 	layer.wideRamp = wideRamp
 	layer.colorMode = shading.ColorMode
 	layer.termBG = shading.Background
+	layer.monoLo, layer.monoHi = mc.lo, mc.hi
+	layer.monoOffX, layer.monoOffY = mc.offX, mc.offY
 	layer.valid = true
 	return wideRamp
 }
@@ -402,16 +521,25 @@ func renderFractalLayerCellsDirty(s tcell.Screen, layer *fractalLayer, buf *frac
 		return 0
 	}
 	sx, sy := shading.GlyphMode.SubpixelScale()
+	isTrueColor := shading.ColorMode == palette.ModeTrueColor && !palette.At(shading.PaletteIdx).IsDiscrete()
+	isMono := shading.ColorMode == palette.ModeMono
 	if !layer.valid || layer.w != sw || layer.h != sh ||
 		buf.W != sw*sx || buf.H != sh*sy ||
-		shading.ColorMode != palette.ModeTrueColor || shading.GlyphMode.IsRamp() ||
+		(!isTrueColor && !isMono) || shading.GlyphMode.IsRamp() ||
 		len(dirtyBlocks) != dirtyW*dirtyH {
 		return renderFractalLayerCells(s, layer, buf, shading)
 	}
-	return renderFractalCellsDirty(captureSink{s: s, layer: layer}, buf, shading, dirtyBlocks, dirtyW, dirtyH)
+	if isMono && shading.DitherMode == palette.DitherBayer {
+		lo, hi, _ := buf.LogEscapeRange()
+		offX, offY := worldBayerOffset(buf.VP, buf.W, buf.H)
+		if lo != layer.monoLo || hi != layer.monoHi || offX != layer.monoOffX || offY != layer.monoOffY {
+			return renderFractalLayerCells(s, layer, buf, shading)
+		}
+	}
+	return renderFractalCellsDirty(captureSink{s: s, layer: layer}, buf, shading, layer, dirtyBlocks, dirtyW, dirtyH)
 }
 
-func renderFractalCellsDirty(s cellSink, buf *fractal.FrameBuffer, shading ShadingState, dirtyBlocks []bool, dirtyW, dirtyH int) int {
+func renderFractalCellsDirty(s cellSink, buf *fractal.FrameBuffer, shading ShadingState, layer *fractalLayer, dirtyBlocks []bool, dirtyW, dirtyH int) int {
 	sw, sh := s.Size()
 	if sw <= 0 || sh <= 0 {
 		return 0
@@ -430,8 +558,13 @@ func renderFractalCellsDirty(s cellSink, buf *fractal.FrameBuffer, shading Shadi
 	}
 	effScale := palette.EffectiveColorScale(buf.VP.SpanX, buf.VP.SpanY, userScale)
 
+	var mLo, mInv float64
+	if shading.ColorMode == palette.ModeMono && shading.DitherMode == palette.DitherBayer {
+		mLo, mInv = monoRangeScale(buf, layer.monoLo, layer.monoHi)
+	}
+	monoAttrBayer := shading.ColorMode == palette.ModeMono && shading.DitherMode == palette.DitherBayer && shading.UseAttrs
 	sampleAt := func(bx, by int) color.Color {
-		return pixelColor(buf, by*buf.W+bx, bx, by, 0, 0, 0, 0, pal, shading, effScale)
+		return pixelColor(buf, by*buf.W+bx, bx, by, layer.monoOffX, layer.monoOffY, layer.monoLo, layer.monoHi, pal, shading, effScale)
 	}
 
 	for by := range dirtyH {
@@ -455,11 +588,25 @@ func renderFractalCellsDirty(s cellSink, buf *fractal.FrameBuffer, shading Shadi
 					y0, y1, y2, y3 := row*4, row*4+1, row*4+2, row*4+3
 					for x := cx0; x <= cx1; x++ {
 						x0, x1 := x*2, x*2+1
+						if monoAttrBayer {
+							putMonoBrailleCell(s, buf, x, row, x0, x1, y0, y1, y2, y3, layer.monoOffX, layer.monoOffY, mLo, mInv, shading.Invert)
+							continue
+						}
 						cs := [8]color.Color{
 							sampleAt(x0, y0), sampleAt(x1, y0),
 							sampleAt(x0, y1), sampleAt(x1, y1),
 							sampleAt(x0, y2), sampleAt(x1, y2),
 							sampleAt(x0, y3), sampleAt(x1, y3),
+						}
+						if shading.ColorMode == palette.ModeMono {
+							var mask rune
+							for k, c := range cs {
+								if c == color.White {
+									mask |= palette.BrailleDotBits[k]
+								}
+							}
+							s.Put(x, row, palette.BrailleGlyph(int(mask)), st)
+							continue
 						}
 						ch, bg, fg := palette.BrailleBlockCellBG(cs, shading.Background)
 						s.Put(x, row, ch, st.Background(bg).Foreground(fg))
@@ -470,10 +617,31 @@ func renderFractalCellsDirty(s cellSink, buf *fractal.FrameBuffer, shading Shadi
 					topY, botY := row*2, row*2+1
 					for x := cx0; x <= cx1; x++ {
 						leftX, rightX := x*2, x*2+1
+						if monoAttrBayer {
+							putMonoQuadCell(s, buf, x, row, leftX, rightX, topY, botY, layer.monoOffX, layer.monoOffY, mLo, mInv, shading.Invert)
+							continue
+						}
 						ul := sampleAt(leftX, topY)
 						ur := sampleAt(rightX, topY)
 						ll := sampleAt(leftX, botY)
 						lr := sampleAt(rightX, botY)
+						if shading.ColorMode == palette.ModeMono {
+							mask := 0
+							if ul == color.White {
+								mask |= 1 << 0
+							}
+							if ur == color.White {
+								mask |= 1 << 1
+							}
+							if ll == color.White {
+								mask |= 1 << 2
+							}
+							if lr == color.White {
+								mask |= 1 << 3
+							}
+							s.Put(x, row, palette.QuadrantGlyph(mask), st)
+							continue
+						}
 						ch, bg, fg := palette.QuadrantBlockCellBG(ul, ur, ll, lr, shading.Background)
 						s.Put(x, row, ch, st.Background(bg).Foreground(fg))
 					}
@@ -482,8 +650,27 @@ func renderFractalCellsDirty(s cellSink, buf *fractal.FrameBuffer, shading Shadi
 				for row := cy0; row <= cy1; row++ {
 					topY, botY := row*2, row*2+1
 					for x := cx0; x <= cx1; x++ {
+						if monoAttrBayer {
+							putMonoHalfCell(s, buf, x, row, x, topY, botY, layer.monoOffX, layer.monoOffY, mLo, mInv, shading.Invert)
+							continue
+						}
 						bg := sampleAt(x, topY)
 						fg := sampleAt(x, botY)
+						if shading.ColorMode == palette.ModeMono {
+							topOn := bg == color.White
+							botOn := fg == color.White
+							ch := " "
+							switch {
+							case topOn && botOn:
+								ch = "█"
+							case topOn:
+								ch = "▀"
+							case botOn:
+								ch = "▄"
+							}
+							s.Put(x, row, ch, st)
+							continue
+						}
 						if bg == color.Default && fg == color.Default {
 							s.Put(x, row, " ", st.Background(color.Default).Foreground(color.Default))
 						} else if fg == color.Default {
@@ -500,14 +687,14 @@ func renderFractalCellsDirty(s cellSink, buf *fractal.FrameBuffer, shading Shadi
 }
 
 // renderFractalCells writes the fractal pass of buf onto s and returns the
-// active cell width (0 if nothing was drawn).
-func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingState) int {
+// active cell width (0 if nothing was drawn) along with cached mono range state.
+func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingState) (int, monoFrameCache) {
 	if buf == nil || buf.W <= 0 || buf.H <= 0 {
-		return 0
+		return 0, monoFrameCache{}
 	}
 	sw, sh := s.Size()
 	if sw <= 0 || sh <= 0 {
-		return 0
+		return 0, monoFrameCache{}
 	}
 	// Clear any cell locks left over from a previous wide-glyph frame.
 	s.LockRegion(0, 0, sw, sh, false)
@@ -525,12 +712,13 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 	effScale := palette.EffectiveColorScale(buf.VP.SpanX, buf.VP.SpanY, userScale)
 
 	var offX, offY int
-	if shading.ColorMode != palette.ModeTrueColor && shading.DitherMode == palette.DitherBayer {
+	if (shading.ColorMode != palette.ModeTrueColor || pal.IsDiscrete()) && shading.DitherMode == palette.DitherBayer {
 		offX, offY = worldBayerOffset(buf.VP, buf.W, buf.H)
 	}
-	var monoLo, monoHi float64
+	var monoLo, monoHi, mLo, mInv float64
 	if shading.ColorMode == palette.ModeMono && !shading.GlyphMode.IsRamp() && shading.DitherMode == palette.DitherBayer {
 		monoLo, monoHi, _ = buf.LogEscapeRange()
+		mLo, mInv = monoRangeScale(buf, monoLo, monoHi)
 	}
 
 	putStyled := func(x, row int, ch string, bg, fg color.Color) {
@@ -561,6 +749,8 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 		wideRamp = cellWidth
 		rampLo, rampHi, _ := buf.LogEscapeRange()
 		const fineDimBG = 0.20
+		rampUseAttrs := shading.UseAttrs && cellWidth == 1
+		isTrueColor := shading.ColorMode == palette.ModeTrueColor
 		putRampCell := func(x, row int, ch string, cellSt tcell.Style) {
 			_, putW := s.Put(x, row, ch, cellSt)
 			gw := palette.GlyphWidth(ch)
@@ -597,12 +787,12 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 				if buf.States[i] == fractal.PixelEmpty {
 					v = -1
 				}
-				ch := palette.RampGlyphRange(v, buf.MaxIter, rampLo, rampHi, ramp, shading.Invert)
+				ch, attr := palette.RampCellRange(v, buf.MaxIter, rampLo, rampHi, ramp, shading.Invert, rampUseAttrs, isTrueColor)
 				if shading.ColorMode == palette.ModeMono {
-					putRampCell(x, row, ch, st)
+					putRampCell(x, row, ch, applyCellAttr(st, attr))
 					continue
 				}
-				isIndexed := shading.ColorMode == palette.Mode256 || shading.ColorMode == palette.Mode16
+				isIndexed := shading.ColorMode == palette.Mode256 || shading.ColorMode == palette.Mode16 || (shading.ColorMode == palette.ModeTrueColor && pal.IsDiscrete())
 				if isIndexed && shading.DitherMode == palette.DitherMix {
 					if v < 0 {
 						inBG := color.Default
@@ -617,13 +807,15 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 						bg, fg = fg, bg
 						frac = 1.0 - frac
 					}
-					mixIdx := min(int(math.Round(frac*float64(len(ramp)-1))), len(ramp)-1)
-					mixCh := ramp[mixIdx]
+					mixCh, swap := palette.MixRampCell(frac, ramp, rampUseAttrs)
+					if swap {
+						bg, fg = fg, bg
+					}
 					putRampCell(x, row, mixCh, st.Background(bg).Foreground(fg))
 					continue
 				}
-				isFineTrueColor := shading.GlyphMode == palette.GlyphASCIIFine && shading.ColorMode == palette.ModeTrueColor
-				isDimBG := isFineTrueColor || (shading.GlyphMode == palette.GlyphCustom && cellWidth > 1 && shading.ColorMode == palette.ModeTrueColor)
+				isFineTrueColor := shading.GlyphMode == palette.GlyphASCIIFine && isTrueColor
+				isDimBG := isFineTrueColor || (shading.GlyphMode == palette.GlyphCustom && cellWidth > 1 && isTrueColor)
 				if ch == " " && !isDimBG {
 					putRampCell(x, row, ch, st)
 					continue
@@ -653,11 +845,12 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 					putRampCell(x, row, ch, st.Background(bg))
 					continue
 				}
-				putRampCell(x, row, ch, st.Background(bg).Foreground(fg))
+				putRampCell(x, row, ch, applyCellAttr(st.Background(bg).Foreground(fg), attr))
 			}
 		}
 	case shading.GlyphMode == palette.GlyphBraille:
 		subW, subH := sw*2, sh*4
+		monoAttrBayer := shading.ColorMode == palette.ModeMono && shading.DitherMode == palette.DitherBayer && shading.UseAttrs
 		for row := range sh {
 			y0 := ((row*4 + 0) * buf.H) / subH
 			y1 := ((row*4 + 1) * buf.H) / subH
@@ -666,6 +859,10 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 			for x := range sw {
 				x0 := ((x*2 + 0) * buf.W) / subW
 				x1 := ((x*2 + 1) * buf.W) / subW
+				if monoAttrBayer {
+					putMonoBrailleCell(s, buf, x, row, x0, x1, y0, y1, y2, y3, offX, offY, mLo, mInv, shading.Invert)
+					continue
+				}
 				cs := [8]color.Color{
 					sampleAt(x0, y0), sampleAt(x1, y0),
 					sampleAt(x0, y1), sampleAt(x1, y1),
@@ -708,12 +905,17 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 		}
 	case shading.GlyphMode.IsQuadrant():
 		subW, subH := sw*2, sh*2
+		monoAttrBayer := shading.ColorMode == palette.ModeMono && shading.DitherMode == palette.DitherBayer && shading.UseAttrs
 		for row := range sh {
 			topY := ((row*2 + 0) * buf.H) / subH
 			botY := ((row*2 + 1) * buf.H) / subH
 			for x := range sw {
 				leftX := ((x*2 + 0) * buf.W) / subW
 				rightX := ((x*2 + 1) * buf.W) / subW
+				if monoAttrBayer {
+					putMonoQuadCell(s, buf, x, row, leftX, rightX, topY, botY, offX, offY, mLo, mInv, shading.Invert)
+					continue
+				}
 				ul := sampleAt(leftX, topY)
 				ur := sampleAt(rightX, topY)
 				ll := sampleAt(leftX, botY)
@@ -742,11 +944,16 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 	default:
 		// Standard 1x2 lower half-blocks.
 		subH := sh * 2
+		monoAttrBayer := shading.ColorMode == palette.ModeMono && shading.DitherMode == palette.DitherBayer && shading.UseAttrs
 		for row := range sh {
 			topY := ((row*2 + 0) * buf.H) / subH
 			botY := ((row*2 + 1) * buf.H) / subH
 			for x := range sw {
 				bx := (x * buf.W) / sw
+				if monoAttrBayer {
+					putMonoHalfCell(s, buf, x, row, bx, topY, botY, offX, offY, mLo, mInv, shading.Invert)
+					continue
+				}
 				bg := sampleAt(bx, topY)
 				fg := sampleAt(bx, botY)
 				if shading.ColorMode == palette.ModeMono {
@@ -776,5 +983,5 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 		}
 	}
 
-	return wideRamp
+	return wideRamp, monoFrameCache{lo: monoLo, hi: monoHi, offX: offX, offY: offY}
 }

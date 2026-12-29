@@ -97,9 +97,9 @@ func TestParseFlags(t *testing.T) {
 	if err != nil || autoOpts.HasDitherMode || autoOpts.HasGlyphMode {
 		t.Fatalf("default flags should leave dither/glyphs on auto: opts=%+v err=%v", autoOpts, err)
 	}
-	dgOpts, err := ParseFlags([]string{"--color", "mono", "--dither", "bayer", "--glyphs", "[ .:*]", "--invert"}, &stderr)
-	if err != nil || dgOpts.ColorMode != "mono" || !dgOpts.HasDitherMode || dgOpts.DitherMode != palette.DitherBayer || !dgOpts.HasGlyphMode || dgOpts.GlyphMode != palette.GlyphCustom || dgOpts.CustomGlyphs != " .:*" || !dgOpts.Invert {
-		t.Fatalf("--color/--dither/--glyphs/--invert explicit: opts=%+v err=%v", dgOpts, err)
+	dgOpts, err := ParseFlags([]string{"--color", "mono", "--dither", "bayer", "--glyphs", "[ .:*]", "--attrs", "on", "--invert"}, &stderr)
+	if err != nil || dgOpts.ColorMode != "mono" || !dgOpts.HasDitherMode || dgOpts.DitherMode != palette.DitherBayer || !dgOpts.HasGlyphMode || dgOpts.GlyphMode != palette.GlyphCustom || dgOpts.CustomGlyphs != " .:*" || dgOpts.AttrMode != palette.AttrOn || !dgOpts.Invert {
+		t.Fatalf("--color/--dither/--glyphs/--attrs/--invert explicit: opts=%+v err=%v", dgOpts, err)
 	}
 	pOpts, err := ParseFlags([]string{"--print", "100x30"}, &stderr)
 	if err != nil || !pOpts.Print || !pOpts.HasSize || pOpts.Width != 100 || pOpts.Height != 30 {
@@ -136,6 +136,7 @@ func TestParseFlags(t *testing.T) {
 		{"--dither", "shade"},
 		{"--dither", "quad-bayer"},
 		{"--glyphs", "shade"},
+		{"--attrs", "banana"},
 		{"--center", "NaN,0"},
 		{"--zoom", "-5"},
 		{"--zoom", "Inf"},

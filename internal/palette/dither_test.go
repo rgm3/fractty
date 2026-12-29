@@ -4,6 +4,7 @@
 package palette
 
 import (
+	"math"
 	"strings"
 	"testing"
 
@@ -117,6 +118,53 @@ func TestRampGlyphAndInvert(t *testing.T) {
 	}
 	if got := RampGlyphRange(31, 10000, 1.0, 5.0, ramp, false); got != "*" {
 		t.Fatalf("RampGlyphRange top = %q, want '*'", got)
+	}
+}
+
+func TestAttrModeAndRampCellRange(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want AttrMode
+	}{{"", AttrAuto}, {"auto", AttrAuto}, {"on", AttrOn}, {"off", AttrOff}} {
+		if got, err := ParseAttrMode(tc.in); err != nil || got != tc.want {
+			t.Fatalf("ParseAttrMode(%q) = (%v, %v), want (%v, nil)", tc.in, got, err, tc.want)
+		}
+	}
+	if _, err := ParseAttrMode("bogus"); err == nil {
+		t.Fatal("ParseAttrMode(\"bogus\") expected error")
+	}
+
+	valForT := func(t float64) float32 { return float32(math.Exp2(t*10.0) - 1.0) }
+	for _, tc := range []struct {
+		val       float32
+		trueColor bool
+		want      CellAttr
+	}{
+		{-1, false, AttrNone},
+		{valForT(0.12), false, AttrDim},
+		{valForT(0.12), true, AttrNone}, // dim skipped in truecolor
+		{valForT(0.50), false, AttrNone},
+		{valForT(0.85), false, AttrBold},
+		{valForT(1.0), true, AttrBold},
+	} {
+		if _, attr := RampCellRange(tc.val, 500, 0, 10, DefaultASCIIFineRamp, false, true, tc.trueColor); attr != tc.want {
+			t.Fatalf("RampCellRange(v=%v, tc=%v) attr = %v, want %v", tc.val, tc.trueColor, attr, tc.want)
+		}
+	}
+
+	if ch, swap := MixRampCell(0.499, DefaultASCIIRamp, true); ch != "@" || swap {
+		t.Fatalf("MixRampCell(0.499) = (%q, %v), want ('@', false)", ch, swap)
+	}
+	if ch, swap := MixRampCell(1.0, DefaultASCIIRamp, true); ch != " " || !swap {
+		t.Fatalf("MixRampCell(1.0) = (%q, %v), want (' ', true)", ch, swap)
+	}
+	for _, tc := range []struct {
+		t    float64
+		want CellAttr
+	}{{0.10, AttrDim}, {0.50, AttrNone}, {0.90, AttrBold}} {
+		if attr, _ := MonoCellTier(tc.t); attr != tc.want {
+			t.Fatalf("MonoCellTier(%v) = %v, want %v", tc.t, attr, tc.want)
+		}
 	}
 }
 

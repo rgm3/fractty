@@ -24,18 +24,20 @@ const (
 	GlyphHalf      GlyphMode = iota // lower half-blocks (▄): 1x2 subpixels per cell
 	GlyphQuad                       // 2x2 quadrant blocks: 2x2 subpixels per cell
 	GlyphBraille                    // 2x4 Braille dots (U+2800..U+28FF): 2x4 subpixels per cell
-	GlyphASCII                      // compact density ramp (" .:-=+*#%@"): 1x1 per cell
-	GlyphASCIIFine                  // 70-char Paul Bourke density ramp: 1x1 per cell
+	GlyphASCII                      // 16-char airy 7-bit density ramp: 1x1 per cell
+	GlyphASCIIFine                  // 55-char isotropic 7-bit density ramp: 1x1 per cell
 	GlyphCustom                     // user-supplied bracketed ramp ("[...]") : 1x1 per cell
 	glyphModeCount
 )
 
-// DefaultASCIIRamp is the classic sparse-to-dense character ramp used by GlyphASCII.
-var DefaultASCIIRamp = mustSplitRamp(" .:-=+*#%@")
+// DefaultASCIIRamp is a 16-character airy 7-bit sparse-to-dense ASCII ramp
+// used by GlyphASCII for clean, distinct tonal steps in monospace fonts.
+var DefaultASCIIRamp = mustSplitRamp(" .,:-~=+*rneoO%@")
 
-// DefaultASCIIFineRamp is the 70-character Paul Bourke sparse-to-dense ASCII ramp
-// used by GlyphASCIIFine for richer tonal gradations.
-var DefaultASCIIFineRamp = mustSplitRamp(" .'`^\",:;Il!i><~+_-?][}{1)(|/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$")
+// DefaultASCIIFineRamp is a 55-character isotropic 7-bit sparse-to-dense ASCII
+// ramp tuned for modern sans-serif monospace fonts (no slashes, brackets, or
+// top-of-cell quotes that introduce directional or baseline-jump artifacts).
+var DefaultASCIIFineRamp = mustSplitRamp(" .,:;i!+*?rctxvunsoezajkdbpqhgmw0OQCLJUY2345698&%$MW#B@")
 
 func mustSplitRamp(s string) []string {
 	glyphs, _ := SplitRamp(s)
@@ -130,9 +132,9 @@ func (g GlyphMode) Description() string {
 	case GlyphBraille:
 		return "braille (2x4 dots)"
 	case GlyphASCII:
-		return "ascii (10-char ramp)"
+		return "ascii (16-char ramp)"
 	case GlyphASCIIFine:
-		return "ascii-fine (70-char ramp, dim bg)"
+		return "ascii-fine (55-char ramp)"
 	case GlyphCustom:
 		return "custom (density ramp)"
 	default:
@@ -211,6 +213,70 @@ func ParseGlyphMode(val string) (mode GlyphMode, custom []string, isAuto bool, e
 // interior (flipped when invert is true). For longer ramps, invert flips both
 // interior and exterior polarity (t = 1 - t).
 func RampGlyphRange(smooth float32, maxIter int, lo, hi float64, ramp []string, invert bool) string {
+	ch, _ := RampCellRange(smooth, maxIter, lo, hi, ramp, invert, false, false)
+	return ch
+}
+
+// AttrMode controls whether universal SGR text attributes (dim, bold)
+// expand tonal resolution beyond raw glyphs and color stops.
+type AttrMode uint8
+
+const (
+	AttrAuto AttrMode = iota // on in interactive mode and color --print; off in mono --print
+	AttrOn                   // always emit SGR attributes where supported
+	AttrOff                  // disable SGR attributes
+)
+
+// String returns the canonical CLI/display name for the attribute mode.
+func (a AttrMode) String() string {
+	switch a {
+	case AttrOn:
+		return "on"
+	case AttrOff:
+		return "off"
+	default:
+		return "auto"
+	}
+}
+
+// ParseAttrMode parses an --attrs flag value ("auto", "on", "off").
+func ParseAttrMode(val string) (AttrMode, error) {
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "", "auto":
+		return AttrAuto, nil
+	case "on", "true", "1", "yes":
+		return AttrOn, nil
+	case "off", "none", "false", "0", "no":
+		return AttrOff, nil
+	default:
+		return AttrAuto, fmt.Errorf("unknown --attrs %q (available: auto, on, off)", val)
+	}
+}
+
+// CellAttr is a bitmask of universal SGR text attributes applied to a cell.
+type CellAttr uint8
+
+const (
+	AttrNone CellAttr = 0
+	AttrDim  CellAttr = 1 << iota // SGR 2 (faint/dim)
+	AttrBold                      // SGR 1 (bold/bright)
+)
+
+// Perceived-luminance thresholds for SGR weight transitions:
+//   - rampDimGain: approximate brightness multiplier of SGR 2 (dim).
+const (
+	rampDimGain   = 0.55
+	rampDimCeil   = 0.25 // handoff from Dim to Normal on ramps
+	rampBoldFloor = 0.78 // handoff from Normal to Bold on ramps
+)
+
+// RampCellRange maps a smooth escape value to a (glyph, CellAttr) pair from
+// ramp. When useAttrs is false or len(ramp) < 3, it returns plain glyphs with
+// AttrNone. When useAttrs is true on ramps of 3+ glyphs, it adds SGR Dim/Bold:
+//   - Non-truecolor (mono/16/256): Dim (dark end) -> Normal (midtones) -> Bold (dense top end).
+//   - Truecolor: Normal -> Bold (dense top end), skipping Dim since 24-bit RGB
+//     + fineDimBG already handle dark shading.
+func RampCellRange(smooth float32, maxIter int, lo, hi float64, ramp []string, invert, useAttrs, trueColor bool) (string, CellAttr) {
 	if len(ramp) == 0 {
 		ramp = DefaultASCIIRamp
 	}
@@ -220,9 +286,9 @@ func RampGlyphRange(smooth float32, maxIter int, lo, hi float64, ramp []string, 
 			inSet = !inSet
 		}
 		if inSet {
-			return ramp[1]
+			return ramp[1], AttrNone
 		}
-		return ramp[0]
+		return ramp[0], AttrNone
 	}
 	var t float64
 	if smooth < 0 {
@@ -248,8 +314,68 @@ func RampGlyphRange(smooth float32, maxIter int, lo, hi float64, ramp []string, 
 			t = 1.0 - t
 		}
 	}
-	idx := min(int(math.Round(t*float64(len(ramp)-1))), len(ramp)-1)
-	return ramp[idx]
+	last := float64(len(ramp) - 1)
+	if !useAttrs {
+		idx := min(int(math.Round(t*last)), len(ramp)-1)
+		return ramp[idx], AttrNone
+	}
+
+	// Preserve the full [0, 1] ramp mapping when SGR attrs are active so
+	// dense/shade glyphs at the top of the ramp (e.g. ░▒▓█, @, $) are never
+	// clipped by dividing by rampBoldGain, and toggling attrs keeps glyphs stable.
+	var attr CellAttr
+	switch {
+	case !trueColor && t < rampDimCeil:
+		attr = AttrDim
+	case t >= rampBoldFloor:
+		attr = AttrBold
+	default:
+		attr = AttrNone
+	}
+	idx := min(int(math.Round(t*last)), len(ramp)-1)
+	ch := ramp[idx]
+	// Avoid emitting SGR 2 (dim) on a plain blank space.
+	if attr == AttrDim && idx == 0 && ch == " " {
+		attr = AttrNone
+	}
+	return ch, attr
+}
+
+// MixRampCell selects a glyph from ramp for in-cell palette-stop mixing
+// (DitherMix) at interpolation fraction frac in [0, 1]. When useAttrs is true
+// and len(ramp) >= 3, frac in [0.5, 1] mirrors the ramp and sets swap=true so
+// the cell transitions smoothly all the way to 100% of the upper stop instead
+// of stopping at ~50% glyph coverage.
+func MixRampCell(frac float64, ramp []string, useAttrs bool) (ch string, swap bool) {
+	if len(ramp) == 0 {
+		ramp = DefaultASCIIRamp
+	}
+	frac = min(max(frac, 0.0), 1.0)
+	last := float64(len(ramp) - 1)
+	if !useAttrs || len(ramp) < 3 {
+		idx := min(int(math.Round(frac*last)), len(ramp)-1)
+		return ramp[idx], false
+	}
+	if frac < 0.5 {
+		idx := min(int(math.Round((frac*2.0)*last)), len(ramp)-1)
+		return ramp[idx], false
+	}
+	idx := min(int(math.Round(((1.0-frac)*2.0)*last)), len(ramp)-1)
+	return ramp[idx], true
+}
+
+// MonoCellTier selects the SGR weight tier (Dim / Normal / Bold) and subpixel
+// fill scaling for a monochrome Bayer block/braille cell with mean normalized
+// brightness tAvg in [0, 1].
+func MonoCellTier(tAvg float64) (attr CellAttr, scale float64) {
+	switch {
+	case tAvg < 0.35:
+		return AttrDim, 1.0 / rampDimGain
+	case tAvg < 0.80:
+		return AttrNone, 1.0
+	default:
+		return AttrBold, 1.0
+	}
 }
 
 // DitherMode selects how indexed-color terminals (16-color and 256-color)
@@ -287,7 +413,7 @@ func (d DitherMode) String() string {
 func (d DitherMode) Description() string {
 	switch d {
 	case DitherBayer:
-		return "bayer (8x8 pan-stable)"
+		return "bayer (8x8)"
 	case DitherMix:
 		return "mix (in-cell ramp blend)"
 	default:
@@ -360,6 +486,11 @@ func BayerThreshold(x, y int) float64 {
 }
 
 func (p Palette) rampColorAt(idx int, mode ColorMode) color.Color {
+	if mode == ModeTrueColor && p.discrete {
+		n := len(p.stopsRGB)
+		s := p.stopsRGB[((idx%n)+n)%n]
+		return color.NewRGBColor(int32(s.r), int32(s.g), int32(s.b))
+	}
 	if mode == Mode256 {
 		n := len(p.ramp256)
 		return color.PaletteColor(p.ramp256[((idx%n)+n)%n])
@@ -369,21 +500,36 @@ func (p Palette) rampColorAt(idx int, mode ColorMode) color.Color {
 }
 
 func (p Palette) rampLen(mode ColorMode) int {
+	if mode == ModeTrueColor && p.discrete {
+		return len(p.stopsRGB)
+	}
 	if mode == Mode256 {
 		return len(p.ramp256)
 	}
 	return len(p.ramp16)
 }
 
-// ColorForSmoothBayer maps a smooth escape value to an indexed terminal color
+// ColorForSmoothDiscrete returns the floor-quantized exact RGB stop of a
+// discrete retro palette (no dithering, no interpolation).
+func (p Palette) ColorForSmoothDiscrete(smooth float32, colorScale float64) color.Color {
+	if smooth < 0 {
+		return color.Default
+	}
+	t := smoothToT(smooth, colorScale)
+	n := len(p.stopsRGB)
+	if n == 0 {
+		return color.Default
+	}
+	i := int(math.Floor(t*float64(n))) % n
+	s := p.stopsRGB[i]
+	return color.NewRGBColor(int32(s.r), int32(s.g), int32(s.b))
+}
+
+// ColorForSmoothBayer maps a smooth escape value to a discrete palette stop
 // using 8x8 Bayer ordered dithering at world-anchored subpixel coordinate (x, y).
-// Edge shading is thresholded directly against an uncorrelated Bayer threshold
-// so filament pixels at EdgeShadeFloor (0.55) keep ~55% coverage instead of
-// disappearing to color.Default on dense deep zooms. On ModeTrueColor it falls
-// back to ColorForSmoothShaded (callers with supersampling data should use
-// ColorForSmoothQuincunx directly instead).
+// On non-discrete ModeTrueColor palettes it falls back to ColorForSmoothShaded.
 func (p Palette) ColorForSmoothBayer(smooth float32, shade float64, x, y int, mode ColorMode, colorScale float64, bg RGB) color.Color {
-	if mode == ModeTrueColor {
+	if mode == ModeTrueColor && !p.discrete {
 		return p.ColorForSmoothShaded(smooth, shade, mode, colorScale, bg)
 	}
 	if smooth < 0 {

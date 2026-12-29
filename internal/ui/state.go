@@ -82,6 +82,7 @@ type ShadingState struct {
 	DitherMode     palette.DitherMode
 	GlyphMode      palette.GlyphMode
 	CustomGlyphs   string
+	UseAttrs       bool
 	Invert         bool
 	ColorScale     float64
 	AutoColorScale float64
@@ -185,6 +186,7 @@ type State struct {
 	ditherMode    palette.DitherMode
 	glyphMode     palette.GlyphMode
 	customGlyphs  string
+	useAttrs      bool
 	invert        bool
 	paletteIdx    int
 	colorScale    float64
@@ -249,6 +251,7 @@ func NewState() *State {
 		maxCaps:    caps,
 		ditherMode: palette.DefaultDitherForMode(caps.ColorMode),
 		glyphMode:  gm,
+		useAttrs:   true,
 		colorScale: palette.DefaultColorScale,
 		autoColor:  autoColorState{scale: 1.0},
 		charAspect: fractal.DefaultCharAspect,
@@ -406,13 +409,16 @@ func (s *State) ApplyStartupOptions(w, h int, opts config.Options) {
 		s.setGlyphModeLocked(opts.GlyphMode)
 		s.customGlyphs = opts.CustomGlyphs
 	}
-	if opts.HasDitherMode && s.caps.ColorMode != palette.ModeTrueColor {
+	if opts.HasDitherMode && (s.caps.ColorMode != palette.ModeTrueColor || palette.At(s.paletteIdx).IsDiscrete()) {
 		if opts.DitherMode == palette.DitherMix && (s.caps.ColorMode == palette.ModeMono || !s.glyphMode.IsRamp()) {
 			s.ditherMode = palette.DefaultDitherForMode(s.caps.ColorMode)
 		} else {
 			s.ditherMode = opts.DitherMode
 		}
+	} else if !opts.HasDitherMode && s.caps.ColorMode == palette.ModeTrueColor && palette.At(s.paletteIdx).IsDiscrete() {
+		s.ditherMode = palette.DitherBayer
 	}
+	s.useAttrs = opts.AttrMode != palette.AttrOff
 	s.invert = opts.Invert
 	s.gen.Add(1)
 	s.mu.Unlock()
@@ -555,6 +561,7 @@ func (s *State) shadingLocked() ShadingState {
 		DitherMode:     s.ditherMode,
 		GlyphMode:      s.glyphMode,
 		CustomGlyphs:   s.customGlyphs,
+		UseAttrs:       s.useAttrs,
 		Invert:         s.invert,
 		ColorScale:     s.colorScale,
 		AutoColorScale: s.autoColor.scale,

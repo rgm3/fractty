@@ -65,6 +65,14 @@ func glyphChoices() []valueChoice {
 	}
 }
 
+func attrChoices() []valueChoice {
+	return []valueChoice{
+		{Name: "auto"},
+		{Name: "on"},
+		{Name: "off"},
+	}
+}
+
 func paletteChoices() []valueChoice {
 	names := palette.Names()
 	out := make([]valueChoice, len(names))
@@ -101,6 +109,12 @@ func allFlags() []cliFlag {
 			Desc:    "Glyph rendering mode (or custom \"[...]\")",
 			ArgName: "mode",
 			Choices: glyphChoices(),
+		},
+		{
+			Name:    "attrs",
+			Desc:    "SGR text attributes (dim/bold)",
+			ArgName: "mode",
+			Choices: attrChoices(),
 		},
 		{
 			Name: "invert",

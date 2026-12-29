@@ -585,7 +585,7 @@ func (u *uiPresenter) present() bool {
 				curOverlay.ShadingState == u.lastShading &&
 				!u.frames.fullDirty &&
 				len(u.frames.dirtyBlocks) > 0 &&
-				curOverlay.ColorMode == palette.ModeTrueColor &&
+				(curOverlay.ColorMode == palette.ModeTrueColor || curOverlay.ColorMode == palette.ModeMono) &&
 				!curOverlay.GlyphMode.IsRamp()
 			var wideRamp int
 			if canIncremental {

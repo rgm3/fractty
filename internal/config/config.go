@@ -117,7 +117,8 @@ type Options struct {
 	GlyphMode       palette.GlyphMode
 	CustomGlyphs    string // raw unescaped characters for GlyphCustom (e.g. " .:*")
 	HasGlyphMode    bool   // true when --glyphs specifies an explicit mode (not "auto")
-	Invert          bool   // --invert: flip ramp/cell polarity (e.g. cardioid as sparse or dense)
+	AttrMode        palette.AttrMode
+	Invert          bool // --invert: flip ramp/cell polarity (e.g. cardioid as sparse or dense)
 	PaletteIndex    int    // -1 means use terminal default
 	HasCustomCenter bool
 	CenterRe        fractal.DD
@@ -198,6 +199,7 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 	fs.StringVar(&colorVal, "colors", "auto", "Alias for --color")
 	ditherFlag := fs.String("dither", "auto", "Dithering mode for mono/16/256-color: auto, none, bayer, or mix (indexed ramps)")
 	glyphsFlag := fs.String("glyphs", "auto", "Glyph mode: auto, half, quad, braille, ascii, ascii-fine, or \"[...]\"")
+	attrsFlag := fs.String("attrs", "auto", "SGR text attributes (dim/bold): auto, on, or off")
 	invertFlag := fs.Bool("invert", false, "Invert set interior glyph or cell foreground/background polarity")
 	paletteFlag := fs.String("palette", "", "Initial color palette name")
 	centerFlag := fs.String("center", "", "Initial center coordinate as re,im")
@@ -217,6 +219,7 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 		fmt.Fprintf(stderr, "  --color <mode>       Color mode: auto, mono, 16, 256, or truecolor (default \"auto\")\n")
 		fmt.Fprintf(stderr, "  --dither <mode>      Dithering for mono/16/256-color: auto, none, bayer, mix (default \"auto\")\n")
 		fmt.Fprintf(stderr, "  --glyphs <mode>      Glyphs: auto, half, quad, braille, ascii, ascii-fine, or \"[...]\" (default \"auto\")\n")
+		fmt.Fprintf(stderr, "  --attrs <mode>       SGR attributes (dim/bold): auto, on, off (default \"auto\")\n")
 		fmt.Fprintf(stderr, "  --invert             Invert set interior glyph or cell foreground/background\n")
 		fmt.Fprintf(stderr, "  --palette <name>     Initial palette (%s)\n", strings.Join(palette.Names(), ", "))
 		fmt.Fprintf(stderr, "  --center <re,im>     Center coordinate (e.g. --center -0.088,0.654)\n")
@@ -278,6 +281,11 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 	opts.GlyphMode = glyphMode
 	opts.CustomGlyphs = strings.Join(customGlyphs, "")
 	opts.HasGlyphMode = !glyphAuto
+	attrMode, err := palette.ParseAttrMode(*attrsFlag)
+	if err != nil {
+		return Options{}, err
+	}
+	opts.AttrMode = attrMode
 	opts.Invert = *invertFlag
 	opts.Print = printOpt.set
 	if printOpt.hasSize {

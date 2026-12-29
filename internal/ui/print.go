@@ -91,6 +91,11 @@ func Print(w io.Writer, opts config.Options, cols, rows int, detected palette.Te
 	if opts.PaletteIndex < 0 {
 		opts.PaletteIndex = palette.RandomIndexForMode(caps.ColorMode)
 	}
+	// In --print mode, --attrs auto keeps mono output pure plain text (no ANSI
+	// escapes) while enabling SGR attributes for color output.
+	if opts.AttrMode == palette.AttrAuto && caps.ColorMode == palette.ModeMono {
+		opts.AttrMode = palette.AttrOff
+	}
 	app.ApplyStartupOptions(cols, rows, opts)
 
 	snap := app.Snapshot()
@@ -111,21 +116,25 @@ func Print(w io.Writer, opts config.Options, cols, rows int, detected palette.Te
 		fractal.SupersampleEdges(buf, runtime.NumCPU(), nil, nil)
 	}
 
-	overlay := OverlayState{ShadingState: app.ShadingSnapshot()}
+	shading := app.ShadingSnapshot()
+	overlay := OverlayState{ShadingState: shading}
 
 	cs := newCaptureScreen(cols, rows)
 	PresentBuffer(cs, buf, overlay)
 
-	return writeCaptureScreen(w, cs, caps.ColorMode)
+	return writeCaptureScreen(w, cs, caps.ColorMode, shading.UseAttrs)
 }
 
-func writeCaptureScreen(w io.Writer, cs *captureScreen, mode palette.ColorMode) error {
+func writeCaptureScreen(w io.Writer, cs *captureScreen, mode palette.ColorMode, useAttrs bool) error {
 	bw := bufio.NewWriter(w)
-	plain := mode == palette.ModeMono
+	plain := mode == palette.ModeMono && !useAttrs
+	emitColors := mode != palette.ModeMono
 
 	for y := range cs.h {
 		var prevFG, prevBG color.Color
 		hasFG, hasBG := false, false
+		prevBold, prevDim := false, false
+		anySGR := false
 		rowOff := y * cs.w
 		for x := range cs.w {
 			cell := cs.cells[rowOff+x]
@@ -137,14 +146,30 @@ func writeCaptureScreen(w io.Writer, cs *captureScreen, mode palette.ColorMode) 
 				ch = " "
 			}
 			if !plain {
-				fg := cell.style.GetForeground()
-				bg := cell.style.GetBackground()
-				// Foreground color is invisible on plain space cells, so only track/emit
-				// bg changes for spaces and emit fg/bg independently when they change.
-				needFG := ch != " " && (!hasFG || fg != prevFG)
-				needBG := !hasBG || bg != prevBG
-				if needFG || needBG {
-					writeSGRDiff(bw, fg, needFG, bg, needBG, mode)
+				bold := cell.style.HasBold()
+				dim := cell.style.HasDim()
+				// Weight attributes (bold/dim) are invisible on spaces;
+				// preserve the previous weight to avoid redundant transitions.
+				if ch == " " {
+					bold = prevBold
+					dim = prevDim
+				}
+				needResetWeight := (prevBold && !bold) || (prevDim && !dim)
+				needBold := bold && (!prevBold || needResetWeight)
+				needDim := dim && (!prevDim || needResetWeight)
+
+				var fg, bg color.Color
+				needFG, needBG := false, false
+				if emitColors {
+					fg = cell.style.GetForeground()
+					bg = cell.style.GetBackground()
+					needFG = ch != " " && (!hasFG || fg != prevFG)
+					needBG = !hasBG || bg != prevBG
+				}
+
+				if needResetWeight || needBold || needDim || needFG || needBG {
+					writeSGRDiff(bw, needResetWeight, needBold, needDim, fg, needFG, bg, needBG, mode)
+					prevBold, prevDim = bold, dim
 					if needFG {
 						prevFG = fg
 						hasFG = true
@@ -153,13 +178,14 @@ func writeCaptureScreen(w io.Writer, cs *captureScreen, mode palette.ColorMode) 
 						prevBG = bg
 						hasBG = true
 					}
+					anySGR = true
 				}
 			}
 			if _, err := bw.WriteString(ch); err != nil {
 				return err
 			}
 		}
-		if !plain && (hasFG || hasBG) {
+		if !plain && anySGR {
 			if _, err := bw.WriteString("\x1b[0m"); err != nil {
 				return err
 			}
@@ -171,15 +197,36 @@ func writeCaptureScreen(w io.Writer, cs *captureScreen, mode palette.ColorMode) 
 	return bw.Flush()
 }
 
-func writeSGRDiff(bw *bufio.Writer, fg color.Color, emitFG bool, bg color.Color, emitBG bool, mode palette.ColorMode) {
+func writeSGRDiff(bw *bufio.Writer, resetWeight, bold, dim bool, fg color.Color, emitFG bool, bg color.Color, emitBG bool, mode palette.ColorMode) {
 	bw.WriteString("\x1b[")
-	if emitFG {
-		writeColorParam(bw, fg, false, mode)
+	needSep := false
+	writeCode := func(code string) {
+		if needSep {
+			bw.WriteByte(';')
+		}
+		bw.WriteString(code)
+		needSep = true
 	}
-	if emitFG && emitBG {
-		bw.WriteByte(';')
+	if resetWeight {
+		writeCode("22")
+	}
+	if bold {
+		writeCode("1")
+	}
+	if dim {
+		writeCode("2")
+	}
+	if emitFG {
+		if needSep {
+			bw.WriteByte(';')
+		}
+		writeColorParam(bw, fg, false, mode)
+		needSep = true
 	}
 	if emitBG {
+		if needSep {
+			bw.WriteByte(';')
+		}
 		writeColorParam(bw, bg, true, mode)
 	}
 	bw.WriteByte('m')

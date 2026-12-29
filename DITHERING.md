@@ -25,12 +25,13 @@ Both flags default to `auto` and resolve from the active `palette.ColorMode`:
 
 - `--color auto|mono|16|256|truecolor`
 - `--glyphs auto|half|quad|braille|ascii|ascii-fine|"[...]"` (keys `g` / `G`)
-  - `ascii`: classic 10-char ramp (` .:-=+*#%@`) with black `bg`.
-  - `ascii-fine`: 70-char Paul Bourke ramp with a subtly dimmed `bg` in truecolor for a soft glow.
+  - `ascii`: 16-char airy 7-bit ramp (` .,:-~=+*rneoO%@`) with black `bg`.
+  - `ascii-fine`: 55-char isotropic 7-bit ramp (modern sans-serif monospace tuned) with a subtly dimmed `bg` in truecolor for a soft glow.
 - `--dither auto|none|bayer|mix` (keys `d` / `D`)
   - `none`: nearest ramp stop (keeps palette stops at dense deep-zoom edges without erasing filaments).
   - `bayer`: 8×8 world-anchored ordered dither (edge-shade dropout is skipped on ramp glyphs so text ramps keep 100% character coverage).
   - `mix`: in-cell glyph-density blend between adjacent ramp stops (available for `ascii`, `ascii-fine`, and custom ramps in 16- and 256-color modes).
+- `--attrs auto|on|off` (keys `a` / `A`) — enables universal SGR text attributes (`dim` SGR 2, `bold` SGR 1) to expand tonal depth on ramps (`ascii`, `ascii-fine`, single-width custom ramps ≥3 chars) and monochrome Bayer `half`/`quad`/`braille`, plus mirrored `bg`/`fg` ramp transitions in `mix` mode. `auto` enables attributes interactively and for color `--print`, while keeping `--color mono --print` pure plain text unless `--attrs on` is specified.
 - `--invert` (keys `i` / `I`) — flips polarity: reverses both interior and exterior density on ramps (`t = 1 - t`), swaps `fg`/`bg` with `1 - frac` (and white interior) in `mix` mode, or flips cell `fg`/`bg` polarity on block glyphs.
 
 Bracketed custom ramps (e.g., `--glyphs "[ .:*]"`, `--glyphs "[.oO*0]"`)
@@ -132,9 +133,28 @@ is therefore a distinct transition for both `bayer` and `mix` dithering.
 On indexed (`16`- and `256`-color) ramp glyphs (`ascii`, `ascii-fine`, `custom`),
 `DitherMix` calls `Palette.PairForSmooth` to bracket the smooth palette position
 `pos = t * len(ramp)` with adjacent stops `(bg = ramp[i], fg = ramp[i+1])` and
-picks the character from the density ramp according to `frac = pos - i`. In-set
-pixels (`v < 0`) draw a blank space on `color.Default` (or `color.White` when
-inverted); when inverted, exterior cells swap `bg`/`fg` and flip `frac = 1 - frac`.
+picks the character from the density ramp according to `frac = pos - i`. When
+`--attrs` is active on single-width ramps (≥3 glyphs), `MixRampCell` mirrors the
+upper half `frac ∈ [0.5, 1]` by swapping `bg`/`fg` and walking back down the
+ramp to `" "`, reaching 100% of the upper stop instead of capping at ~50% glyph
+coverage. In-set pixels (`v < 0`) draw a blank space on `color.Default` (or
+`color.White` when inverted); when inverted, exterior cells swap `bg`/`fg` and
+flip `frac = 1 - frac`.
+
+### 7. Universal SGR Attributes (`--attrs`, `a`/`A`)
+
+Universal ECMA-48 SGR weight attributes (`Dim` SGR 2 and `Bold` SGR 1) expand
+tonal depth smoothly without the boxy cell-boundary jumps of `Reverse` (SGR 7):
+
+- **Ramp glyphs (`RampCellRange`):**
+  - **Mono / 16-color / 256-color:** `Dim` (`t < 0.25`) → `Normal` → `Bold` (`t ≥ 0.78`).
+  - **Truecolor:** `Normal` → `Bold` (`t ≥ 0.78`) (`Dim` is skipped since 24-bit
+    RGB and `fineDimBG` already handle dark shading).
+  - 2-character binary masks (`"[ *]"`) and wide/emoji custom ramps keep plain
+    `AttrNone`.
+- **Monochrome Bayer `half`/`quad`/`braille` (`MonoCellTier`):** Each cell's
+  mean normalized brightness selects `Dim` / `Normal` / `Bold` while scaling
+  dim subpixel fill probabilities to keep brightness smooth across tiers.
 
 ## Trade-offs & Design Decisions
 

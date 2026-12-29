@@ -1270,7 +1270,7 @@ func TestDitherModes(t *testing.T) {
 		t.Fatalf("truecolor should ignore --dither, got %v", got)
 	}
 	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "d", tcell.ModNone), w, h)
-	if ov := app.OverlaySnapshot(); ov.DitherMode != palette.DitherNone || !strings.Contains(ov.Status, "not used in truecolor") {
+	if ov := app.OverlaySnapshot(); ov.DitherMode != palette.DitherNone || !strings.Contains(ov.Status, "smooth palette") {
 		t.Fatalf("after 'd' in truecolor: %+v", ov)
 	}
 }

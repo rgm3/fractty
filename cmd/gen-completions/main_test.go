@@ -77,6 +77,7 @@ func TestGeneratedCompletionsMatchCLI(t *testing.T) {
 		"auto", "mono", "16", "256", "truecolor",
 		"none", "bayer", "mix",
 		"half", "quad", "braille", "ascii", "ascii-fine",
+		"on", "off",
 	)
 
 	for _, sc := range scripts {

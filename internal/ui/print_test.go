@@ -269,3 +269,43 @@ func TestPrintSmallMonoMOTDBanner(t *testing.T) {
 		t.Fatalf("banner output mismatch:\ngot:\n%s\nwant:\n%s", got, want)
 	}
 }
+
+func TestPrintAttrs(t *testing.T) {
+	monoCaps := palette.TerminalCaps{Colors: 1, ColorMode: palette.ModeMono}
+	opts := config.Options{
+		ColorMode: "mono", GlyphMode: palette.GlyphASCIIFine, HasGlyphMode: true,
+		AttrMode: palette.AttrAuto, PaletteIndex: -1, Print: true,
+	}
+	// Mono --attrs auto stays plain text; --attrs on emits dim/bold without color codes.
+	var buf bytes.Buffer
+	if err := Print(&buf, opts, 40, 16, monoCaps); err != nil {
+		t.Fatalf("mono auto: %v", err)
+	}
+	if strings.Contains(buf.String(), "\x1b[") {
+		t.Fatal("mono --attrs auto should emit plain text")
+	}
+
+	buf.Reset()
+	opts.AttrMode = palette.AttrOn
+	if err := Print(&buf, opts, 40, 16, monoCaps); err != nil {
+		t.Fatalf("mono on: %v", err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "\x1b[2m") || !strings.Contains(out, "\x1b[1m") || strings.Contains(out, "38;") || strings.Contains(out, "49") {
+		t.Fatalf("mono --attrs on should emit dim/bold without color codes, got %q", out)
+	}
+
+	// Truecolor emits bold on the dense top end without dim.
+	buf.Reset()
+	opts.ColorMode, opts.AttrMode, opts.PaletteIndex = "truecolor", palette.AttrAuto, 0
+	if err := Print(&buf, opts, 48, 20, palette.TerminalCaps{Colors: 1 << 24, ColorMode: palette.ModeTrueColor}); err != nil {
+		t.Fatalf("truecolor: %v", err)
+	}
+	out = buf.String()
+	if !strings.Contains(out, "\x1b[1;") && !strings.Contains(out, "\x1b[1m") {
+		t.Fatal("expected Bold (SGR 1) in truecolor ascii-fine output")
+	}
+	if strings.Contains(out, "\x1b[2m") || strings.Contains(out, "\x1b[2;") {
+		t.Fatal("did not expect Dim (SGR 2) in truecolor ascii-fine output")
+	}
+}
