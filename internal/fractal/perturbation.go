@@ -43,44 +43,135 @@ type refPoint struct {
 }
 
 // refOrbit holds a single Mandelbrot reference orbit computed in double-double
-// precision at the viewport center (cx, cy). Workers read it concurrently with
-// zero allocations and no synchronization.
+// precision at (cx, cy), offset by (offX, offY) from the viewport center.
+// Once constructed/extended, workers read it concurrently with zero allocations
+// and no synchronization.
 type refOrbit struct {
-	cx, cy DD
-	pts    []refPoint
-	maxRef int // index of the last valid iterate in pts (len(pts) - 1)
-	limit  int
+	cx, cy       DD
+	offX, offY   float64 // offset of (cx, cy) from viewport center in complex-plane units
+	pts          []refPoint
+	maxRef       int // index of the last valid iterate in pts (len(pts) - 1)
+	limit        int
+	lastA, lastB DD   // next iterate Z_{len(pts)} for lazy extension on MaxIter boosts
+	escaped      bool // true if the reference orbit exceeded BailoutSq
+	probed       bool // true if off-center candidates were already probed for this viewport
 }
 
 // newRefOrbit computes the Mandelbrot orbit of c0 = (cx, cy) in double-double
 // precision up to limit iterations, stopping early if the orbit escapes past
 // BailoutSq.
 func newRefOrbit(cx, cy DD, limit int) *refOrbit {
+	r := &refOrbit{cx: cx, cy: cy}
+	r.extend(limit)
+	return r
+}
+
+// extend advances the reference orbit up to limit iterations, resuming from
+// (lastA, lastB) so auto-iteration boosts do not recompute the prefix.
+func (r *refOrbit) extend(limit int) {
 	if limit <= 0 {
-		return &refOrbit{cx: cx, cy: cy, pts: []refPoint{{}}, limit: limit}
+		if len(r.pts) == 0 {
+			r.pts = []refPoint{{}}
+			r.maxRef = 0
+		}
+		if limit > r.limit {
+			r.limit = limit
+		}
+		return
 	}
-	pts := make([]refPoint, 0, min(limit, 1024))
-	var a, b DD
-	for range limit {
+	if limit <= r.limit || r.escaped {
+		if limit > r.limit {
+			r.limit = limit
+		}
+		return
+	}
+	if r.pts == nil {
+		r.pts = make([]refPoint, 0, min(limit, 1024))
+	}
+	a, b := r.lastA, r.lastB
+	for len(r.pts) < limit {
 		as := DDSqr(a)
 		bs := DDSqr(b)
 		magSq := as.Hi + bs.Hi
 		if magSq > BailoutSq {
+			r.escaped = true
 			break
 		}
-		pts = append(pts, refPoint{re: a.Hi, im: b.Hi})
-		a, b = ddAddFast(ddSubFast(as, bs), cx), ddAddFast(DDMul2(DDMul(a, b)), cy)
+		r.pts = append(r.pts, refPoint{re: a.Hi, im: b.Hi})
+		a, b = ddAddFast(ddSubFast(as, bs), r.cx), ddAddFast(DDMul2(DDMul(a, b)), r.cy)
 	}
-	if len(pts) == 0 {
-		pts = append(pts, refPoint{})
+	r.lastA, r.lastB = a, b
+	if len(r.pts) == 0 {
+		r.pts = append(r.pts, refPoint{})
 	}
-	return &refOrbit{
-		cx:     cx,
-		cy:     cy,
-		pts:    pts,
-		maxRef: len(pts) - 1,
-		limit:  limit,
+	r.maxRef = len(r.pts) - 1
+	r.limit = limit
+}
+
+// refProbeOffsets are normalized viewport offsets (relative to center) tested
+// when the center escapes early or lies inside the main cardioid/period-2 bulb.
+var refProbeOffsets = [8][2]float64{
+	{-0.25, 0}, {0.25, 0}, {0, -0.25}, {0, 0.25},
+	{-0.3, -0.3}, {0.3, -0.3}, {-0.3, 0.3}, {0.3, 0.3},
+}
+
+// selectRefOrbit chooses a reference orbit for vp up to limit iterations.
+// Normally it uses the viewport center. If the center is inside the main
+// cardioid/period-2 bulb (and not the whole viewport) or escapes early, it
+// probes a small ring of off-center candidates and keeps the longest orbit so
+// pixels do not rebase repeatedly against a short reference.
+func selectRefOrbit(vp Viewport, limit int) *refOrbit {
+	if limit <= 0 {
+		return nil
 	}
+	centerInCardioid := inMainCardioidOrBulbStrict(vp.CX.Hi, vp.CY.Hi)
+	if centerInCardioid {
+		// If all four corners are also inside the cardioid/bulb, every pixel
+		// resolves in O(1) via EvalDEDD's analytical check—no reference needed.
+		allIn := true
+		for _, c := range [4][2]float64{{-0.5, -0.5}, {0.5, -0.5}, {-0.5, 0.5}, {0.5, 0.5}} {
+			if !inMainCardioidOrBulbStrict(vp.CX.Hi+c[0]*vp.SpanX, vp.CY.Hi+c[1]*vp.SpanY) {
+				allIn = false
+				break
+			}
+		}
+		if allIn {
+			return nil
+		}
+	}
+
+	var best *refOrbit
+	if !centerInCardioid {
+		best = newRefOrbit(vp.CX, vp.CY, limit)
+		if !best.escaped || best.maxRef >= limit/4 {
+			return best
+		}
+	}
+
+	// Center either escaped early or sat inside the cardioid/bulb near its
+	// boundary: probe off-center candidates for a longer-lived reference orbit.
+	goodEnough := limit / 2
+	for _, off := range refProbeOffsets {
+		ox := off[0] * vp.SpanX
+		oy := off[1] * vp.SpanY
+		if inMainCardioidOrBulbStrict(vp.CX.Hi+ox, vp.CY.Hi+oy) {
+			continue
+		}
+		cand := newRefOrbit(DDAddFloat(vp.CX, ox), DDAddFloat(vp.CY, oy), limit)
+		cand.offX = ox
+		cand.offY = oy
+		if best == nil || cand.maxRef > best.maxRef {
+			best = cand
+			if !best.escaped || best.maxRef >= goodEnough {
+				break
+			}
+		}
+	}
+	if best == nil || best.maxRef == 0 {
+		return nil
+	}
+	best.probed = true
+	return best
 }
 
 // eval evaluates a pixel at offset (dca, dcb) from the reference center c0 by

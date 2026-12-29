@@ -49,6 +49,21 @@ type FrameBuffer struct {
 	DirtyH       int
 	DirtyFull    bool
 	DirtyBlocks  []bool
+
+	// Cached double-double perturbation reference orbit for this buffer's VP,
+	// reused across CoarsePreview, RefineBuffer, SupersampleEdges, and extended
+	// lazily on auto-iteration boosts. Never copied into FrameCache snapshots.
+	ref *refOrbit
+}
+
+// AdoptRefOrbit transfers an existing deep-zoom reference orbit from prev when
+// both buffers share the same viewport (e.g. after an auto-iteration boost),
+// allowing the next pass to extend the orbit instead of recomputing from 0.
+func (buf *FrameBuffer) AdoptRefOrbit(prev *FrameBuffer) {
+	if buf == nil || prev == nil || prev.ref == nil || buf.VP != prev.VP {
+		return
+	}
+	buf.ref = prev.ref
 }
 
 const (

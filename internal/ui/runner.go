@@ -909,6 +909,7 @@ func (c *computeWorker) renderStaticFrame(snap RenderSnapshot, w, subH int) bool
 		prevCacheable := c.shouldCacheOnSwitch(prevBuf)
 		sameVPBoost := isPreviewBoost && prevBuf != nil && prevBuf.W == w && prevBuf.H == subH && prevBuf.VP == snap.VP
 		nextBuf := fractal.NewFrameBufferWithIter(w, subH, snap.VP, snap.MaxIter)
+		nextBuf.AdoptRefOrbit(prevBuf)
 		populated, exactHit := c.cache.RestoreExact(nextBuf)
 		// Never let an incomplete or non-AA cache hit discard live pixels or
 		// AA corners from prevBuf / overlapping neighbors.

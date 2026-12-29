@@ -41,14 +41,21 @@ type pixelEvaluator struct {
 
 func newPixelEvaluator(buf *FrameBuffer) pixelEvaluator {
 	deep := buf.VP.NeedsDeepPrecisionForSize(buf.W, buf.H)
-	// For deep zooms, compute one double-double reference orbit at the viewport
-	// center and share it read-only across all workers so individual pixels can
-	// track tiny offsets in fast float64 (see perturbation.go).
+	// For deep zooms, reuse or lazily extend the buffer's double-double
+	// reference orbit across CoarsePreview, RefineBuffer, SupersampleEdges,
+	// and auto-iteration boosts.
 	var ref *refOrbit
-	if deep && buf.MaxIter > 0 && !inMainCardioidOrBulbStrict(buf.VP.CX.Hi, buf.VP.CY.Hi) {
-		r := newRefOrbit(buf.VP.CX, buf.VP.CY, buf.MaxIter)
-		if r.maxRef > 0 {
-			ref = r
+	if deep && buf.MaxIter > 0 {
+		if buf.ref != nil {
+			buf.ref.extend(buf.MaxIter)
+			if buf.ref.escaped && !buf.ref.probed && buf.ref.maxRef < buf.MaxIter/4 {
+				buf.ref = selectRefOrbit(buf.VP, buf.MaxIter)
+			}
+		} else {
+			buf.ref = selectRefOrbit(buf.VP, buf.MaxIter)
+		}
+		if buf.ref != nil && buf.ref.maxRef > 0 {
+			ref = buf.ref
 		}
 	}
 	return pixelEvaluator{
@@ -73,8 +80,8 @@ func (e pixelEvaluator) atFrac(px, py float64) (float32, float32) {
 	var v float32
 	var dist float64
 	if e.ref != nil {
-		dca := (px/float64(e.w) - 0.5) * e.vp.SpanX
-		dcb := (py/float64(e.h) - 0.5) * e.vp.SpanY
+		dca := (px/float64(e.w)-0.5)*e.vp.SpanX - e.ref.offX
+		dcb := (py/float64(e.h)-0.5)*e.vp.SpanY - e.ref.offY
 		v, dist = e.ref.eval(dca, dcb, e.limit)
 	} else {
 		re := e.vp.SubpixelFracXToRealDD(px, e.w)
