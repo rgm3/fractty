@@ -4,39 +4,39 @@ Hash: SHA512
 Architectures: amd64 arm64
 Codename: stable
 Components: main
-Date: Tue, 29 Dec 2026 19:29:32 +0000
+Date: Tue, 29 Dec 2026 19:37:37 +0000
 Description: fractty APT repository
 Label: fractty
 Origin: fractty
 Suite: stable
 MD5Sum:
- 467d51db9d4627bdd35b9e2237e1361d              180 Release
+ 15829a9ee6c1aabd9aff7765da074161              180 Release
  f36f22829c7c9ca2a4c2ba9deb9bfe71              457 main/binary-amd64/Packages
  1bd4d1ca5edb63e792c769b338f0c546              352 main/binary-amd64/Packages.gz
  f513b3908b9c1f638b6f293d9a87067c              457 main/binary-arm64/Packages
  e73e4c02af8c93d8f95fc90414806170              351 main/binary-arm64/Packages.gz
 SHA1:
- 10ee8787b71e253efe2ee97789c24c21228b55cf              180 Release
+ fee32dd9e0ccf4670d541041061d35f9e45ede39              180 Release
  7c943141f147b20bc0c6a8b978acf1912935b742              457 main/binary-amd64/Packages
  81cfa2ea1b7d59a1f9ab8fde7f16abd7ae0b7189              352 main/binary-amd64/Packages.gz
  713994d0d62fb71567ff56685ae549e5317bad83              457 main/binary-arm64/Packages
  7034843543107b09738f65e6cce9892d470624ce              351 main/binary-arm64/Packages.gz
 SHA256:
- bf44f859bcfb404e821cadeeef8ed053b95e1061692162e89fe3b526255107f8              180 Release
+ 073777c81c9c163942435079c2217ed31e71b3c9c745e0a928657f349bb23dd3              180 Release
  544f1b2f94e4d1360f2a6c523ae88530f6ddae6d7a54de2ba087a33226b703df              457 main/binary-amd64/Packages
  609d62331780b89edc367d5258782396a586cf6bb43b15f0b754b127fa4394ed              352 main/binary-amd64/Packages.gz
  861c1a71d230a18e4ad25de46abf82a2e9a767df025bad2108f55a64611b6220              457 main/binary-arm64/Packages
  fae30f0914308f61374a715cbeb5e0ed401cf2c72b62d3fab91e3e0cb83191ca              351 main/binary-arm64/Packages.gz
 SHA512:
- 1c15de1d10cf3feee92f38fd52df07a6211afd0af558d616e5c60ddffa6040e1f739688ffc70df0c62758b5edcc8dc49e4d8d41b73c8f3cff982018e076882db              180 Release
+ bc4ba8526a2194a7af4ab0b5a907bf00b6905389e1030dbdda3224954e4aed6fe428b70ab7a9e1a5c3d807c144150365cb366f12d1f8dc5eecd27543f9997dc3              180 Release
  3b795a05c705150e6d51009fd547ee54d704bc017234647b4a17144b5243356680c421403fb81a6bb28f320e8b59ac54add16d6488db9daedc7ba0411b8be4ef              457 main/binary-amd64/Packages
  7f0fd6fea7a3e85d07196a7997601972611d287c1763677fcf95f79aa6c341514ee658525ea136b6d0483deaa53bf3cf0b36f670139cae442eed332f908eb0d2              352 main/binary-amd64/Packages.gz
  f1cd331d457b57d2bfc48bbdd1e76114e21c020fee166bef5804e6f154ab90305466db9339c4771094f046b80393c2f0731f6ec0e625720dc412db62248bd4f9              457 main/binary-arm64/Packages
  25153ff174cc3ad6369723000d8613838cc1104e2cafa2eb3ad781de052f8b38261708944a89f3c63bdcd592c84b944bc9d7fb1d38b2e52c6e0bb5b11ce7e38f              351 main/binary-arm64/Packages.gz
 -----BEGIN PGP SIGNATURE-----
 
-iHUEARYKAB0WIQTGnISvGBcRmfMwAwFxaT/lG/SGswUCazQKHAAKCRBxaT/lG/SG
-swP/AP4gZmeHV0NdFMbR5FAFFz1odSUKguCjKs0bCP+9yTrYAwEAtTWYeYidUDSL
-kgPyS0iUs25iw9wACsgfHzpZlXcBTgM=
-=NhRP
+iHUEARYKAB0WIQTGnISvGBcRmfMwAwFxaT/lG/SGswUCazQMAQAKCRBxaT/lG/SG
+s2/LAP9gYadWDutmLa7XQ60yPKSWs2T2poFPAfxH8gTbHU/UDQEA9IBICnXKtlT5
+fx1PmSuAHHgvheI1fLmhtIn16/4yEQU=
+=aZ1Z
 -----END PGP SIGNATURE-----
