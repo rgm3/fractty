@@ -115,11 +115,18 @@ const trueColorLUTSize = 4096
 // and 16-color terminals.
 type Palette struct {
 	Name     string
+	discrete bool // true for retro fixed-stop palettes (GameBoy, CGA, CRT, C64, PICO8)
 	stopsRGB []rgbStop
 	stopsHSV []hsvStop
 	ramp256  []int
 	ramp16   []color.Color
 	lut      *[trueColorLUTSize]rgbStop
+}
+
+// IsDiscrete reports whether p uses fixed discrete color stops (enabling
+// Bayer/mix dithering even on truecolor terminals).
+func (p Palette) IsDiscrete() bool {
+	return p.discrete
 }
 
 var allPalettes = []Palette{
@@ -263,6 +270,144 @@ var allPalettes = []Palette{
 			color.Maroon, color.Fuchsia, color.Purple,
 		},
 	},
+	// Classic discrete retro palettes (ditherable even in truecolor).
+	{
+		Name:     "GameBoy",
+		discrete: true,
+		stopsRGB: []rgbStop{
+			{15, 56, 15},   // #0f380f darkest
+			{48, 98, 48},   // #306230 dark
+			{139, 172, 15}, // #8bac0f light
+			{155, 188, 15}, // #9bbc0f lightest
+		},
+		ramp16: []color.Color{color.Black, color.Green, color.Olive, color.Lime},
+	},
+	{
+		Name:     "CGA",
+		discrete: true,
+		stopsRGB: []rgbStop{
+			{0, 0, 0},       // #000000 black
+			{85, 255, 255},  // #55ffff cyan
+			{255, 85, 255},  // #ff55ff magenta
+			{255, 255, 255}, // #ffffff white
+		},
+		ramp16: []color.Color{color.Black, color.Aqua, color.Fuchsia, color.White},
+	},
+	{
+		Name:     "AmberCRT",
+		discrete: true,
+		stopsRGB: []rgbStop{
+			{24, 11, 0},   // #180b00
+			{110, 51, 0},  // #6e3300
+			{200, 109, 0}, // #c86d00
+			{255, 176, 0}, // #ffb000
+		},
+		ramp16: []color.Color{color.Black, color.Maroon, color.Olive, color.Yellow},
+	},
+	{
+		Name:     "GreenCRT",
+		discrete: true,
+		stopsRGB: []rgbStop{
+			{0, 24, 0},    // #001800
+			{0, 90, 0},    // #005a00
+			{24, 184, 24}, // #18b818
+			{51, 255, 51}, // #33ff33
+		},
+		ramp16: []color.Color{color.Black, color.Green, color.Teal, color.Lime},
+	},
+	{
+		Name:     "C64",
+		discrete: true,
+		stopsRGB: []rgbStop{
+			{0, 0, 0},       // Black
+			{74, 74, 74},    // Dark Grey
+			{111, 61, 134},  // Violet
+			{72, 58, 170},   // Blue
+			{112, 164, 178}, // Cyan
+			{88, 141, 67},   // Green
+			{154, 210, 132}, // Light Green
+			{184, 199, 111}, // Yellow
+			{111, 79, 37},   // Orange
+			{67, 57, 0},     // Brown
+			{104, 55, 43},   // Red
+			{154, 103, 89},  // Light Red
+			{123, 123, 123}, // Grey
+			{158, 158, 158}, // Light Grey
+			{108, 94, 181},  // Light Blue
+			{255, 255, 255}, // White
+		},
+		ramp16: []color.Color{
+			color.Black, color.Gray, color.Purple, color.Navy,
+			color.Teal, color.Green, color.Lime, color.Yellow,
+			color.Olive, color.Maroon, color.Red, color.Fuchsia,
+			color.Silver, color.Blue, color.Aqua, color.White,
+		},
+	},
+	{
+		Name:     "PICO8",
+		discrete: true,
+		stopsRGB: []rgbStop{
+			{0, 0, 0},       // Black
+			{29, 43, 83},    // Dark Blue
+			{126, 37, 83},   // Dark Purple
+			{0, 135, 81},    // Dark Green
+			{171, 82, 54},   // Brown
+			{95, 87, 79},    // Dark Grey
+			{194, 195, 199}, // Light Grey
+			{255, 241, 232}, // White
+			{255, 0, 77},    // Red
+			{255, 163, 0},   // Orange
+			{255, 236, 39},  // Yellow
+			{0, 228, 54},    // Green
+			{41, 173, 255},  // Blue
+			{131, 118, 156}, // Lavender
+			{255, 119, 168}, // Pink
+			{255, 204, 170}, // Peach
+		},
+		ramp16: []color.Color{
+			color.Black, color.Navy, color.Purple, color.Green,
+			color.Maroon, color.Gray, color.Silver, color.White,
+			color.Red, color.Olive, color.Yellow, color.Lime,
+			color.Aqua, color.Blue, color.Fuchsia, color.White,
+		},
+	},
+	// Perceptually uniform scientific palettes (smooth in truecolor).
+	{
+		Name: "Viridis",
+		stopsRGB: []rgbStop{
+			{68, 1, 84},
+			{59, 82, 139},
+			{33, 145, 140},
+			{94, 201, 98},
+			{253, 231, 37},
+			{68, 1, 84},
+		},
+		ramp16: []color.Color{color.Navy, color.Purple, color.Blue, color.Teal, color.Green, color.Lime, color.Yellow, color.Purple},
+	},
+	{
+		Name: "Inferno",
+		stopsRGB: []rgbStop{
+			{0, 0, 4},
+			{87, 16, 110},
+			{188, 55, 84},
+			{249, 142, 9},
+			{252, 255, 164},
+			{0, 0, 4},
+		},
+		ramp16: []color.Color{color.Black, color.Purple, color.Maroon, color.Red, color.Olive, color.Yellow, color.White, color.Purple},
+	},
+	{
+		Name: "Plasma",
+		stopsRGB: []rgbStop{
+			{13, 8, 135},
+			{126, 3, 168},
+			{204, 71, 120},
+			{248, 149, 64},
+			{240, 249, 33},
+			{13, 8, 135},
+		},
+		ramp16: []color.Color{color.Navy, color.Purple, color.Fuchsia, color.Red, color.Olive, color.Yellow, color.Blue},
+	},
 }
 
 // xtermCubeLevels holds the 6 intensity stops of the xterm-256 6x6x6 color cube (indices 16..231).
@@ -314,6 +459,19 @@ func nearestXTerm256Index(r, g, b int32) int {
 // stop to its nearest xterm-256 index, deduplicating consecutive repeats so
 // every adjacent pair produces a distinct transition for Bayer and mix dithering.
 func buildRamp256(p Palette) []int {
+	if p.discrete {
+		ramp := make([]int, 0, len(p.stopsRGB))
+		for _, s := range p.stopsRGB {
+			idx := nearestXTerm256Index(int32(s.r), int32(s.g), int32(s.b))
+			if len(ramp) == 0 || ramp[len(ramp)-1] != idx {
+				ramp = append(ramp, idx)
+			}
+		}
+		if len(ramp) > 1 && ramp[len(ramp)-1] == ramp[0] {
+			ramp = ramp[:len(ramp)-1]
+		}
+		return ramp
+	}
 	const samples = 512
 	ramp := make([]int, 0, 64)
 	for i := range samples {

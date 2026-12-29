@@ -51,12 +51,29 @@ acts as a binary mask (exterior, then interior; flipped by
 Default:
 .BR auto .
 .TP
+.BI \-\-attrs " mode"
+SGR text attributes
+.RB ( dim ", " bold )
+to expand tonal depth on ramps and monochrome Bayer block/braille cells:
+.BR auto ", " on ", or " off .
+In
+.B auto
+mode, attributes are enabled interactively and for color
+.B \-\-print
+output while keeping monochrome
+.B \-\-print
+output plain text unless
+.B \-\-attrs on
+is passed.
+Default:
+.BR auto .
+.TP
 .B \-\-invert
 Invert the set interior glyph or cell foreground/background polarity.
 .TP
 .BI \-\-palette " name"
 Initial color palette name:
-.BR Ocean ", " Fire ", " Twilight ", " Emerald ", " Spectrum ", " Grayscale ", " Aurora ", " Sunset ", or " ANSI16 .
+.BR Ocean ", " Fire ", " Twilight ", " Emerald ", " Spectrum ", " Grayscale ", " Aurora ", " Sunset ", " ANSI16 ", " GameBoy ", " CGA ", " AmberCRT ", " GreenCRT ", " C64 ", " PICO8 ", " Viridis ", " Inferno ", or " Plasma .
 Default: random palette at startup (or
 .B ANSI16
 in 16-color mode).
@@ -138,6 +155,10 @@ on indexed ramp glyphs) in monochrome, 16-, and 256-color modes.
 .BR g " / " G
 Cycle through glyph modes
 .RB ( half ", " quad ", " braille ", " ascii ", " ascii\-fine ", and custom ramp if set)."
+.TP
+.BR a " / " A
+Toggle SGR text attributes
+.RB ( dim ", " bold ).
 .TP
 .BR m " / " M
 Cycle color mode up to detected terminal capabilities

@@ -198,7 +198,7 @@ func TestANSI16UsesAllColors(t *testing.T) {
 func TestGeneratedRamp256(t *testing.T) {
 	for i := range Count() {
 		p := At(i)
-		if len(p.ramp256) < 15 {
+		if !p.IsDiscrete() && len(p.ramp256) < 15 {
 			t.Fatalf("palette %s: ramp256 too short (%d)", p.Name, len(p.ramp256))
 		}
 		if p.Name == "ANSI16" {
