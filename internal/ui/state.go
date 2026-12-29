@@ -23,6 +23,9 @@ const (
 	clickZoomFactor   = 2.0
 	wheelZoomFactor   = 1.2
 	keyZoomFactor     = 1.2
+	keyRotateStepRad   = 15.0 * math.Pi / 180.0
+	wheelRotateStepRad = 5.0 * math.Pi / 180.0
+	rotateSnapTolRad   = 3.0 * math.Pi / 180.0
 	fastPanMultiplier = 3
 	subpixelsPerRow   = 2 // lower-half-block cells pack 2 vertical pixels per row
 
@@ -107,6 +110,7 @@ type ChromeState struct {
 	Status      string
 	HUD         string // pinned coordinate & zoom readout when showHUD is enabled
 	Selection   SelectionBox
+	Rotating    bool // true while actively dragging to rotate around the viewport center
 }
 
 // OverlayState combines ShadingState and ChromeState for presentation helpers
@@ -143,18 +147,21 @@ const (
 	dragPan
 	dragBoxPrimary
 	dragBoxSecondary
+	dragRotate
 )
 
 // dragSession tracks a single active mouse gesture so drag state, anchor
 // viewport, and selection marquee can never drift out of sync.
 type dragSession struct {
-	mode     dragMode
-	startX   int
-	startY   int
-	curX     int
-	curY     int
-	moved    bool
-	anchorVP fractal.Viewport
+	mode          dragMode
+	startX        int
+	startY        int
+	curX          int
+	curY          int
+	moved         bool
+	hasStartAngle bool
+	startAngle    float64
+	anchorVP      fractal.Viewport
 }
 
 func (d dragSession) selectionBox() SelectionBox {
@@ -413,6 +420,12 @@ func (s *State) ApplyStartupOptions(w, h int, opts config.Options) {
 		s.vp = fractal.DefaultViewportForSize(w, h, s.charAspect)
 		s.userMoved = false
 	}
+	if opts.RotateDeg != 0 {
+		s.vp = s.vp.WithAngle(opts.RotateDeg * math.Pi / 180.0)
+		if s.vp.Angle != 0 {
+			s.userMoved = true
+		}
+	}
 	if opts.PaletteIndex >= 0 && opts.PaletteIndex < palette.Count() {
 		s.setPaletteIdxLocked(opts.PaletteIndex)
 	}
@@ -604,6 +617,7 @@ func (s *State) chromeLocked(now time.Time) ChromeState {
 		Status:      s.activeStatusLocked(now),
 		HUD:         hud,
 		Selection:   s.drag.selectionBox(),
+		Rotating:    s.drag.mode == dragRotate,
 	}
 }
 
@@ -671,6 +685,54 @@ func (s *State) applyZoomOutLocked(newVP fractal.Viewport) DirtyFlags {
 	}
 	s.vp = newVP
 	s.showViewStatusLocked()
+	s.markViewportChangedLocked()
+	return DirtyView | DirtyChrome
+}
+
+// pointerAngle returns the aspect-corrected angle of terminal cell (x, y)
+// relative to the screen center, or (0, false) if it sits at the exact center.
+func pointerAngle(x, y, w, h int, charAspect float64) (float64, bool) {
+	if w <= 0 || h <= 0 {
+		return 0, false
+	}
+	if charAspect <= 0 {
+		charAspect = fractal.DefaultCharAspect
+	}
+	dx := (float64(x) + 0.5 - float64(w)*0.5) * charAspect
+	dy := float64(y) + 0.5 - float64(h)*0.5
+	if dx*dx+dy*dy < 1e-6 {
+		return 0, false
+	}
+	return math.Atan2(dy, dx), true
+}
+
+// snapCardinalAngle snaps a normalized angle to the nearest 90° multiple when
+// within rotateSnapTolRad so users can easily level the horizon during drag.
+func snapCardinalAngle(a float64) float64 {
+	norm := fractal.NormalizeAngle(a)
+	const step = math.Pi / 2.0
+	nearest := math.Round(norm/step) * step
+	if math.Abs(norm-nearest) <= rotateSnapTolRad {
+		return fractal.NormalizeAngle(nearest)
+	}
+	return norm
+}
+
+func (s *State) applyRotateByLocked(delta float64) DirtyFlags {
+	next := s.vp.RotatedBy(delta)
+	s.vp = next
+	s.setStatusLocked(fmt.Sprintf("Rotate: %s", next.FormatAngle()))
+	s.markViewportChangedLocked()
+	return DirtyView | DirtyChrome
+}
+
+func (s *State) resetRotationLocked() DirtyFlags {
+	if s.vp.Angle == 0 {
+		s.setStatusLocked("Rotate: 0°")
+		return DirtyChrome
+	}
+	s.vp = s.vp.WithAngle(0)
+	s.setStatusLocked("Rotate: 0°")
 	s.markViewportChangedLocked()
 	return DirtyView | DirtyChrome
 }

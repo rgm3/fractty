@@ -68,7 +68,7 @@ func bayerAxisOffset(coord fractal.DD, step float64) int {
 // camera motion avoids resampling aliasing; on a flat 2D fractal plane with no
 // depth parallax, this offset is exact.
 func worldBayerOffset(vp fractal.Viewport, w, h int) (int, int) {
-	if w <= 0 || h <= 0 {
+	if w <= 0 || h <= 0 || vp.Angle != 0 {
 		return 0, 0
 	}
 	dx := vp.Width() / float64(w)

@@ -33,14 +33,59 @@ const (
 
 // Viewport represents a rectangular region of the complex plane, storing its
 // center in double-double precision so deep zooms remain accurate.
+// Angle is the clockwise visual rotation of the fractal on screen in radians,
+// normalized to [0, 2π).
 type Viewport struct {
 	X0, X1, Y0, Y1 float64
 	CX, CY         DD
 	SpanX, SpanY   float64
+	Angle          float64
 }
 
-// NewViewportCenter constructs a Viewport from a double-double center and spans.
+const (
+	twoPi          = 2.0 * math.Pi
+	angleZeroTol   = 1e-9
+	reprojectAngTol = 1e-7
+)
+
+// NormalizeAngle wraps an angle in radians into [0, 2π), snapping values
+// within floating-point noise of 0 or 2π to exact 0.
+func NormalizeAngle(a float64) float64 {
+	if math.IsNaN(a) || math.IsInf(a, 0) {
+		return 0
+	}
+	a = math.Mod(a, twoPi)
+	if a < 0 {
+		a += twoPi
+	}
+	if a < angleZeroTol || twoPi-a < angleZeroTol {
+		return 0
+	}
+	return a
+}
+
+// NormalizeAngleSigned wraps an angle in radians into (-π, π].
+func NormalizeAngleSigned(a float64) float64 {
+	if math.IsNaN(a) || math.IsInf(a, 0) {
+		return 0
+	}
+	a = math.Mod(a, twoPi)
+	if a <= -math.Pi {
+		a += twoPi
+	} else if a > math.Pi {
+		a -= twoPi
+	}
+	return a
+}
+
+// NewViewportCenter constructs an unrotated Viewport from a double-double center and spans.
 func NewViewportCenter(cx, cy DD, spanX, spanY float64) Viewport {
+	return NewViewportCenterRotated(cx, cy, spanX, spanY, 0)
+}
+
+// NewViewportCenterRotated constructs a Viewport from a double-double center,
+// spans, and clockwise visual rotation angle in radians.
+func NewViewportCenterRotated(cx, cy DD, spanX, spanY, angle float64) Viewport {
 	halfW := spanX / 2.0
 	halfH := spanY / 2.0
 	return Viewport{
@@ -52,7 +97,38 @@ func NewViewportCenter(cx, cy DD, spanX, spanY float64) Viewport {
 		CY:    cy,
 		SpanX: spanX,
 		SpanY: spanY,
+		Angle: NormalizeAngle(angle),
 	}
+}
+
+// LocalToComplexOffset rotates a viewport-local offset (u, v) into the
+// complex plane using v.Angle (clockwise visual rotation of the fractal).
+func (v Viewport) LocalToComplexOffset(u, vy float64) (float64, float64) {
+	if v.Angle == 0 {
+		return u, vy
+	}
+	sinA, cosA := math.Sincos(v.Angle)
+	return u*cosA + vy*sinA, -u*sinA + vy*cosA
+}
+
+// ComplexToLocalOffset rotates a complex-plane offset (dRe, dIm) relative to
+// the viewport center into viewport-local screen-aligned coordinates (u, v).
+func (v Viewport) ComplexToLocalOffset(dRe, dIm float64) (float64, float64) {
+	if v.Angle == 0 {
+		return dRe, dIm
+	}
+	sinA, cosA := math.Sincos(v.Angle)
+	return dRe*cosA - dIm*sinA, dRe*sinA + dIm*cosA
+}
+
+// WithAngle returns a copy of v rotated to angle (in radians, normalized to [0, 2π)).
+func (v Viewport) WithAngle(angle float64) Viewport {
+	return NewViewportCenterRotated(v.CX, v.CY, v.SpanX, v.SpanY, angle)
+}
+
+// RotatedBy returns a copy of v rotated clockwise by delta radians.
+func (v Viewport) RotatedBy(delta float64) Viewport {
+	return v.WithAngle(v.Angle + delta)
 }
 
 // NewViewport constructs a Viewport from float64 corner coordinates.
@@ -149,15 +225,32 @@ func (v Viewport) FormatZoom() string {
 	}
 }
 
-// FormatStatus formats the viewport's center coordinate and zoom magnification
-// with enough decimal digits to reflect the current zoom depth.
+// FormatAngle formats the viewport's rotation angle in degrees (e.g. "45°", "12.5°").
+func (v Viewport) FormatAngle() string {
+	deg := v.Angle * (180.0 / math.Pi)
+	if deg >= 359.95 || deg < 0.05 {
+		return "0°"
+	}
+	if math.Abs(deg-math.Round(deg)) < 0.05 {
+		return fmt.Sprintf("%.0f°", math.Round(deg))
+	}
+	return fmt.Sprintf("%.1f°", deg)
+}
+
+// FormatStatus formats the viewport's center coordinate, zoom magnification,
+// and rotation angle (when non-zero) with enough decimal digits to reflect
+// the current zoom depth.
 func (v Viewport) FormatStatus() string {
 	zoom := v.Zoom()
 	prec := 4
 	if zoom > 1 {
 		prec = min(max(int(math.Ceil(math.Log10(zoom)))+3, 4), 28)
 	}
-	return fmt.Sprintf("%s, %s  %s", v.CX.Format(prec), v.CY.Format(prec), v.FormatZoom())
+	s := fmt.Sprintf("%s, %s  %s", v.CX.Format(prec), v.CY.Format(prec), v.FormatZoom())
+	if v.Angle != 0 {
+		s += "  " + v.FormatAngle()
+	}
+	return s
 }
 
 // NeedsDeepPrecision reports whether the viewport span is narrow enough to
@@ -183,13 +276,14 @@ func (v Viewport) NeedsDeepPrecisionForSize(w, h int) bool {
 }
 
 // WithAspect adjusts the viewport's width-to-height ratio to match the terminal's
-// physical aspect ratio (w/h * charAspect), keeping the center and vertical span fixed.
+// physical aspect ratio (w/h * charAspect), keeping the center, vertical span,
+// and rotation fixed.
 func (v Viewport) WithAspect(w, h int, charAspect float64) Viewport {
 	if w <= 0 || h <= 0 || charAspect <= 0 {
 		return v
 	}
 	screenAspect := screenAspectRatio(w, h, charAspect)
-	return NewViewportCenter(v.CX, v.CY, v.Height()*screenAspect, v.Height())
+	return NewViewportCenterRotated(v.CX, v.CY, v.Height()*screenAspect, v.Height(), v.Angle)
 }
 
 // ZoomToBox zooms into the bounding box defined by terminal cells (x0, y0) and (x1, y1).
@@ -240,9 +334,19 @@ func (v Viewport) ZoomToBox(x0, y0, x1, y1, w, h int, charAspect float64) Viewpo
 
 	centerOffsetX := ((minFracX+maxFracX)/2.0 - 0.5) * v.SpanX
 	centerOffsetY := ((minFracY+maxFracY)/2.0 - 0.5) * v.SpanY
-	newCX := DDAddFloat(v.CX, centerOffsetX)
-	newCY := DDAddFloat(v.CY, centerOffsetY)
-	return NewViewportCenter(newCX, newCY, newW, newH)
+	dRe, dIm := v.LocalToComplexOffset(centerOffsetX, centerOffsetY)
+	newCX := DDAddFloat(v.CX, dRe)
+	newCY := DDAddFloat(v.CY, dIm)
+	return NewViewportCenterRotated(newCX, newCY, newW, newH, v.Angle)
+}
+
+// SubpixelFracToComplexDD maps a fractional subpixel coordinate (px, py) to
+// its complex-plane coordinate in double-double precision, respecting v.Angle.
+func (v Viewport) SubpixelFracToComplexDD(px, py float64, w, subH int) (DD, DD) {
+	u := (px/float64(w) - 0.5) * v.SpanX
+	vy := (py/float64(subH) - 0.5) * v.SpanY
+	dRe, dIm := v.LocalToComplexOffset(u, vy)
+	return DDAddFloat(v.CX, dRe), DDAddFloat(v.CY, dIm)
 }
 
 // SubpixelXToRealDD maps a horizontal pixel index [0, w) to the real axis in double-double precision.
@@ -273,9 +377,7 @@ func (v Viewport) CellToComplex(x, y, w, h int) (float64, float64) {
 
 // CellToComplexDD maps a terminal cell (x, y) to its complex center in double-double precision.
 func (v Viewport) CellToComplexDD(x, y, w, h int) (DD, DD) {
-	re := DDAddFloat(v.CX, ((float64(x)+0.5)/float64(w)-0.5)*v.SpanX)
-	im := DDAddFloat(v.CY, ((float64(y)+0.5)/float64(h)-0.5)*v.SpanY)
-	return re, im
+	return v.SubpixelFracToComplexDD(float64(x)+0.5, float64(y)+0.5, w, h)
 }
 
 func (v Viewport) clampedScale(scale float64) float64 {
@@ -299,7 +401,7 @@ func (v Viewport) clampedScale(scale float64) float64 {
 // ZoomAtCenter scales the viewport around its center. scale < 1 zooms in, scale > 1 zooms out.
 func (v Viewport) ZoomAtCenter(scale float64) Viewport {
 	scale = v.clampedScale(scale)
-	return NewViewportCenter(v.CX, v.CY, v.SpanX*scale, v.SpanY*scale)
+	return NewViewportCenterRotated(v.CX, v.CY, v.SpanX*scale, v.SpanY*scale, v.Angle)
 }
 
 // CenterAndZoom centers the viewport on terminal cell (x, y) and scales by scale.
@@ -309,7 +411,7 @@ func (v Viewport) CenterAndZoom(x, y, w, h int, scale float64) Viewport {
 	}
 	scale = v.clampedScale(scale)
 	cx, cy := v.CellToComplexDD(x, y, w, h)
-	return NewViewportCenter(cx, cy, v.SpanX*scale, v.SpanY*scale)
+	return NewViewportCenterRotated(cx, cy, v.SpanX*scale, v.SpanY*scale, v.Angle)
 }
 
 // ZoomAtCell scales the viewport while keeping the complex point under cell (x, y) fixed on screen.
@@ -323,29 +425,32 @@ func (v Viewport) ZoomAtCell(x, y, w, h int, scale float64) Viewport {
 	fy := (float64(y)+0.5)/float64(h) - 0.5
 	newW := v.SpanX * scale
 	newH := v.SpanY * scale
-	// Keep anchor = cx + fx*spanX == newCX + fx*newW => newCX = cx + fx*(spanX - newW)
-	newCX := DDAddFloat(v.CX, fx*(v.SpanX-newW))
-	newCY := DDAddFloat(v.CY, fy*(v.SpanY-newH))
-	return NewViewportCenter(newCX, newCY, newW, newH)
+	// Keep anchor = cx + R(fx*spanX, fy*spanY) == newCX + R(fx*newW, fy*newH)
+	dRe, dIm := v.LocalToComplexOffset(fx*(v.SpanX-newW), fy*(v.SpanY-newH))
+	newCX := DDAddFloat(v.CX, dRe)
+	newCY := DDAddFloat(v.CY, dIm)
+	return NewViewportCenterRotated(newCX, newCY, newW, newH, v.Angle)
 }
 
 // PannedByCells shifts the viewport as if the user grabbed the canvas and dragged by (dx, dy) cells.
-// Dragging right (dx > 0) moves the fractal right, so the viewport shifts left (x decreases).
+// Dragging right (dx > 0) moves the fractal right, so the viewport shifts left (along screen -X).
 func (v Viewport) PannedByCells(dx, dy, w, h int) Viewport {
 	if w <= 0 || h <= 0 {
 		return v
 	}
-	shiftX := float64(dx) / float64(w) * v.SpanX
-	shiftY := float64(dy) / float64(h) * v.SpanY
-	return NewViewportCenter(DDAddFloat(v.CX, -shiftX), DDAddFloat(v.CY, -shiftY), v.SpanX, v.SpanY)
+	shiftX := -float64(dx) / float64(w) * v.SpanX
+	shiftY := -float64(dy) / float64(h) * v.SpanY
+	dRe, dIm := v.LocalToComplexOffset(shiftX, shiftY)
+	return NewViewportCenterRotated(DDAddFloat(v.CX, dRe), DDAddFloat(v.CY, dIm), v.SpanX, v.SpanY, v.Angle)
 }
 
-// PannedByFraction shifts the viewport by a fraction of its current width and height.
+// PannedByFraction shifts the viewport by a fraction of its current screen-aligned width and height.
 // Positive fx moves the viewport right; positive fy moves the viewport down.
 func (v Viewport) PannedByFraction(fx, fy float64) Viewport {
 	shiftX := fx * v.SpanX
 	shiftY := fy * v.SpanY
-	return NewViewportCenter(DDAddFloat(v.CX, shiftX), DDAddFloat(v.CY, shiftY), v.SpanX, v.SpanY)
+	dRe, dIm := v.LocalToComplexOffset(shiftX, shiftY)
+	return NewViewportCenterRotated(DDAddFloat(v.CX, dRe), DDAddFloat(v.CY, dIm), v.SpanX, v.SpanY, v.Angle)
 }
 
 // PanStepCells returns the integer cell step for keyboard panning along a dimension.
@@ -402,7 +507,11 @@ func InterpolateViewport(from, to Viewport, t float64) Viewport {
 
 	cx := DDAdd(from.CX, DDMul(DDSub(to.CX, from.CX), DDFromFloat(u)))
 	cy := DDAdd(from.CY, DDMul(DDSub(to.CY, from.CY), DDFromFloat(u)))
-	return NewViewportCenter(cx, cy, spanX, spanY)
+	angle := from.Angle
+	if from.Angle != to.Angle {
+		angle = from.Angle + NormalizeAngleSigned(to.Angle-from.Angle)*e
+	}
+	return NewViewportCenterRotated(cx, cy, spanX, spanY, angle)
 }
 
 // OverviewViewport returns an orientation viewport that frames both from and to:

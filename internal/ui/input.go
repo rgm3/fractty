@@ -204,6 +204,10 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 			return s.adjustMaxIterLocked(1), false
 		case "N":
 			return s.adjustMaxIterLocked(-1), false
+		case "r":
+			return s.applyRotateByLocked(keyRotateStepRad), false
+		case "R":
+			return s.applyRotateByLocked(-keyRotateStepRad), false
 		default:
 			if len(str) == 1 && str[0] >= '0' && str[0] <= '9' {
 				idx := int(str[0] - '0')
@@ -441,7 +445,7 @@ func (s *State) HandleMouseEvent(ev *tcell.EventMouse, w, h int) DirtyFlags {
 	}
 
 	// Handle scroll wheel impulses first (wheel events do not have release events).
-	const wheelMask = tcell.WheelUp | tcell.WheelDown
+	const wheelMask = tcell.WheelUp | tcell.WheelDown | tcell.WheelLeft | tcell.WheelRight
 	if buttons&wheelMask != 0 {
 		return s.handleWheelLocked(x, y, w, h, buttons, mods, ev.When())
 	}
@@ -491,6 +495,8 @@ func (s *State) inFocusGraceLocked(now time.Time) bool {
 // handleDragMouseLocked drives the single active dragSession state machine:
 //   - Left button: plain click centers & zooms in, plain drag pans,
 //     Alt/Ctrl/Meta+drag draws a box-zoom marquee.
+//   - Middle button: plain click resets rotation to 0°, drag rotates around
+//     the viewport center; Alt/Meta+click resets color density.
 //   - Right button: plain click zooms out at pointer, drag draws a box-zoom marquee.
 //
 // Starting any gesture freezes an active bookmark flight and snapshots anchorVP
@@ -514,27 +520,61 @@ func (s *State) handleDragMouseLocked(x, y, w, h int, buttons tcell.ButtonMask, 
 			return dirty
 		case secDown:
 			return s.startDragLocked(dragBoxSecondary, x, y) | DirtyChrome
-		case midDown && mods&(tcell.ModAlt|tcell.ModMeta) != 0:
-			s.resetColorDensityLocked()
-			return DirtyShading | DirtyChrome
+		case midDown:
+			if mods&(tcell.ModAlt|tcell.ModMeta) != 0 {
+				s.resetColorDensityLocked()
+				return DirtyShading | DirtyChrome
+			}
+			dirty := s.startDragLocked(dragRotate, x, y) | DirtyChrome
+			if ang, ok := pointerAngle(x, y, w, h, s.charAspect); ok {
+				s.drag.hasStartAngle = true
+				s.drag.startAngle = ang
+			}
+			return dirty
 		default:
 			return DirtyNone
 		}
 	}
 
 	stillDown := secDown
-	if s.drag.mode == dragPan || s.drag.mode == dragBoxPrimary {
+	switch s.drag.mode {
+	case dragPan, dragBoxPrimary:
 		stillDown = primDown
+	case dragRotate:
+		stillDown = midDown
 	}
 
 	if stillDown {
-		if s.drag.mode == dragPan {
+		switch s.drag.mode {
+		case dragPan:
 			if s.drag.moved || x != s.drag.startX || y != s.drag.startY {
 				s.drag.moved = true
 				s.drag.curX, s.drag.curY = x, y
 				if newVP := s.drag.anchorVP.PannedByCells(x-s.drag.startX, y-s.drag.startY, w, h); newVP != s.vp {
 					s.vp = newVP
 					s.showViewStatusLocked()
+					s.markViewportChangedLocked()
+					return DirtyView | DirtyChrome
+				}
+			}
+			return DirtyNone
+		case dragRotate:
+			if s.drag.moved || x != s.drag.startX || y != s.drag.startY {
+				s.drag.moved = true
+				s.drag.curX, s.drag.curY = x, y
+				ang, ok := pointerAngle(x, y, w, h, s.charAspect)
+				if !ok {
+					return DirtyNone
+				}
+				if !s.drag.hasStartAngle {
+					s.drag.hasStartAngle = true
+					s.drag.startAngle = ang
+					return DirtyNone
+				}
+				target := snapCardinalAngle(s.drag.anchorVP.Angle + (ang - s.drag.startAngle))
+				if newVP := s.drag.anchorVP.WithAngle(target); newVP != s.vp {
+					s.vp = newVP
+					s.setStatusLocked(fmt.Sprintf("Rotate: %s", newVP.FormatAngle()))
 					s.markViewportChangedLocked()
 					return DirtyView | DirtyChrome
 				}
@@ -565,6 +605,12 @@ func (s *State) handleDragMouseLocked(x, y, w, h int, buttons tcell.ButtonMask, 
 			return DirtyNone
 		}
 		return s.startClickZoomAnimLocked(d.anchorVP.CenterAndZoom(x, y, w, h, 1.0/clickZoomFactor), "Max zoom")
+
+	case dragRotate:
+		if moved {
+			return DirtyChrome
+		}
+		return s.resetRotationLocked()
 
 	case dragBoxPrimary:
 		if moved {
@@ -601,6 +647,14 @@ func (s *State) startDragLocked(mode dragMode, x, y int) DirtyFlags {
 }
 
 func (s *State) handleWheelLocked(x, y, w, h int, buttons tcell.ButtonMask, mods tcell.ModMask, now time.Time) DirtyFlags {
+	// Horizontal wheel / trackpad swipe rotates the plane around the center.
+	// Swiping left-to-right (WheelLeft under natural scroll) turns clockwise.
+	if buttons&tcell.WheelLeft != 0 {
+		return s.applyRotateByLocked(wheelRotateStepRad)
+	}
+	if buttons&tcell.WheelRight != 0 {
+		return s.applyRotateByLocked(-wheelRotateStepRad)
+	}
 	if mods&(tcell.ModAlt|tcell.ModMeta) != 0 {
 		if buttons&tcell.WheelUp != 0 {
 			s.adjustColorDensityWheelLocked(1, now)

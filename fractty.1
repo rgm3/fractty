@@ -1,4 +1,4 @@
-.TH FRACTTY 1 "2026-12-19" "fractty" "User Commands"
+.TH FRACTTY 1 "2026-12-29" "fractty" "User Commands"
 .SH NAME
 fractty \- interactive Mandelbrot set explorer in your terminal
 .SH SYNOPSIS
@@ -92,6 +92,10 @@ when
 is given without
 .BR \-\-zoom .
 .TP
+.BI \-\-rotate " deg"
+Initial clockwise rotation of the plane in degrees (for example,
+.BR 45 " or " \-30 ).
+.TP
 .BI \-\-bookmark " name"
 Jump to a built-in location:
 .BR overview ", " seahorse ", " elephant ", " triple\-spiral ", " seahorse\-deep ", " minibrot ", " dendrite ", " feigenbaum ", " spiral ", or " needle\-chasm .
@@ -143,6 +147,9 @@ Zoom in at the center.
 .TP
 .BR \- " / " _ " / " PgDn
 Zoom out at the center.
+.TP
+.BR r " / " R
+Rotate the plane clockwise or counter-clockwise by 15 degrees around the center.
 .TP
 .BR c " / " C
 Cycle forward or backward through color palettes.
@@ -227,6 +234,10 @@ depending on which modifiers the terminal forwards).
 .TP
 .B Scroll wheel
 Zoom in or out at the cursor.
+.TP
+.BR "Middle drag" " / " "Horizontal scroll"
+Rotate the plane around the viewport center (plain middle click resets to 0°).
+Horizontal trackpad swipe or tilt-wheel rotates in 5-degree steps.
 .TP
 .BR Alt / Cmd "+Scroll wheel"
 Decrease or increase color density (also works when Alt is reported as Meta).

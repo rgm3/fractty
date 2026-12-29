@@ -117,6 +117,16 @@ func TestParseFlags(t *testing.T) {
 	if err != nil || retroOpts.IterOverride != 24 || !retroOpts.HasCharAspect || retroOpts.CharAspect != 0.60 {
 		t.Fatalf("--iter 24 --aspect 0.60: opts=%+v err=%v", retroOpts, err)
 	}
+	rotOpts, err := ParseFlags([]string{"--rotate", "-45.5"}, &stderr)
+	if err != nil || rotOpts.RotateDeg != -45.5 {
+		t.Fatalf("--rotate -45.5: opts=%+v err=%v", rotOpts, err)
+	}
+	if _, err := ParseFlags([]string{"--rotate", "NaN"}, &stderr); err == nil {
+		t.Fatalf("expected error on NaN --rotate")
+	}
+	if _, err := ParseFlags([]string{"--rotate", "Inf"}, &stderr); err == nil {
+		t.Fatalf("expected error on Inf --rotate")
+	}
 	for _, tc := range []struct {
 		args []string
 		want string

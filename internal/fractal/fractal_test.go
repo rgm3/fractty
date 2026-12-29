@@ -5,6 +5,7 @@ package fractal
 
 import (
 	"math"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -849,5 +850,95 @@ func TestOverviewViewportDeepZoomInCurrentViewUsesDD(t *testing.T) {
 	ov := OverviewViewport(from, to, 80, 24, DefaultCharAspect)
 	if ov == from {
 		t.Fatalf("expected OverviewViewport to pull out for DD-separated deep-zoom point, got unchanged from")
+	}
+}
+
+func TestViewportRotationTransformsAndReprojection(t *testing.T) {
+	base := DefaultViewportForSize(80, 24, DefaultCharAspect)
+	rot90 := base.RotatedBy(math.Pi / 2)
+	if rot90.FormatAngle() != "90°" {
+		t.Fatalf("FormatAngle = %q, want 90°", rot90.FormatAngle())
+	}
+	if !strings.Contains(rot90.FormatStatus(), "90°") {
+		t.Fatalf("FormatStatus = %q, want 90° suffix when rotated", rot90.FormatStatus())
+	}
+	if strings.Contains(base.FormatStatus(), "°") {
+		t.Fatalf("FormatStatus = %q, expected no angle when unrotated", base.FormatStatus())
+	}
+
+	// Screen-right at +90° CW corresponds to complex-up (-im) before rotation.
+	re, im := rot90.LocalToComplexOffset(1.0, 0.0)
+	if math.Abs(re) > 1e-12 || math.Abs(im+1.0) > 1e-12 {
+		t.Fatalf("LocalToComplexOffset(1,0) at 90° = (%v, %v), want (0, -1)", re, im)
+	}
+	u, vy := rot90.ComplexToLocalOffset(re, im)
+	if math.Abs(u-1.0) > 1e-12 || math.Abs(vy) > 1e-12 {
+		t.Fatalf("ComplexToLocalOffset round-trip = (%v, %v), want (1, 0)", u, vy)
+	}
+
+	// Panning screen-right when rotated by 90° shifts the fractal right (center moves toward +im).
+	panned := rot90.PannedByCells(8, 0, 80, 24)
+	if !(panned.CY.Float64() > rot90.CY.Float64()) || math.Abs(panned.CX.Float64()-rot90.CX.Float64()) > 1e-12 {
+		t.Fatalf("rotated PannedByCells(8,0) center = (%v,%v), want same Re and greater Im than (%v,%v)",
+			panned.CX.Float64(), panned.CY.Float64(), rot90.CX.Float64(), rot90.CY.Float64())
+	}
+
+	// ZoomAtCell preserves the complex coordinate under the anchor cell even when rotated.
+	beforeRe, beforeIm := rot90.CellToComplex(60, 6, 80, 24)
+	zoomed := rot90.ZoomAtCell(60, 6, 80, 24, 0.5)
+	afterRe, afterIm := zoomed.CellToComplex(60, 6, 80, 24)
+	if math.Abs(beforeRe-afterRe) > 1e-12 || math.Abs(beforeIm-afterIm) > 1e-12 {
+		t.Fatalf("rotated ZoomAtCell moved anchor from (%v,%v) to (%v,%v)", beforeRe, beforeIm, afterRe, afterIm)
+	}
+
+	// InterpolateViewport takes the shortest angular arc across 0°.
+	from := base.WithAngle(350 * math.Pi / 180)
+	mid := InterpolateViewport(from, base, 0.5)
+	if got := mid.FormatAngle(); got != "355°" {
+		t.Fatalf("InterpolateViewport(350°, 0°, 0.5) angle = %q, want 355°", got)
+	}
+
+	// Rotated reprojection populates PixelApprox from unrotated source;
+	// pure pan at same non-zero angle preserves PixelExact reuse.
+	src := NewFrameBuffer(40, 40, base)
+	RefineBuffer(src, nil, nil)
+	dstRot := NewFrameBuffer(40, 40, base.RotatedBy(math.Pi/4))
+	pop := dstRot.ReprojectFrom(src)
+	if pop == 0 {
+		t.Fatal("expected rotated reprojection to populate approximate preview pixels")
+	}
+	for _, st := range dstRot.States {
+		if st == PixelExact {
+			t.Fatal("expected rotated preview pixels to be PixelApprox, not PixelExact")
+		}
+	}
+
+	srcRot := NewFrameBuffer(40, 40, base.RotatedBy(math.Pi/4))
+	RefineBuffer(srcRot, nil, nil)
+	panRot := NewFrameBuffer(40, 40, srcRot.VP.PannedByCells(-2, 0, 40, 40))
+	panRot.ReprojectFrom(srcRot)
+	exact := 0
+	for _, st := range panRot.States {
+		if st == PixelExact {
+			exact++
+		}
+	}
+	if exact == 0 {
+		t.Fatal("expected pure pan while rotated to reuse PixelExact pixels")
+	}
+
+	// Deep-zoom perturbation agrees with direct DD evaluation when rotated.
+	deepVP := NewViewportCenterRotated(DDFromFloat(-0.7436438870371587), DDFromFloat(0.13182590420531197), 1e-13, 1e-13, math.Pi/3)
+	deepBuf := NewFrameBufferWithIter(8, 8, deepVP, 1500)
+	RefineBuffer(deepBuf, nil, nil)
+	for y := range 8 {
+		for x := range 8 {
+			re, im := deepVP.SubpixelFracToComplexDD(float64(x)+0.5, float64(y)+0.5, 8, 8)
+			wantV, _ := EvalDEDD(re, im, 1500)
+			gotV := deepBuf.Vals[y*8+x]
+			if (gotV < 0) != (wantV < 0) || (gotV >= 0 && math.Abs(float64(gotV-wantV)) > 0.1) {
+				t.Fatalf("rotated deep (%d,%d): perturbation=%v vs DD=%v", x, y, gotV, wantV)
+			}
+		}
 	}
 }

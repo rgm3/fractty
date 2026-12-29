@@ -100,8 +100,11 @@ func (e pixelEvaluator) evalAt(x, y int, isCancelled func() bool) (float32, floa
 				resume = &st
 			}
 		}
-		dca := ((float64(x)+0.5)/float64(e.w)-0.5)*e.vp.SpanX - e.ref.offX
-		dcb := ((float64(y)+0.5)/float64(e.h)-0.5)*e.vp.SpanY - e.ref.offY
+		u := ((float64(x)+0.5)/float64(e.w) - 0.5) * e.vp.SpanX
+		vy := ((float64(y)+0.5)/float64(e.h) - 0.5) * e.vp.SpanY
+		dRe, dIm := e.vp.LocalToComplexOffset(u, vy)
+		dca := dRe - e.ref.offX
+		dcb := dIm - e.ref.offY
 		v, dist, st, ok := e.ref.evalResume(dca, dcb, e.limit, resume, isCancelled)
 		if !ok {
 			return 0, 0, nil, false
@@ -124,16 +127,18 @@ func (e pixelEvaluator) atFrac(px, py float64, isCancelled func() bool) (float32
 	var v float32
 	var dist float64
 	if e.ref != nil {
-		dca := (px/float64(e.w)-0.5)*e.vp.SpanX - e.ref.offX
-		dcb := (py/float64(e.h)-0.5)*e.vp.SpanY - e.ref.offY
+		u := (px/float64(e.w) - 0.5) * e.vp.SpanX
+		vy := (py/float64(e.h) - 0.5) * e.vp.SpanY
+		dRe, dIm := e.vp.LocalToComplexOffset(u, vy)
+		dca := dRe - e.ref.offX
+		dcb := dIm - e.ref.offY
 		var ok bool
 		v, dist, ok = e.ref.evalCancel(dca, dcb, e.limit, isCancelled)
 		if !ok {
 			return 0, 0, false
 		}
 	} else {
-		re := e.vp.SubpixelFracXToRealDD(px, e.w)
-		im := e.vp.SubpixelFracYToImagDD(py, e.h)
+		re, im := e.vp.SubpixelFracToComplexDD(px, py, e.w, e.h)
 		if e.deep {
 			v, dist = EvalDEDD(re, im, e.limit)
 		} else {

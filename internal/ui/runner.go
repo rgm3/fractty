@@ -186,6 +186,7 @@ func isSelectionOnlyChange(prev, cur ChromeState) bool {
 		prev.BookmarkIdx == cur.BookmarkIdx &&
 		prev.Status == cur.Status &&
 		prev.HUD == cur.HUD &&
+		prev.Rotating == cur.Rotating &&
 		prev.Selection != cur.Selection &&
 		cur.Overlay == OverlayNone
 }
@@ -195,7 +196,7 @@ func isSelectionOnlyChange(prev, cur ChromeState) bool {
 // position. Any non-matching event is returned as pending to be handled next.
 func coalesceMouseEvent(evCh <-chan tcell.Event, first *tcell.EventMouse) (*tcell.EventMouse, tcell.Event) {
 	buttons := first.Buttons()
-	const wheelMask = tcell.WheelUp | tcell.WheelDown
+	const wheelMask = tcell.WheelUp | tcell.WheelDown | tcell.WheelLeft | tcell.WheelRight
 	if buttons == tcell.ButtonNone || buttons&wheelMask != 0 {
 		return first, nil
 	}

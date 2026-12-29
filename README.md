@@ -19,6 +19,7 @@ Press `?` or `h` in the app for the full list of controls.
 | --- | --- | --- |
 | Pan | Arrows (`Shift`: faster) | Left drag |
 | Zoom in / out | `+` / `-` | Wheel at pointer, left / right click |
+| Rotate | `r` / `R` (15°) | Middle drag (click: 0°), horiz. scroll |
 | Box zoom | | Right drag, or `Alt`/`Ctrl`/`Cmd`+left drag |
 | Colors / density | `c` / `C`, `,` / `.` | `Alt`/`Cmd`+wheel (density), `Alt`+middle click (auto) |
 | Bookmarks / overview | `b` (menu), `0`–`9` (`0` / `Home` resets) | |
@@ -33,7 +34,7 @@ Iterations are tuned automatically (see [MATH.md](MATH.md#iteration-limits));
 ### Command-Line Flags
 
 Run `fractty --help` for all options (`--color`, `--dither`, `--glyphs`,
-`--invert`, `--palette`, `--center`, `--zoom`, `--bookmark`, `--iter`,
+`--invert`, `--palette`, `--center`, `--zoom`, `--rotate`, `--bookmark`, `--iter`,
 `--aspect`, `--bg`, `--print [WxH]`). Built-in bookmarks:
 `overview`, `seahorse`, `elephant`, `triple-spiral`, `seahorse-deep`,
 `minibrot`, `dendrite`, `feigenbaum`, `spiral`, `needle-chasm`.

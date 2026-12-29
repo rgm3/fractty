@@ -553,19 +553,30 @@ func (c *FrameCache) touch(idx int) {
 	c.entries[last] = e
 }
 
+func viewportBoundingSpans(vp Viewport) (float64, float64) {
+	if vp.Angle == 0 {
+		return vp.SpanX, vp.SpanY
+	}
+	sinA, cosA := math.Sincos(vp.Angle)
+	ac, as := math.Abs(cosA), math.Abs(sinA)
+	return vp.SpanX*ac + vp.SpanY*as, vp.SpanX*as + vp.SpanY*ac
+}
+
 func viewportOverlapFraction(dst, src Viewport) float64 {
 	if dst.SpanX <= 0 || dst.SpanY <= 0 || src.SpanX <= 0 || src.SpanY <= 0 {
 		return 0
 	}
+	dstW, dstH := viewportBoundingSpans(dst)
+	srcW, srcH := viewportBoundingSpans(src)
 	dx := math.Abs(DDSub(dst.CX, src.CX).Float64())
-	ox := min(dst.SpanX, src.SpanX, (dst.SpanX+src.SpanX)*0.5-dx)
+	ox := min(dstW, srcW, (dstW+srcW)*0.5-dx)
 	if ox <= 0 {
 		return 0
 	}
 	dy := math.Abs(DDSub(dst.CY, src.CY).Float64())
-	oy := min(dst.SpanY, src.SpanY, (dst.SpanY+src.SpanY)*0.5-dy)
+	oy := min(dstH, srcH, (dstH+srcH)*0.5-dy)
 	if oy <= 0 {
 		return 0
 	}
-	return (ox * oy) / (dst.SpanX * dst.SpanY)
+	return (ox * oy) / (dstW * dstH)
 }

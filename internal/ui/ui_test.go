@@ -995,11 +995,14 @@ func TestAltWheelColorDensityAndAltMiddleReset(t *testing.T) {
 		t.Fatalf("after Alt+Middle status = %q, want auto", afterReset.Status)
 	}
 
-	// Unmodified middle click does not reset density.
+	// Unmodified middle click does not reset density (it resets rotation instead).
 	app.HandleMouseEvent(tcell.NewEventMouse(40, 12, tcell.WheelUp, tcell.ModAlt), w, h)
 	beforePlainMid := app.OverlaySnapshot().ColorScale
-	if app.HandleMouseEvent(tcell.NewEventMouse(40, 12, tcell.ButtonMiddle, tcell.ModNone), w, h) != DirtyNone {
-		t.Fatalf("expected unmodified middle click to be ignored")
+	if got := app.HandleMouseEvent(tcell.NewEventMouse(40, 12, tcell.ButtonMiddle, tcell.ModNone), w, h); got != DirtyChrome {
+		t.Fatalf("expected unmodified middle press to return DirtyChrome, got %v", got)
+	}
+	if got := app.HandleMouseEvent(tcell.NewEventMouse(40, 12, tcell.ButtonNone, tcell.ModNone), w, h); got != DirtyChrome {
+		t.Fatalf("expected unmodified middle release (at 0°) to return DirtyChrome, got %v", got)
 	}
 	if got := app.OverlaySnapshot().ColorScale; !almostEqual(got, beforePlainMid) {
 		t.Fatalf("unmodified middle click changed scale from %v to %v", beforePlainMid, got)
@@ -3013,5 +3016,92 @@ func TestClickZoomAtDeepMinibrotReprojectsWithoutBlackFlash(t *testing.T) {
 		if v < 0 {
 			t.Fatalf("post-anim pixel %d was black (%v), expected escaped reprojection", i, v)
 		}
+	}
+}
+
+func TestRotationControlsKeyboardWheelAndMiddleDrag(t *testing.T) {
+	app := NewState()
+	const w, h = 80, 24
+	app.ResetForSize(w, h)
+
+	// 'r' rotates CW by 15°, 'R' rotates CCW by 15°.
+	dirty, quit := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "r", tcell.ModNone), w, h)
+	if dirty != DirtyView|DirtyChrome || quit {
+		t.Fatalf("after 'r': dirty=%v quit=%v", dirty, quit)
+	}
+	if got := app.ViewportSnapshot().FormatAngle(); got != "15°" {
+		t.Fatalf("after 'r': angle = %q, want 15°", got)
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "R", tcell.ModNone), w, h)
+	if got := app.ViewportSnapshot().Angle; got != 0 {
+		t.Fatalf("after 'R': angle = %v, want 0", got)
+	}
+
+	// 24 presses of 'r' wrap cleanly back to exact 0.
+	for range 24 {
+		app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "r", tcell.ModNone), w, h)
+	}
+	if got := app.ViewportSnapshot().Angle; got != 0 {
+		t.Fatalf("after 24x 'r': angle = %v, want exact 0", got)
+	}
+
+	// Horizontal scroll rotates in 5° steps (WheelLeft = CW, WheelRight = CCW).
+	if got := app.HandleMouseEvent(tcell.NewEventMouse(40, 12, tcell.WheelLeft, tcell.ModNone), w, h); got != DirtyView|DirtyChrome {
+		t.Fatalf("WheelLeft dirty = %v, want DirtyView|DirtyChrome", got)
+	}
+	if got := app.ViewportSnapshot().FormatAngle(); got != "5°" {
+		t.Fatalf("after WheelLeft: angle = %q, want 5°", got)
+	}
+	app.HandleMouseEvent(tcell.NewEventMouse(40, 12, tcell.WheelRight, tcell.ModNone), w, h)
+	if got := app.ViewportSnapshot().Angle; got != 0 {
+		t.Fatalf("after WheelRight: angle = %v, want 0", got)
+	}
+
+	// Middle-drag rotates like a turntable around center and exposes Rotating chrome flag.
+	app.HandleMouseEvent(tcell.NewEventMouse(60, 12, tcell.ButtonMiddle, tcell.ModNone), w, h)
+	if !app.ChromeSnapshot().Rotating {
+		t.Fatal("expected Rotating=true while middle button is held")
+	}
+	// Off-cardinal drag rotates smoothly without snapping.
+	app.HandleMouseEvent(tcell.NewEventMouse(40, 22, tcell.ButtonMiddle, tcell.ModNone), w, h)
+	if got := app.ViewportSnapshot().FormatAngle(); got != "85.8°" {
+		t.Fatalf("after off-cardinal middle-drag: angle = %q, want 85.8°", got)
+	}
+	// Release clears Rotating and preserves the angle.
+	app.HandleMouseEvent(tcell.NewEventMouse(40, 22, tcell.ButtonNone, tcell.ModNone), w, h)
+	if app.ChromeSnapshot().Rotating {
+		t.Fatal("expected Rotating=false after release")
+	}
+	// Reset to 0° via plain middle-click, then drag ~91.3° CW to verify cardinal snap to 90°.
+	app.HandleMouseEvent(tcell.NewEventMouse(20, 10, tcell.ButtonMiddle, tcell.ModNone), w, h)
+	app.HandleMouseEvent(tcell.NewEventMouse(20, 10, tcell.ButtonNone, tcell.ModNone), w, h)
+	app.HandleMouseEvent(tcell.NewEventMouse(60, 11, tcell.ButtonMiddle, tcell.ModNone), w, h)
+	app.HandleMouseEvent(tcell.NewEventMouse(40, 21, tcell.ButtonMiddle, tcell.ModNone), w, h)
+	if got := app.ViewportSnapshot().FormatAngle(); got != "90°" {
+		t.Fatalf("after near-cardinal middle-drag: angle = %q, want 90°", got)
+	}
+	app.HandleMouseEvent(tcell.NewEventMouse(40, 21, tcell.ButtonNone, tcell.ModNone), w, h)
+	if got := app.ViewportSnapshot().FormatAngle(); got != "90°" {
+		t.Fatalf("angle after release = %q, want 90°", got)
+	}
+
+	// Plain middle-click (no move) resets rotation back to 0°.
+	app.HandleMouseEvent(tcell.NewEventMouse(20, 10, tcell.ButtonMiddle, tcell.ModNone), w, h)
+	dirty = app.HandleMouseEvent(tcell.NewEventMouse(20, 10, tcell.ButtonNone, tcell.ModNone), w, h)
+	if dirty != DirtyView|DirtyChrome {
+		t.Fatalf("middle-click reset from 90° dirty = %v, want DirtyView|DirtyChrome", dirty)
+	}
+	if got := app.ViewportSnapshot().Angle; got != 0 {
+		t.Fatalf("after middle-click reset: angle = %v, want 0", got)
+	}
+
+	// Startup --rotate applies angle and preserves it across resize.
+	app.ApplyStartupOptions(w, h, config.Options{RotateDeg: 45})
+	if got := app.ViewportSnapshot().FormatAngle(); got != "45°" {
+		t.Fatalf("after ApplyStartupOptions(RotateDeg: 45): angle = %q, want 45°", got)
+	}
+	app.AdjustForResize(100, 30)
+	if got := app.ViewportSnapshot().FormatAngle(); got != "45°" {
+		t.Fatalf("after AdjustForResize: angle = %q, want 45°", got)
 	}
 }

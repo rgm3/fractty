@@ -101,6 +101,9 @@ func drawOverlays(s tcell.Screen, overlay OverlayState, wideRamp int, includeSel
 	if includeSelection && chrome.Selection.Active {
 		drawSelectionBox(s, chrome.Selection, wideRamp, overlay.ColorMode, overlay.Background)
 	}
+	if includeSelection && chrome.Rotating {
+		drawPivotCrosshair(s, wideRamp, overlay.ColorMode, overlay.Background)
+	}
 	if chrome.Status != "" {
 		drawStatusPill(s, chrome.Status, wideRamp, theme)
 	} else if chrome.HUD != "" {
@@ -288,6 +291,20 @@ func drawSelectionBox(s tcell.Screen, sel SelectionBox, cellWidth int, mode pale
 	putBorder(x1, y1, string(tcell.RuneLRCorner))
 }
 
+// drawPivotCrosshair renders a small contrast-aware crosshair at the viewport
+// center while the user drags to rotate the plane so the pivot stays obvious.
+func drawPivotCrosshair(s tcell.Screen, cellWidth int, mode palette.ColorMode, termBG palette.RGB) {
+	sw, sh := s.Size()
+	if sw < 3 || sh < 3 {
+		return
+	}
+	cx, cy := sw/2, sh/2
+	clearWideEdges(s, max(cx-1, 0), min(cx+1, sw-1), max(cy-1, 0), min(cy+1, sh-1), sw, cellWidth)
+	s.LockRegion(cx, cy, 1, 1, false)
+	underCh, underSt, _ := s.Get(cx, cy)
+	s.Put(cx, cy, string(tcell.RunePlus), selectionCellStyle(underCh, underSt, mode, termBG))
+}
+
 func drawStatusPill(s tcell.Screen, msg string, cellWidth int, theme overlayTheme) {
 	sw, sh := s.Size()
 	if sw < 4 || sh < 1 || msg == "" {
@@ -308,7 +325,7 @@ type helpEntry struct {
 
 var helpEntries = []helpEntry{
 	{key: "Pan", desc: "Arrows (Shift: faster)"},
-	{key: "Zoom in/out", desc: "+ / -"},
+	{key: "Zoom/Rotate", desc: "+ / - (zoom)  r / R (rotate 15°)"},
 	{key: "Palette", desc: "c / C (cycle)  , / . (density)"},
 	{key: "Dither", desc: "d / D (none / bayer / mix on ramps)"},
 	{key: "Glyphs", desc: "g / G (half / quad / braille / ascii*)"},
@@ -323,11 +340,11 @@ var helpEntries = []helpEntry{
 	{key: "Left click", desc: "Center & zoom in (2x)"},
 	{key: "Right click", desc: "Zoom out at cursor (2x)"},
 	{key: "Left drag", desc: "Pan smoothly"},
+	{key: "Middle drag", desc: "Rotate (click: 0°, horiz scroll)"},
 	{key: "Box zoom", desc: "Right drag or Alt/Ctrl/Cmd+Left drag"},
 	{key: "Wheel", desc: "Zoom (Alt/Cmd: density, Alt+mid: auto)"},
 	{key: "---", desc: ""},
-	{key: "Help", desc: "? / h (toggle)"},
-	{key: "Quit", desc: "q / Ctrl+C / Esc"},
+	{key: "Help / Quit", desc: "? / h (toggle)  q / Ctrl+C / Esc"},
 }
 
 func centeredScrollWindow(selected, total, visible int) (start, end int) {

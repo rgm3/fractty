@@ -181,7 +181,8 @@ func selectRefOrbitCancel(vp Viewport, limit int, isCancelled func() bool) (*ref
 		// resolves in O(1) via EvalDEDD's analytical check—no reference needed.
 		allIn := true
 		for _, c := range [4][2]float64{{-0.5, -0.5}, {0.5, -0.5}, {-0.5, 0.5}, {0.5, 0.5}} {
-			if !inMainCardioidOrBulbStrict(vp.CX.Hi+c[0]*vp.SpanX, vp.CY.Hi+c[1]*vp.SpanY) {
+			ox, oy := vp.LocalToComplexOffset(c[0]*vp.SpanX, c[1]*vp.SpanY)
+			if !inMainCardioidOrBulbStrict(vp.CX.Hi+ox, vp.CY.Hi+oy) {
 				allIn = false
 				break
 			}
@@ -210,8 +211,7 @@ func selectRefOrbitCancel(vp Viewport, limit int, isCancelled func() bool) (*ref
 		if isCancelled != nil && isCancelled() {
 			return nil, false
 		}
-		ox := off[0] * vp.SpanX
-		oy := off[1] * vp.SpanY
+		ox, oy := vp.LocalToComplexOffset(off[0]*vp.SpanX, off[1]*vp.SpanY)
 		if inMainCardioidOrBulbStrict(vp.CX.Hi+ox, vp.CY.Hi+oy) {
 			continue
 		}

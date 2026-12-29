@@ -124,6 +124,7 @@ type Options struct {
 	CenterRe        fractal.DD
 	CenterIm        fractal.DD
 	Zoom            float64
+	RotateDeg       float64 // --rotate: initial clockwise rotation in degrees
 	IterOverride    int
 	HasCharAspect   bool        // true when --aspect was provided
 	CharAspect      float64     // --aspect: character cell width:height ratio
@@ -204,6 +205,7 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 	paletteFlag := fs.String("palette", "", "Initial color palette name")
 	centerFlag := fs.String("center", "", "Initial center coordinate as re,im")
 	zoomFlag := fs.Float64("zoom", 0, "Initial zoom magnification (e.g. 1, 1000, 1e6)")
+	rotateFlag := fs.Float64("rotate", 0, "Initial clockwise rotation in degrees (e.g. 45, -30, 90)")
 	bookmarkFlag := fs.String("bookmark", "", "Launch at a built-in bookmark")
 	iterFlag := fs.Int("iter", 0, "Fix the iteration limit instead of auto-tuning")
 	aspectFlag := fs.Float64("aspect", 0, "Character cell width:height ratio (e.g. 0.50 for terminals, 0.60 for line printers)")
@@ -224,6 +226,7 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 		fmt.Fprintf(stderr, "  --palette <name>     Initial palette (%s)\n", strings.Join(palette.Names(), ", "))
 		fmt.Fprintf(stderr, "  --center <re,im>     Center coordinate (e.g. --center -0.088,0.654)\n")
 		fmt.Fprintf(stderr, "  --zoom <factor>      Zoom magnification relative to default view (e.g. --zoom 1e4)\n")
+		fmt.Fprintf(stderr, "  --rotate <deg>       Clockwise rotation in degrees (e.g. --rotate 45)\n")
 		fmt.Fprintf(stderr, "  --bookmark <name>    Jump to a built-in location (%s)\n", strings.Join(BookmarkNames(), ", "))
 		fmt.Fprintf(stderr, "  --iter <n>           Fix max iterations (%d..%d) instead of auto-tuning\n", fractal.MinManualIter, fractal.MaxMaxIter)
 		fmt.Fprintf(stderr, "  --aspect <ratio>     Cell width:height ratio (%.2f..%.2f, default %.2f; 0.60 for line printers)\n", fractal.MinCharAspect, fractal.MaxCharAspect, fractal.DefaultCharAspect)
@@ -253,6 +256,7 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 		ColorMode:    colorVal,
 		PaletteIndex: -1,
 		Zoom:         *zoomFlag,
+		RotateDeg:    *rotateFlag,
 		IterOverride: *iterFlag,
 		ShowVersion:  *versionFlag,
 	}
@@ -296,6 +300,9 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 
 	if setFlags["zoom"] && (!isFinite(opts.Zoom) || opts.Zoom <= 0) {
 		return Options{}, fmt.Errorf("invalid --zoom %v (must be a positive number)", *zoomFlag)
+	}
+	if setFlags["rotate"] && !isFinite(opts.RotateDeg) {
+		return Options{}, fmt.Errorf("invalid --rotate %v (must be a finite number of degrees)", *rotateFlag)
 	}
 	if setFlags["iter"] && (opts.IterOverride < fractal.MinManualIter || opts.IterOverride > fractal.MaxMaxIter) {
 		return Options{}, fmt.Errorf("invalid --iter %d (must be %d..%d)", opts.IterOverride, fractal.MinManualIter, fractal.MaxMaxIter)

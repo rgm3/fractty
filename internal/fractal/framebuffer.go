@@ -392,21 +392,28 @@ func (dst *FrameBuffer) ReprojectFrom(src *FrameBuffer) int {
 		return 0
 	}
 
-	// Check whether subpixel step sizes match (same zoom & density -> potential exact pan reuse).
+	// Check whether subpixel step sizes and angles match (potential exact pan reuse).
 	srcDx := srcW / float64(src.W)
 	srcDy := srcH / float64(src.H)
 	dstDx := dstW / float64(dst.W)
 	dstDy := dstH / float64(dst.H)
-	sameScale := math.Abs(dstDx/srcDx-1.0) < reprojectScaleTol && math.Abs(dstDy/srcDy-1.0) < reprojectScaleTol
+	sameAngle := src.VP.Angle == dst.VP.Angle || math.Abs(NormalizeAngleSigned(dst.VP.Angle-src.VP.Angle)) < reprojectAngTol
+	sameScale := sameAngle && math.Abs(dstDx/srcDx-1.0) < reprojectScaleTol && math.Abs(dstDy/srcDy-1.0) < reprojectScaleTol
 	// Distances are stored in pixels, so rescale them when the pixel size changes.
 	distScale := float32(srcDy / dstDy)
+
+	dcx := DDSub(dst.VP.CX, src.VP.CX).Float64()
+	dcy := DDSub(dst.VP.CY, src.VP.CY).Float64()
+	if !sameAngle {
+		return dst.reprojectRotatedFrom(src, dcx, dcy, distScale)
+	}
+	dcxLocal, dcyLocal := src.VP.ComplexToLocalOffset(dcx, dcy)
 
 	// Precompute horizontal mapping in double-double precision so deep zooms reproject accurately.
 	srcXIdx := make([]int, dst.W)
 	srcXExact := make([]bool, dst.W)
 	for x := range dst.W {
-		reDD := dst.VP.SubpixelXToRealDD(x, dst.W)
-		fx := DDSub(reDD, src.VP.CX).Float64()/srcW*float64(src.W) + float64(src.W)/2.0 - 0.5
+		fx := (dcxLocal+((float64(x)+0.5)/float64(dst.W)-0.5)*dstW)/srcW*float64(src.W) + float64(src.W)/2.0 - 0.5
 		ix := int(math.Round(fx))
 		if ix >= 0 && ix < src.W {
 			srcXIdx[x] = ix
@@ -420,8 +427,7 @@ func (dst *FrameBuffer) ReprojectFrom(src *FrameBuffer) int {
 	srcYExact := make([]bool, dst.H)
 	populated := 0
 	for y := range dst.H {
-		imDD := dst.VP.SubpixelYToImagDD(y, dst.H)
-		fy := DDSub(imDD, src.VP.CY).Float64()/srcH*float64(src.H) + float64(src.H)/2.0 - 0.5
+		fy := (dcyLocal+((float64(y)+0.5)/float64(dst.H)-0.5)*dstH)/srcH*float64(src.H) + float64(src.H)/2.0 - 0.5
 		iy := int(math.Round(fy))
 		if iy < 0 || iy >= src.H {
 			srcYIdx[y] = -1
@@ -477,8 +483,7 @@ func (dst *FrameBuffer) ReprojectFrom(src *FrameBuffer) int {
 		srcCW, dstCW := src.W+1, dst.W+1
 		srcCXIdx := make([]int, dstCW)
 		for cx := range dstCW {
-			reDD := dst.VP.SubpixelFracXToRealDD(float64(cx), dst.W)
-			fcx := DDSub(reDD, src.VP.CX).Float64()/srcW*float64(src.W) + float64(src.W)/2.0
+			fcx := (dcxLocal+(float64(cx)/float64(dst.W)-0.5)*dstW)/srcW*float64(src.W) + float64(src.W)/2.0
 			icx := int(math.Round(fcx))
 			if icx >= 0 && icx < srcCW && math.Abs(fcx-float64(icx)) < reprojectPixelTol {
 				srcCXIdx[cx] = icx
@@ -487,8 +492,7 @@ func (dst *FrameBuffer) ReprojectFrom(src *FrameBuffer) int {
 			}
 		}
 		for cy := range dst.H + 1 {
-			imDD := dst.VP.SubpixelFracYToImagDD(float64(cy), dst.H)
-			fcy := DDSub(imDD, src.VP.CY).Float64()/srcH*float64(src.H) + float64(src.H)/2.0
+			fcy := (dcyLocal+(float64(cy)/float64(dst.H)-0.5)*dstH)/srcH*float64(src.H) + float64(src.H)/2.0
 			icy := int(math.Round(fcy))
 			if icy < 0 || icy >= src.H+1 || math.Abs(fcy-float64(icy)) >= reprojectPixelTol {
 				continue
@@ -537,6 +541,71 @@ func (dst *FrameBuffer) ReprojectFrom(src *FrameBuffer) int {
 					}
 				}
 			}
+		}
+	}
+	return populated
+}
+
+// reprojectRotatedFrom fills dst from src using nearest-neighbor inverse affine
+// mapping when src and dst have different rotation angles. All populated pixels
+// are marked PixelApprox so exact refinement replaces them once settled.
+func (dst *FrameBuffer) reprojectRotatedFrom(src *FrameBuffer, dcx, dcy float64, distScale float32) int {
+	srcW, srcH := src.VP.Width(), src.VP.Height()
+	dstW, dstH := dst.VP.Width(), dst.VP.Height()
+	dcxLocal, dcyLocal := src.VP.ComplexToLocalOffset(dcx, dcy)
+
+	// Map dst local basis vectors into src local coordinates:
+	// R(-src.Angle) * R(dst.Angle) = R(dst.Angle - src.Angle).
+	rel := dst.VP.Angle - src.VP.Angle
+	sinR, cosR := math.Sincos(rel)
+	invSrcX := float64(src.W) / srcW
+	invSrcY := float64(src.H) / srcH
+	halfSrcW := float64(src.W)*0.5 - 0.5
+	halfSrcH := float64(src.H)*0.5 - 0.5
+
+	dux := dstW / float64(dst.W)
+	duy := dstH / float64(dst.H)
+	// Per-step increments in src subpixel coordinates when dst x or y increments by 1.
+	stepXX := (dux * cosR) * invSrcX
+	stepXY := (-dux * sinR) * invSrcY
+	stepYX := (duy * sinR) * invSrcX
+	stepYY := (duy * cosR) * invSrcY
+
+	u0 := -0.5*dstW + 0.5*dux
+	v0 := -0.5*dstH + 0.5*duy
+	rowStartX := (dcxLocal+u0*cosR+v0*sinR)*invSrcX + halfSrcW
+	rowStartY := (dcyLocal-u0*sinR+v0*cosR)*invSrcY + halfSrcH
+
+	populated := 0
+	for y := range dst.H {
+		fx := rowStartX + float64(y)*stepYX
+		fy := rowStartY + float64(y)*stepYY
+		dstRow := y * dst.W
+		for x := range dst.W {
+			ix := int(math.Round(fx))
+			iy := int(math.Round(fy))
+			fx += stepXX
+			fy += stepXY
+			if ix < 0 || ix >= src.W || iy < 0 || iy >= src.H {
+				continue
+			}
+			srcIdx := iy*src.W + ix
+			if src.States[srcIdx] == PixelEmpty {
+				continue
+			}
+			dstIdx := dstRow + x
+			if dst.States[dstIdx] == PixelExact {
+				continue
+			}
+			val := src.Vals[srcIdx]
+			if dst.States[dstIdx] == PixelApprox && dst.Vals[dstIdx] != SmoothUnresolved &&
+				val == SmoothUnresolved && src.MaxIter < dst.MaxIter {
+				continue
+			}
+			dst.Vals[dstIdx] = val
+			dst.Dists[dstIdx] = min(src.Dists[srcIdx]*distScale, MaxDistPx)
+			dst.States[dstIdx] = PixelApprox
+			populated++
 		}
 	}
 	return populated

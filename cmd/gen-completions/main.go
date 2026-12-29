@@ -138,6 +138,11 @@ func allFlags() []cliFlag {
 			ArgName: "factor",
 		},
 		{
+			Name:    "rotate",
+			Desc:    "Initial clockwise rotation in degrees",
+			ArgName: "deg",
+		},
+		{
 			Name:    "bookmark",
 			Desc:    "Jump to a built-in location",
 			ArgName: "name",
@@ -302,7 +307,8 @@ func generateZsh(flags []cliFlag) string {
 		if i < len(flags)-1 {
 			line += " \\"
 		}
-		b.WriteString(line + "\n")
+		b.WriteString(line)
+		b.WriteByte('\n')
 	}
 
 	b.WriteString("}\n\n")
@@ -351,7 +357,8 @@ func generateFish(flags []cliFlag) string {
 			}
 		}
 		parts = append(parts, "-d "+singleQuote(f.Desc))
-		b.WriteString(strings.Join(parts, " ") + "\n")
+		b.WriteString(strings.Join(parts, " "))
+		b.WriteByte('\n')
 	}
 	return b.String()
 }

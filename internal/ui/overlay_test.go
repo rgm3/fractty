@@ -403,6 +403,32 @@ func TestDrawHelpOverlayFitsAllDescriptions(t *testing.T) {
 	}
 }
 
+func TestHelpOverlayFits80x23WithoutScrolling(t *testing.T) {
+	if got := len(helpEntries) + 2; got > 23 {
+		t.Fatalf("help overlay height = %d rows, want <= 23 to fit 80x23 without scrolling", got)
+	}
+	scr := newMockScreen(80, 23, 256)
+	scr.Clear()
+	drawHelpOverlay(scr, 0, 1, defaultOverlayTheme)
+	var all strings.Builder
+	for y := range scr.h {
+		all.WriteString(screenRow(scr, y))
+		all.WriteByte('\n')
+	}
+	text := all.String()
+	for _, entry := range helpEntries {
+		if entry.key == "---" {
+			continue
+		}
+		if !strings.Contains(text, entry.key) {
+			t.Errorf("80x23 help overlay missing key %q", entry.key)
+		}
+		if !strings.Contains(text, entry.desc) {
+			t.Errorf("80x23 help overlay truncated description %q", entry.desc)
+		}
+	}
+}
+
 func TestSmallTerminalHelpScrollCompactOverlaysAndNarrowHUD(t *testing.T) {
 	// 80x12: Help scrolls and shows ▲/▼ indicators.
 	app := NewState()
