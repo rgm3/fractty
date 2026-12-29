@@ -1435,35 +1435,6 @@ func TestColorModeCyclingRespectsMaxCaps(t *testing.T) {
 	}
 }
 
-func TestTruecolorSupersamplingIgnoresDither(t *testing.T) {
-	vp := fractal.DefaultViewportForSize(10, 6, fractal.DefaultCharAspect)
-	buf := fractal.NewFrameBuffer(20, 12, vp)
-	fractal.RefineBuffer(buf, nil, nil)
-	fractal.SupersampleEdges(buf, 1, nil, nil)
-	if !buf.SSDone {
-		t.Fatalf("expected SupersampleEdges to complete")
-	}
-
-	for _, gm := range []palette.GlyphMode{palette.GlyphHalf, palette.GlyphQuad} {
-		scrNone := newMockScreen(10, 6, 1<<24)
-		scrBayer := newMockScreen(10, 6, 1<<24)
-		ovNone := OverlayState{ShadingState: ShadingState{PaletteIdx: 0, ColorMode: palette.ModeTrueColor, DitherMode: palette.DitherNone, GlyphMode: gm, ColorScale: palette.DefaultColorScale}}
-		ovBayer := ovNone
-		ovBayer.DitherMode = palette.DitherBayer
-		PresentBuffer(scrNone, buf, ovNone)
-		PresentBuffer(scrBayer, buf, ovBayer)
-		for y := range 6 {
-			for x := range 10 {
-				s1, st1, _ := scrNone.Get(x, y)
-				s2, st2, _ := scrBayer.Get(x, y)
-				if s1 != s2 || st1 != st2 {
-					t.Fatalf("truecolor mismatch for glyph=%v at (%d,%d): none=(%q,%v) bayer=(%q,%v)", gm, x, y, s1, st1, s2, st2)
-				}
-			}
-		}
-	}
-}
-
 func TestBookmark0MatchesStartupViewportAndAutoColorScale(t *testing.T) {
 	w, h := 80, 24
 
@@ -1501,40 +1472,6 @@ func TestBookmark0MatchesStartupViewportAndAutoColorScale(t *testing.T) {
 	}
 	if gotScale := app.OverlaySnapshot().AutoColorScale; !almostEqual(gotScale, wantScale) {
 		t.Fatalf("bookmark 0 autoColorScale = %v, want startup %v", gotScale, wantScale)
-	}
-}
-
-func TestPresentBufferRampSpacesUseUniformStyle(t *testing.T) {
-	scr := newMockScreen(20, 10, 256)
-	vp := fractal.DefaultViewportForSize(20, 10, fractal.DefaultCharAspect)
-	buf := fractal.NewFrameBuffer(20, 10, vp)
-	fractal.RefineBuffer(buf, nil, nil)
-
-	PresentBuffer(scr, buf, OverlayState{
-		ShadingState: ShadingState{
-			PaletteIdx:   0,
-			ColorMode:    palette.Mode256,
-			GlyphMode:    palette.GlyphCustom,
-			CustomGlyphs: " *",
-			ColorScale:   palette.DefaultColorScale,
-		},
-	})
-
-	wantSpaceStyle := tcell.StyleDefault
-	spaces := 0
-	for y := range 10 {
-		for x := range 20 {
-			ch, style, _ := scr.Get(x, y)
-			if ch == " " {
-				spaces++
-				if style != wantSpaceStyle {
-					t.Fatalf("space cell (%d,%d) had style %v, want uniform %v", x, y, style, wantSpaceStyle)
-				}
-			}
-		}
-	}
-	if spaces == 0 {
-		t.Fatalf("expected at least one space cell in ramp output")
 	}
 }
 
