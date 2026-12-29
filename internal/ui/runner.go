@@ -25,6 +25,7 @@ func Run(s tcell.Screen, opts config.Options) {
 	s.SetStyle(tcell.StyleDefault)
 	s.EnableMouse()
 	s.EnableFocus()
+	s.EnablePaste()
 	s.Clear()
 
 	quit := make(chan struct{})
@@ -375,6 +376,7 @@ type uiPresenter struct {
 	lastPresent  time.Time
 	dirty        DirtyFlags
 	viewPending  bool
+	pasting      bool
 }
 
 func (u *uiPresenter) run() {
@@ -509,7 +511,13 @@ done:
 
 func (u *uiPresenter) handleEvent(ev tcell.Event) (DirtyFlags, bool) {
 	switch ev := ev.(type) {
+	case *tcell.EventPaste:
+		u.pasting = ev.Start()
+		return DirtyNone, false
 	case *tcell.EventKey:
+		if u.pasting {
+			return DirtyNone, false
+		}
 		w, h := u.s.Size()
 		return u.app.HandleKeyEvent(ev, w, h)
 	case *tcell.EventMouse:

@@ -57,6 +57,7 @@ func (m *mockScreen) SetTitle(string)        {}
 func (m *mockScreen) SetStyle(tcell.Style)   {}
 func (m *mockScreen) EnableMouse(...tcell.MouseFlags) {}
 func (m *mockScreen) EnableFocus()                    {}
+func (m *mockScreen) EnablePaste()                    {}
 func (m *mockScreen) Sync()                  {}
 func (m *mockScreen) Clear() {
 	for i := range m.cells {
@@ -2868,5 +2869,41 @@ func TestIncrementalDirtyFlushPreservesMonoSelectionHighlight(t *testing.T) {
 	_, stAfter, _ := scr.Get(checkX, 4)
 	if !stAfter.HasReverse() {
 		t.Fatalf("expected Reverse(true) to persist on mono selection border over '█' after incremental dirty flush")
+	}
+}
+
+func TestPresenterIgnoresKeysDuringPaste(t *testing.T) {
+	scr := newMockScreen(80, 24, 1<<24)
+	app := NewState()
+	caps := palette.TerminalCaps{Colors: 1 << 24, ColorMode: palette.ModeTrueColor}
+	app.SetCaps(caps)
+	app.SetMaxCaps(caps)
+	origMode := app.OverlaySnapshot().ColorMode
+	origGlyph := app.OverlaySnapshot().GlyphMode
+
+	p := &uiPresenter{s: scr, app: app, now: time.Now}
+
+	// Simulate pasting "mgq" (which would otherwise cycle color mode, glyph mode, and quit).
+	if d, quit := p.handleEvent(tcell.NewEventPaste(true)); d != DirtyNone || quit {
+		t.Fatalf("paste start = (%v, %v), want (DirtyNone, false)", d, quit)
+	}
+	for _, r := range "mgq" {
+		if d, quit := p.handleEvent(tcell.NewEventKey(tcell.KeyRune, string(r), tcell.ModNone)); d != DirtyNone || quit {
+			t.Fatalf("pasted key %q = (%v, %v), want (DirtyNone, false)", r, d, quit)
+		}
+	}
+	if d, quit := p.handleEvent(tcell.NewEventPaste(false)); d != DirtyNone || quit {
+		t.Fatalf("paste end = (%v, %v), want (DirtyNone, false)", d, quit)
+	}
+	if ov := app.OverlaySnapshot(); ov.ColorMode != origMode || ov.GlyphMode != origGlyph {
+		t.Fatalf("paste mutated state: got (%v, %v), want (%v, %v)", ov.ColorMode, ov.GlyphMode, origMode, origGlyph)
+	}
+
+	// Normal keyboard handling resumes after paste ends.
+	if d, quit := p.handleEvent(tcell.NewEventKey(tcell.KeyRune, "m", tcell.ModNone)); !d.Has(DirtyShading) || quit {
+		t.Fatalf("post-paste 'm' = (%v, %v), want DirtyShading and quit=false", d, quit)
+	}
+	if got := app.OverlaySnapshot().ColorMode; got == origMode {
+		t.Fatalf("expected post-paste 'm' to change color mode from %v", origMode)
 	}
 }
