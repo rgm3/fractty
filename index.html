@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>fractty — APT Repository</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #ffffff;
+      --fg: #1f2328;
+      --muted: #59636e;
+      --code-bg: #f6f8fa;
+      --border: #d0d7de;
+      --link: #0969da;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0d1117;
+        --fg: #e6edf3;
+        --muted: #8b949e;
+        --code-bg: #161b22;
+        --border: #30363d;
+        --link: #58a6ff;
+      }
+    }
+    body {
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--fg);
+      line-height: 1.6;
+      max-width: 720px;
+      margin: 3rem auto;
+      padding: 0 1.25rem;
+    }
+    h1 { margin-bottom: 0.25rem; }
+    h1 code { font-size: 0.95em; }
+    p.subtitle { color: var(--muted); margin-top: 0; }
+    pre {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 1rem;
+      overflow-x: auto;
+      font-size: 0.9rem;
+      line-height: 1.45;
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    a { color: var(--link); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    ul { padding-left: 1.25rem; }
+  </style>
+</head>
+<body>
+  <h1>frac<code>tty</code> APT Repository</h1>
+  <p class="subtitle">An interactive Mandelbrot set explorer for your terminal.</p>
+
+  <h2>Install on Debian, Ubuntu &amp; WSL2</h2>
+  <pre><code>curl -fsSL https://rgm3.github.io/fractty/pubkey.gpg | sudo gpg --dearmor -o /etc/apt/keyrings/fractty.gpg
+echo "deb [signed-by=/etc/apt/keyrings/fractty.gpg] https://rgm3.github.io/fractty stable main" | sudo tee /etc/apt/sources.list.d/fractty.list
+sudo apt update
+sudo apt install fractty</code></pre>
+
+  <h2>Links</h2>
+  <ul>
+    <li><a href="https://github.com/rgm3/fractty">Source &amp; documentation on GitHub</a></li>
+    <li><a href="https://github.com/rgm3/fractty/releases">GitHub Releases</a> (macOS, Windows, Linux binaries &amp; packages)</li>
+    <li><a href="pubkey.gpg">APT signing public key (<code>pubkey.gpg</code>)</a></li>
+  </ul>
+</body>
+</html>
