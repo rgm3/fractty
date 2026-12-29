@@ -129,12 +129,12 @@ func TestPerturbationPipelineDeepZoom(t *testing.T) {
 	vp := NewViewportCenter(cx, cy, 1e-18*1.5, 1e-18)
 	buf := NewFrameBufferWithIter(32, 24, vp, 4000)
 
-	ev := newPixelEvaluator(buf)
-	if !ev.deep || ev.ref == nil {
+	ev, ok := newPixelEvaluator(buf, nil)
+	if !ok || !ev.deep || ev.ref == nil {
 		t.Fatalf("expected deep evaluator with perturbation refOrbit")
 	}
 
-	ok, _ := CoarsePreview(buf, 2, nil)
+	ok, _ = CoarsePreview(buf, 2, nil)
 	if !ok {
 		t.Fatalf("CoarsePreview failed")
 	}
@@ -157,7 +157,7 @@ func TestPerturbationPipelineDeepZoom(t *testing.T) {
 	// should carry the reference orbit and extend it in place.
 	boosted := NewFrameBufferWithIter(32, 24, vp, 8000)
 	boosted.AdoptRefOrbit(buf)
-	ev2 := newPixelEvaluator(boosted)
+	ev2, _ := newPixelEvaluator(boosted, nil)
 	if ev2.ref != ev.ref {
 		t.Fatalf("expected AdoptRefOrbit to reuse existing refOrbit pointer")
 	}
@@ -206,7 +206,7 @@ func TestSelectRefOrbitOffCenterMatchesEvalDEDD(t *testing.T) {
 	vp := NewViewportCenter(DDAddFloat(cx, -0.25*span), cy, span, span)
 	buf := NewFrameBufferWithIter(16, 16, vp, 4000)
 
-	ev := newPixelEvaluator(buf)
+	ev, _ := newPixelEvaluator(buf, nil)
 	if ev.ref == nil {
 		t.Fatalf("expected non-nil refOrbit")
 	}
@@ -214,7 +214,7 @@ func TestSelectRefOrbitOffCenterMatchesEvalDEDD(t *testing.T) {
 	// Verify off-center reference produces values matching EvalDEDD.
 	for y := range 16 {
 		for x := range 16 {
-			gotV, _ := ev.at(x, y)
+			gotV, _, _ := ev.at(x, y, nil)
 			re := vp.SubpixelXToRealDD(x, 16)
 			im := vp.SubpixelYToImagDD(y, 16)
 			wantV, _ := EvalDEDD(re, im, 4000)
@@ -241,6 +241,111 @@ func TestPerturbationZeroMaxRefDoesNotPanic(t *testing.T) {
 	}
 }
 
+// TestPerturbationMidOrbitCancellation verifies that long reference-orbit builds
+// and per-pixel perturbation loops abort promptly when isCancelled flips true
+// mid-orbit, and that a partially extended reference orbit resumes cleanly.
+func TestPerturbationMidOrbitCancellation(t *testing.T) {
+	cx, err := ParseDD("-1.78644025556362516")
+	if err != nil {
+		t.Fatalf("ParseDD: %v", err)
+	}
+	cy, err := ParseDD("-0.00000000000000092")
+	if err != nil {
+		t.Fatalf("ParseDD: %v", err)
+	}
+
+	// Cancel extendCancel after the first mid-loop poll (at 4096 iterations).
+	calls := 0
+	ref := &refOrbit{cx: cx, cy: cy}
+	if ok := ref.extendCancel(50000, func() bool {
+		calls++
+		return calls >= 2
+	}); ok {
+		t.Fatal("expected extendCancel to abort mid-orbit")
+	}
+	if len(ref.pts) != cancelCheckMask+1 {
+		t.Fatalf("len(ref.pts) = %d after mid-orbit cancel, want %d", len(ref.pts), cancelCheckMask+1)
+	}
+
+	// Resuming the same refOrbit should reach the full limit cleanly.
+	if ok := ref.extendCancel(20000, nil); !ok {
+		t.Fatal("expected resumed extendCancel to complete")
+	}
+	if len(ref.pts) != 20000 {
+		t.Fatalf("len(ref.pts) = %d after resume, want 20000", len(ref.pts))
+	}
+
+	// Cancel evalCancel mid-orbit at a slow-escaping point near the minibrot.
+	evalCalls := 0
+	if _, _, ok := ref.evalCancel(1e-15, 1e-15, 20000, func() bool {
+		evalCalls++
+		return evalCalls >= 2
+	}); ok {
+		t.Fatal("expected evalCancel to abort mid-orbit")
+	}
+}
+
+// TestPerturbationResumableOrbitsMatchFullRun verifies that resuming saved
+// SmoothUnresolved perturbation states across an iteration boost produces the
+// exact same results as evaluating from iteration 0 in one shot.
+func TestPerturbationResumableOrbitsMatchFullRun(t *testing.T) {
+	cx := mustParseDD(t, "-1.78644025556362516")
+	cy := mustParseDD(t, "-0.00000000000000092")
+	vp := NewViewportCenter(cx, cy, (2.5/5.98e13)*1.5, 2.5/5.98e13)
+
+	const w, h = 16, 12
+	// Pass 1: too low (20000), leaving unresolved pixels with saved states.
+	buf1 := NewFrameBufferWithIter(w, h, vp, 20000)
+	if ok, _ := RefineBufferParallel(buf1, 2, nil, nil); !ok {
+		t.Fatal("pass 1 failed")
+	}
+	if len(buf1.unresolved) == 0 {
+		t.Fatal("expected saved unresolved states after under-iterated pass 1")
+	}
+
+	// Pass 2: boost to 50000, adopting refOrbit + unresolved states from buf1.
+	buf2 := NewFrameBufferWithIter(w, h, vp, 50000)
+	buf2.AdoptRefOrbit(buf1)
+	buf2.ReprojectFrom(buf1)
+	if ok, _ := RefineBufferParallel(buf2, 2, nil, nil); !ok {
+		t.Fatal("pass 2 (resumed) failed")
+	}
+
+	// Reference: fresh single pass at 50000 from iteration 0.
+	want := NewFrameBufferWithIter(w, h, vp, 50000)
+	if ok, _ := RefineBufferParallel(want, 2, nil, nil); !ok {
+		t.Fatal("reference pass failed")
+	}
+
+	for i := range w * h {
+		if (buf2.Vals[i] < 0) != (want.Vals[i] < 0) {
+			t.Fatalf("pixel %d classification mismatch: resumed=%v, want=%v", i, buf2.Vals[i], want.Vals[i])
+		}
+		if want.Vals[i] >= 0 && math.Abs(float64(buf2.Vals[i]-want.Vals[i])) > 1.0 {
+			t.Fatalf("pixel %d smooth mismatch: resumed=%v, want=%v", i, buf2.Vals[i], want.Vals[i])
+		}
+	}
+
+	// When the reference orbit is already long enough for both passes (no
+	// extra rebase at the pass-1 boundary), evalResume must match bit-for-bit.
+	fullRef := newRefOrbit(cx, cy, 50000)
+	vPart, _, st, ok := fullRef.evalResume(1e-15, 1e-15, 20000, nil, nil)
+	if !ok || vPart != SmoothUnresolved || st == nil {
+		t.Fatalf("expected unresolved state at 20000, got v=%v st=%v ok=%v", vPart, st, ok)
+	}
+	vRes, dRes, _, ok := fullRef.evalResume(1e-15, 1e-15, 50000, st, nil)
+	if !ok {
+		t.Fatal("resumed evalResume failed")
+	}
+	vFull, dFull, _, ok := fullRef.evalResume(1e-15, 1e-15, 50000, nil, nil)
+	if !ok {
+		t.Fatal("full evalResume failed")
+	}
+	if vRes != vFull || dRes != dFull {
+		t.Fatalf("bit-for-bit resume mismatch: resumed=(%v,%v), full=(%v,%v)", vRes, dRes, vFull, dFull)
+	}
+}
+
 func benchmarkDeepZoomFrame(b *testing.B, span float64, usePerturbation bool) {
 	cx, _ := ParseDD("-0.743643887037158704752191506114774")
 	cy, _ := ParseDD("0.131825904205311970493132056385139")
@@ -251,7 +356,7 @@ func benchmarkDeepZoomFrame(b *testing.B, span float64, usePerturbation bool) {
 	b.ResetTimer()
 	for range b.N {
 		buf := NewFrameBufferWithIter(w, h, vp, limit)
-		ev := newPixelEvaluator(buf)
+		ev, _ := newPixelEvaluator(buf, nil)
 		if !usePerturbation {
 			ev.ref = nil
 		}

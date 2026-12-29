@@ -673,3 +673,47 @@ func TestSupersampleEdgesMarksDirtyPixelsForReusedCorners(t *testing.T) {
 		t.Fatal("expected HasDirty() == true after enabling HasSS from reused corners")
 	}
 }
+
+// TestReprojectDoesNotClobberResolvedApproxWithUnderIteratedUnresolved guards
+// against a finer-scale, lower-MaxIter buffer (e.g. a deep-zoom animation frame
+// computed at BaseMaxIter where every pixel hits the limit as SmoothUnresolved)
+// overwriting valid escaped approximations from a higher-MaxIter cached frame.
+func TestReprojectDoesNotClobberResolvedApproxWithUnderIteratedUnresolved(t *testing.T) {
+	vpCoarse := DefaultViewport()
+	vpMid := vpCoarse.ZoomAtCenter(0.75)
+	vpFine := vpCoarse.ZoomAtCenter(0.5)
+
+	const w, h = 16, 16
+	// High-MaxIter coarse cached buffer with resolved escaped pixels.
+	cached := NewFrameBufferWithIter(w, h, vpCoarse, 40000)
+	for i := range cached.Vals {
+		cached.Vals[i] = 25000.5
+		cached.Dists[i] = 1.0
+		cached.States[i] = PixelExact
+	}
+
+	// Lower-MaxIter finer live buffer that is completely SmoothUnresolved (black).
+	underIter := NewFrameBufferWithIter(w, h, vpMid, 6000)
+	for i := range underIter.Vals {
+		underIter.Vals[i] = SmoothUnresolved
+		underIter.Dists[i] = 0
+		underIter.States[i] = PixelApprox
+	}
+
+	cache := NewFrameCache(DefaultFrameCacheBytes)
+	cache.Put(cached)
+
+	dst := NewFrameBufferWithIter(w, h, vpFine, 40000)
+	pop := cache.ReprojectInto(dst, underIter)
+	if pop != w*h {
+		t.Fatalf("populated = %d, want %d", pop, w*h)
+	}
+	for i, v := range dst.Vals {
+		if v == SmoothUnresolved {
+			t.Fatalf("pixel %d was clobbered by under-iterated SmoothUnresolved", i)
+		}
+		if v != 25000.5 {
+			t.Fatalf("pixel %d val = %v, want 25000.5", i, v)
+		}
+	}
+}

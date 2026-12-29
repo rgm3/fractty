@@ -22,8 +22,8 @@ const (
 // immediately display a resampled preview while full-resolution pixels fill in.
 //
 // Vals and CornerVals store smooth escape counts as float32 rather than float64:
-// escape counts lie in [0, MaxMaxIter] (50000) where float32's 24-bit
-// significand resolves ~0.004 iteration differences—far finer than 8-bit RGB
+// escape counts lie in [0, MaxMaxIter] (100000) where float32's 24-bit
+// significand resolves ~0.008 iteration differences—far finer than 8-bit RGB
 // palette steps—while halving memory bandwidth and cache footprint.
 type FrameBuffer struct {
 	W, H    int
@@ -54,16 +54,28 @@ type FrameBuffer struct {
 	// reused across CoarsePreview, RefineBuffer, SupersampleEdges, and extended
 	// lazily on auto-iteration boosts. Never copied into FrameCache snapshots.
 	ref *refOrbit
+
+	// Transient saved perturbation states for SmoothUnresolved pixels, keyed by
+	// linear subpixel index so auto-iteration boosts can resume without
+	// restarting from iteration 0. Only valid while unresolvedRef == ref.
+	// Never copied into FrameCache snapshots.
+	unresolved    map[int]orbitState
+	unresolvedRef *refOrbit
 }
 
-// AdoptRefOrbit transfers an existing deep-zoom reference orbit from prev when
-// both buffers share the same viewport (e.g. after an auto-iteration boost),
-// allowing the next pass to extend the orbit instead of recomputing from 0.
+// AdoptRefOrbit transfers an existing deep-zoom reference orbit (and any saved
+// unresolved perturbation states) from prev when both buffers share the same
+// viewport (e.g. after an auto-iteration boost), allowing the next pass to
+// extend and resume instead of recomputing from iteration 0.
 func (buf *FrameBuffer) AdoptRefOrbit(prev *FrameBuffer) {
 	if buf == nil || prev == nil || prev.ref == nil || buf.VP != prev.VP {
 		return
 	}
 	buf.ref = prev.ref
+	if prev.unresolvedRef == prev.ref && len(prev.unresolved) > 0 {
+		buf.unresolved = prev.unresolved
+		buf.unresolvedRef = prev.unresolvedRef
+	}
 }
 
 const (
@@ -441,6 +453,12 @@ func (dst *FrameBuffer) ReprojectFrom(src *FrameBuffer) int {
 			if dst.States[dstIdx] == PixelExact && !isExact {
 				continue
 			}
+			// Never let an under-iterated unresolved pixel clobber an already-
+			// resolved approximate pixel from a higher-MaxIter source.
+			if dst.States[dstIdx] == PixelApprox && dst.Vals[dstIdx] != SmoothUnresolved &&
+				val == SmoothUnresolved && src.MaxIter < dst.MaxIter {
+				continue
+			}
 			dst.Vals[dstIdx] = val
 			dst.Dists[dstIdx] = min(src.Dists[srcRow+ix]*distScale, MaxDistPx)
 			if isExact {
@@ -528,6 +546,17 @@ func (dst *FrameBuffer) ReprojectFrom(src *FrameBuffer) int {
 // only pixels that are not already PixelExact. Existing exact pixels (e.g. from
 // pan reuse or already-escaped pixels after an iteration boost) are preserved.
 func (dst *FrameBuffer) FillApproxFrom(src *FrameBuffer) int {
+	return dst.fillApproxFrom(src, false)
+}
+
+// FillEmptyApproxFrom upscales a coarser same-viewport buffer src into dst,
+// filling only PixelEmpty pixels so existing exact and reprojected approximate
+// pixels are preserved.
+func (dst *FrameBuffer) FillEmptyApproxFrom(src *FrameBuffer) int {
+	return dst.fillApproxFrom(src, true)
+}
+
+func (dst *FrameBuffer) fillApproxFrom(src *FrameBuffer, emptyOnly bool) int {
 	if dst == nil || src == nil || dst.W <= 0 || dst.H <= 0 || src.W <= 0 || src.H <= 0 {
 		return 0
 	}
@@ -543,7 +572,11 @@ func (dst *FrameBuffer) FillApproxFrom(src *FrameBuffer) int {
 		srcRow := iy * src.W
 		for x := range dst.W {
 			dstIdx := dstRow + x
-			if dst.States[dstIdx] == PixelExact {
+			if emptyOnly {
+				if dst.States[dstIdx] != PixelEmpty {
+					continue
+				}
+			} else if dst.States[dstIdx] == PixelExact {
 				continue
 			}
 			srcIdx := srcRow + srcX[x]

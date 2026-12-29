@@ -16,6 +16,7 @@ const (
 	ProgressiveFlushInterval = 33 * time.Millisecond
 	RenderTileSize           = 24
 	minSubRectSize           = 4
+	borderChunkSize          = 32
 	ssChunkSize              = 64
 
 	// EdgeDistPx flags escaped pixels closer than this many pixels to the set
@@ -37,25 +38,43 @@ type pixelEvaluator struct {
 	invPixel float64 // pixels per complex-plane unit
 	step     int     // subpixel stride (1 for full-res, 2 for aligned half-res)
 	ref      *refOrbit
+	saved    map[int]orbitState // read-only during a refine pass
 }
 
-func newPixelEvaluator(buf *FrameBuffer) pixelEvaluator {
+func newPixelEvaluator(buf *FrameBuffer, isCancelled func() bool) (pixelEvaluator, bool) {
+	if isCancelled != nil && isCancelled() {
+		return pixelEvaluator{}, false
+	}
 	deep := buf.VP.NeedsDeepPrecisionForSize(buf.W, buf.H)
 	// For deep zooms, reuse or lazily extend the buffer's double-double
 	// reference orbit across CoarsePreview, RefineBuffer, SupersampleEdges,
 	// and auto-iteration boosts.
 	var ref *refOrbit
+	var saved map[int]orbitState
 	if deep && buf.MaxIter > 0 {
 		if buf.ref != nil {
-			buf.ref.extend(buf.MaxIter)
+			if !buf.ref.extendCancel(buf.MaxIter, isCancelled) {
+				return pixelEvaluator{}, false
+			}
 			if buf.ref.escaped && !buf.ref.probed && buf.ref.maxRef < buf.MaxIter/4 {
-				buf.ref = selectRefOrbit(buf.VP, buf.MaxIter)
+				nextRef, ok := selectRefOrbitCancel(buf.VP, buf.MaxIter, isCancelled)
+				if !ok {
+					return pixelEvaluator{}, false
+				}
+				buf.ref = nextRef
 			}
 		} else {
-			buf.ref = selectRefOrbit(buf.VP, buf.MaxIter)
+			nextRef, ok := selectRefOrbitCancel(buf.VP, buf.MaxIter, isCancelled)
+			if !ok {
+				return pixelEvaluator{}, false
+			}
+			buf.ref = nextRef
 		}
 		if buf.ref != nil && buf.ref.maxRef > 0 {
 			ref = buf.ref
+			if buf.unresolvedRef == ref && len(buf.unresolved) > 0 {
+				saved = buf.unresolved
+			}
 		}
 	}
 	return pixelEvaluator{
@@ -67,22 +86,51 @@ func newPixelEvaluator(buf *FrameBuffer) pixelEvaluator {
 		invPixel: 1.0 / buf.PixelSize(),
 		step:     1,
 		ref:      ref,
-	}
+		saved:    saved,
+	}, true
 }
 
-// at evaluates the center of subpixel (x*step, y*step).
-func (e pixelEvaluator) at(x, y int) (float32, float32) {
-	return e.atFrac(float64(x*e.step)+0.5, float64(y*e.step)+0.5)
+// evalAt evaluates full-resolution pixel (x, y), resuming from e.saved when
+// available and returning a saved *orbitState if the pixel hits limit.
+func (e pixelEvaluator) evalAt(x, y int, isCancelled func() bool) (float32, float32, *orbitState, bool) {
+	if e.ref != nil && e.step == 1 {
+		var resume *orbitState
+		if e.saved != nil {
+			if st, ok := e.saved[y*e.w+x]; ok {
+				resume = &st
+			}
+		}
+		dca := ((float64(x)+0.5)/float64(e.w)-0.5)*e.vp.SpanX - e.ref.offX
+		dcb := ((float64(y)+0.5)/float64(e.h)-0.5)*e.vp.SpanY - e.ref.offY
+		v, dist, st, ok := e.ref.evalResume(dca, dcb, e.limit, resume, isCancelled)
+		if !ok {
+			return 0, 0, nil, false
+		}
+		return v, float32(min(dist*e.invPixel, MaxDistPx)), st, true
+	}
+	v, d, ok := e.at(x, y, isCancelled)
+	return v, d, nil, ok
+}
+
+// at evaluates the center of subpixel (x*step, y*step). Returns ok=false if
+// cancelled mid-orbit.
+func (e pixelEvaluator) at(x, y int, isCancelled func() bool) (float32, float32, bool) {
+	return e.atFrac(float64(x*e.step)+0.5, float64(y*e.step)+0.5, isCancelled)
 }
 
 // atFrac evaluates a fractional subpixel coordinate (pixel centers are at +0.5).
-func (e pixelEvaluator) atFrac(px, py float64) (float32, float32) {
+// Returns ok=false if cancelled mid-orbit.
+func (e pixelEvaluator) atFrac(px, py float64, isCancelled func() bool) (float32, float32, bool) {
 	var v float32
 	var dist float64
 	if e.ref != nil {
 		dca := (px/float64(e.w)-0.5)*e.vp.SpanX - e.ref.offX
 		dcb := (py/float64(e.h)-0.5)*e.vp.SpanY - e.ref.offY
-		v, dist = e.ref.eval(dca, dcb, e.limit)
+		var ok bool
+		v, dist, ok = e.ref.evalCancel(dca, dcb, e.limit, isCancelled)
+		if !ok {
+			return 0, 0, false
+		}
 	} else {
 		re := e.vp.SubpixelFracXToRealDD(px, e.w)
 		im := e.vp.SubpixelFracYToImagDD(py, e.h)
@@ -92,7 +140,7 @@ func (e pixelEvaluator) atFrac(px, py float64) (float32, float32) {
 			v, dist = EvalDE(re.Float64(), im.Float64(), e.limit)
 		}
 	}
-	return v, float32(min(dist*e.invPixel, MaxDistPx))
+	return v, float32(min(dist*e.invPixel, MaxDistPx)), true
 }
 
 // pixelSpan is a strided view of per-pixel buffers (the full framebuffer or an
@@ -137,6 +185,7 @@ func evalBorderAndFillIfUniform(
 	px pixelSpan,
 	x0, y0, x1, y1 int,
 	computed *int, dirty *bool, maybeFlush func(bool), isCancelled func() bool,
+	onUnresolved func(globalIdx int, st orbitState),
 ) borderResult {
 	allInSet := true
 	fillVal := SmoothConverged
@@ -146,8 +195,14 @@ func evalBorderAndFillIfUniform(
 			if isCancelled != nil && isCancelled() {
 				return false
 			}
-			v, d := ev.at(baseX+x, baseY+y)
+			v, d, st, ok := ev.evalAt(baseX+x, baseY+y, isCancelled)
+			if !ok {
+				return false
+			}
 			px.set(idx, v, d)
+			if st != nil && onUnresolved != nil {
+				onUnresolved((baseY+y)*ev.w+(baseX+x), *st)
+			}
 			*computed++
 			*dirty = true
 			if maybeFlush != nil {
@@ -240,11 +295,12 @@ type tileRect struct {
 }
 
 type tileResult struct {
-	rect      tileRect
-	px        pixelSpan
-	computed  int
-	dirty     bool
-	completed bool
+	rect       tileRect
+	px         pixelSpan
+	computed   int
+	dirty      bool
+	completed  bool
+	unresolved []indexedOrbitState
 }
 
 // RefineBuffer computes all non-exact pixels in buf using Mariani-Silver
@@ -266,12 +322,164 @@ func RefineBuffer(buf *FrameBuffer, flush func(), isCancelled func() bool) (bool
 	return RefineBufferParallel(buf, runtime.NumCPU(), flush, isCancelled)
 }
 
+// evalTopBorderParallelAndFillIfUniform evaluates the full-buffer perimeter of
+// buf across up to workers goroutines. If every perimeter pixel is in the set,
+// it flood-fills the strict interior and returns borderUniform.
+func evalTopBorderParallelAndFillIfUniform(
+	ev pixelEvaluator,
+	buf *FrameBuffer,
+	full pixelSpan,
+	workers int,
+	computed *int, dirty *bool, maybeFlush func(bool), isCancelled func() bool,
+	onUnresolved func(globalIdx int, st orbitState),
+) borderResult {
+	w, h := buf.W, buf.H
+	allInSet := true
+	fillVal := SmoothConverged
+	var pending []int
+
+	checkPixel := func(x, y int) {
+		idx := y*w + x
+		if full.states[idx] != PixelExact {
+			pending = append(pending, idx)
+			return
+		}
+		v := full.vals[idx]
+		if v >= 0 {
+			allInSet = false
+		} else if v == SmoothUnresolved {
+			fillVal = SmoothUnresolved
+		}
+	}
+	for x := range w {
+		checkPixel(x, 0)
+		if h > 1 {
+			checkPixel(x, h-1)
+		}
+	}
+	for y := 1; y < h-1; y++ {
+		checkPixel(0, y)
+		if w > 1 {
+			checkPixel(w-1, y)
+		}
+	}
+
+	if len(pending) > 0 {
+		type borderChunk struct {
+			indices    []int
+			vals       []float32
+			dists      []float32
+			unresolved []indexedOrbitState
+			completed  bool
+		}
+		numChunks := (len(pending) + borderChunkSize - 1) / borderChunkSize
+		nWorkers := min(workers, numChunks)
+
+		var nextChunk atomic.Int64
+		doneCh := make(chan borderChunk, numChunks)
+
+		var wg sync.WaitGroup
+		for range nWorkers {
+			wg.Go(func() {
+				for {
+					cIdx := int(nextChunk.Add(1) - 1)
+					if cIdx >= numChunks {
+						return
+					}
+					start := cIdx * borderChunkSize
+					end := min(start+borderChunkSize, len(pending))
+					subIdx := pending[start:end]
+					outV := make([]float32, len(subIdx))
+					outD := make([]float32, len(subIdx))
+					var localUnres []indexedOrbitState
+					ok := true
+					for i, idx := range subIdx {
+						if isCancelled != nil && isCancelled() {
+							ok = false
+							subIdx = subIdx[:i]
+							outV = outV[:i]
+							outD = outD[:i]
+							break
+						}
+						v, d, st, evalOK := ev.evalAt(idx%w, idx/w, isCancelled)
+						if !evalOK {
+							ok = false
+							subIdx = subIdx[:i]
+							outV = outV[:i]
+							outD = outD[:i]
+							break
+						}
+						outV[i], outD[i] = v, d
+						if st != nil && onUnresolved != nil {
+							localUnres = append(localUnres, indexedOrbitState{idx: idx, st: *st})
+						}
+					}
+					doneCh <- borderChunk{indices: subIdx, vals: outV, dists: outD, unresolved: localUnres, completed: ok}
+				}
+			})
+		}
+
+		go func() {
+			wg.Wait()
+			close(doneCh)
+		}()
+
+		allCompleted := true
+		for chunk := range doneCh {
+			if !chunk.completed {
+				allCompleted = false
+			}
+			for i, idx := range chunk.indices {
+				v := chunk.vals[i]
+				full.set(idx, v, chunk.dists[i])
+				*computed++
+				*dirty = true
+				if v >= 0 {
+					allInSet = false
+				} else if v == SmoothUnresolved {
+					fillVal = SmoothUnresolved
+				}
+			}
+			if onUnresolved != nil {
+				for _, u := range chunk.unresolved {
+					onUnresolved(u.idx, u.st)
+				}
+			}
+			if allCompleted && maybeFlush != nil && (isCancelled == nil || !isCancelled()) {
+				maybeFlush(false)
+			}
+		}
+		if !allCompleted {
+			return borderCancelled
+		}
+	}
+
+	if !allInSet {
+		return borderMixed
+	}
+	for y := 1; y < h-1; y++ {
+		row := y * w
+		for x := 1; x < w-1; x++ {
+			idx := row + x
+			if full.states[idx] != PixelExact {
+				full.set(idx, fillVal, 0)
+				*dirty = true
+			}
+		}
+	}
+	return borderUniform
+}
+
 // RefineBufferParallel refines buf using up to workers goroutines.
 func RefineBufferParallel(buf *FrameBuffer, workers int, flush func(), isCancelled func() bool) (bool, int) {
 	if buf == nil || buf.W <= 0 || buf.H <= 0 {
 		return true, 0
 	}
-	return refineBufferWithEvaluator(buf, newPixelEvaluator(buf), workers, flush, isCancelled)
+	ev, ok := newPixelEvaluator(buf, isCancelled)
+	if !ok {
+		return false, 0
+	}
+	return refineBufferWithEvaluator(buf, ev, workers, flush, isCancelled)
 }
 
 // CoarsePreview evaluates an aligned 2x2-strided subset of buf's exact subpixels
@@ -306,7 +514,10 @@ func CoarsePreview(buf *FrameBuffer, workers int, isCancelled func() bool) (bool
 		}
 	}
 
-	ev := newPixelEvaluator(buf)
+	ev, ok := newPixelEvaluator(buf, isCancelled)
+	if !ok {
+		return false, 0
+	}
 	ev.step = 2
 	completed, computed := refineBufferWithEvaluator(coarse, ev, workers, nil, isCancelled)
 	if !completed {
@@ -380,6 +591,26 @@ func refineBufferWithEvaluator(buf *FrameBuffer, ev pixelEvaluator, workers int,
 
 	full := pixelSpan{vals: buf.Vals, dists: buf.Dists, states: buf.States}
 
+	// Collect unresolved perturbation states into a fresh map so tile workers
+	// can read ev.saved concurrently with zero locks or races. Only committed
+	// on completion.
+	var nextUnresolved map[int]orbitState
+	var recordUnresolved func(idx int, st orbitState)
+	if ev.ref != nil && ev.step == 1 {
+		recordUnresolved = func(idx int, st orbitState) {
+			if nextUnresolved == nil {
+				nextUnresolved = make(map[int]orbitState)
+			}
+			nextUnresolved[idx] = st
+		}
+	}
+	commitUnresolved := func() {
+		if ev.ref != nil && ev.step == 1 {
+			buf.unresolved = nextUnresolved
+			buf.unresolvedRef = ev.ref
+		}
+	}
+
 	// Small buffers or single-core: run directly on the calling goroutine.
 	if workers == 1 || buf.W <= minSubRectSize || buf.H <= minSubRectSize {
 		completed := refineSubRect(ev, 0, 0, buf.W, full, 0, 0, buf.W, buf.H, &computed, &dirty, func(force bool) {
@@ -387,8 +618,9 @@ func refineBufferWithEvaluator(buf *FrameBuffer, ev pixelEvaluator, workers int,
 				buf.MarkFullDirty()
 			}
 			maybeFlush(force)
-		}, isCancelled)
+		}, isCancelled, recordUnresolved)
 		if completed {
+			commitUnresolved()
 			if dirty {
 				buf.MarkFullDirty()
 			}
@@ -401,9 +633,10 @@ func refineBufferWithEvaluator(buf *FrameBuffer, ev pixelEvaluator, workers int,
 		return false, 0
 	}
 
-	// Fast top-level perimeter check: if the entire viewport is inside a black region,
-	// fill the interior immediately without spawning tile workers.
-	switch evalBorderAndFillIfUniform(ev, 0, 0, buf.W, full, 0, 0, buf.W, buf.H, &computed, &dirty, func(force bool) {
+	// Fast top-level perimeter check (parallelized across workers): if the entire
+	// viewport is inside a black region, fill the interior immediately without
+	// spawning tile workers.
+	switch evalTopBorderParallelAndFillIfUniform(ev, buf, full, workers, &computed, &dirty, func(force bool) {
 		if dirty {
 			buf.MarkDirtyRect(0, 0, buf.W, 1)
 			buf.MarkDirtyRect(0, buf.H-1, buf.W, buf.H)
@@ -411,8 +644,9 @@ func refineBufferWithEvaluator(buf *FrameBuffer, ev pixelEvaluator, workers int,
 			buf.MarkDirtyRect(buf.W-1, 0, buf.W, buf.H)
 		}
 		maybeFlush(force)
-	}, isCancelled) {
+	}, isCancelled, recordUnresolved) {
 	case borderUniform:
+		commitUnresolved()
 		buf.MarkFullDirty()
 		maybeFlush(true)
 		return true, computed
@@ -428,6 +662,7 @@ func refineBufferWithEvaluator(buf *FrameBuffer, ev pixelEvaluator, workers int,
 
 	tiles := partitionInteriorTiles(buf)
 	if len(tiles) == 0 {
+		commitUnresolved()
 		maybeFlush(true)
 		return true, computed
 	}
@@ -438,8 +673,9 @@ func refineBufferWithEvaluator(buf *FrameBuffer, ev pixelEvaluator, workers int,
 				buf.MarkDirtyRect(t.x0, t.y0, t.x1, t.y1)
 			}
 			maybeFlush(force)
-		}, isCancelled)
+		}, isCancelled, recordUnresolved)
 		if completed {
+			commitUnresolved()
 			if dirty {
 				buf.MarkDirtyRect(t.x0, t.y0, t.x1, t.y1)
 			}
@@ -483,14 +719,22 @@ func refineBufferWithEvaluator(buf *FrameBuffer, ev pixelEvaluator, workers int,
 				th := task.rect.y1 - task.rect.y0
 				localComputed := 0
 				localDirty := false
+				var localUnres []indexedOrbitState
+				var tileOnUnres func(globalIdx int, st orbitState)
+				if recordUnresolved != nil {
+					tileOnUnres = func(globalIdx int, st orbitState) {
+						localUnres = append(localUnres, indexedOrbitState{idx: globalIdx, st: st})
+					}
+				}
 				ok := refineSubRect(ev, task.rect.x0, task.rect.y0, tw,
-					task.px, 0, 0, tw, th, &localComputed, &localDirty, nil, isCancelled)
+					task.px, 0, 0, tw, th, &localComputed, &localDirty, nil, isCancelled, tileOnUnres)
 				doneCh <- tileResult{
-					rect:      task.rect,
-					px:        task.px,
-					computed:  localComputed,
-					dirty:     localDirty,
-					completed: ok,
+					rect:       task.rect,
+					px:         task.px,
+					computed:   localComputed,
+					dirty:      localDirty,
+					completed:  ok,
+					unresolved: localUnres,
 				}
 			}
 		})
@@ -510,6 +754,11 @@ func refineBufferWithEvaluator(buf *FrameBuffer, ev pixelEvaluator, workers int,
 		r := res.rect
 		tw, th := r.x1-r.x0, r.y1-r.y0
 		full.copyRectFrom(buf.W, r.x0, r.y0, res.px, tw, 0, 0, tw, th)
+		if recordUnresolved != nil {
+			for _, u := range res.unresolved {
+				recordUnresolved(u.idx, u.st)
+			}
+		}
 		if res.dirty || res.computed > 0 {
 			buf.MarkDirtyRect(r.x0, r.y0, r.x1, r.y1)
 			dirty = true
@@ -520,6 +769,7 @@ func refineBufferWithEvaluator(buf *FrameBuffer, ev pixelEvaluator, workers int,
 	}
 
 	if allCompleted && (isCancelled == nil || !isCancelled()) {
+		commitUnresolved()
 		maybeFlush(true)
 	}
 	return allCompleted, computed
@@ -534,6 +784,7 @@ func refineSubRect(
 	px pixelSpan,
 	x0, y0, x1, y1 int,
 	computed *int, dirty *bool, maybeFlush func(bool), isCancelled func() bool,
+	onUnresolved func(globalIdx int, st orbitState),
 ) bool {
 	if isCancelled != nil && isCancelled() {
 		return false
@@ -553,8 +804,14 @@ func refineSubRect(
 					if isCancelled != nil && isCancelled() {
 						return false
 					}
-					v, d := ev.at(baseX+x, baseY+y)
+					v, d, st, ok := ev.evalAt(baseX+x, baseY+y, isCancelled)
+					if !ok {
+						return false
+					}
 					px.set(row+x, v, d)
+					if st != nil && onUnresolved != nil {
+						onUnresolved((baseY+y)*ev.w+(baseX+x), *st)
+					}
 					*computed++
 					*dirty = true
 				}
@@ -568,7 +825,7 @@ func refineSubRect(
 
 	// Evaluate the rectangle perimeter; if every border pixel is in the set,
 	// flood-fill the interior without iterating.
-	switch evalBorderAndFillIfUniform(ev, baseX, baseY, stride, px, x0, y0, x1, y1, computed, dirty, maybeFlush, isCancelled) {
+	switch evalBorderAndFillIfUniform(ev, baseX, baseY, stride, px, x0, y0, x1, y1, computed, dirty, maybeFlush, isCancelled, onUnresolved) {
 	case borderUniform:
 		return true
 	case borderCancelled:
@@ -578,7 +835,7 @@ func refineSubRect(
 	// Not uniformly convergent: split the strict interior along the longer axis and recurse.
 	ix0, iy0, ix1, iy1 := x0+1, y0+1, x1-1, y1-1
 	recurse := func(ax0, ay0, ax1, ay1 int) bool {
-		return refineSubRect(ev, baseX, baseY, stride, px, ax0, ay0, ax1, ay1, computed, dirty, maybeFlush, isCancelled)
+		return refineSubRect(ev, baseX, baseY, stride, px, ax0, ay0, ax1, ay1, computed, dirty, maybeFlush, isCancelled, onUnresolved)
 	}
 	if ix1-ix0 >= iy1-iy0 {
 		mid := ix0 + (ix1-ix0)/2
@@ -712,7 +969,10 @@ func SupersampleEdges(buf *FrameBuffer, workers int, flush func(), isCancelled f
 	numChunks := (len(corners) + ssChunkSize - 1) / ssChunkSize
 	workers = min(workers, numChunks)
 
-	ev := newPixelEvaluator(buf)
+	ev, ok := newPixelEvaluator(buf, isCancelled)
+	if !ok {
+		return false, 0
+	}
 
 	var nextChunk atomic.Int64
 	doneCh := make(chan cornerChunk, numChunks)
@@ -741,7 +1001,15 @@ func SupersampleEdges(buf *FrameBuffer, workers int, flush func(), isCancelled f
 					}
 					cx := float64(idx % cw)
 					cy := float64(idx / cw)
-					outV[i], outD[i] = ev.atFrac(cx, cy)
+					v, d, evalOK := ev.atFrac(cx, cy, isCancelled)
+					if !evalOK {
+						ok = false
+						subIdx = subIdx[:i]
+						outV = outV[:i]
+						outD = outD[:i]
+						break
+					}
+					outV[i], outD[i] = v, d
 				}
 				doneCh <- cornerChunk{indices: subIdx, vals: outV, dists: outD, completed: ok}
 			}

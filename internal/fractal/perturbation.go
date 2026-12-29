@@ -42,6 +42,25 @@ type refPoint struct {
 	re, im float64
 }
 
+// orbitState captures the perturbation loop state of a SmoothUnresolved pixel
+// so subsequent auto-iteration boosts can resume from the last iteration
+// instead of restarting from 0. Only valid with the refOrbit that produced it.
+type orbitState struct {
+	dr, di       float64
+	da, db       float64
+	oldDr, oldDi float64
+	refIter      int32
+	oldRef       int32
+	period       int32
+	checkEvery   int32
+	iter         int32
+}
+
+type indexedOrbitState struct {
+	idx int
+	st  orbitState
+}
+
 // refOrbit holds a single Mandelbrot reference orbit computed in double-double
 // precision at (cx, cy), offset by (offX, offY) from the viewport center.
 // Once constructed/extended, workers read it concurrently with zero allocations
@@ -57,18 +76,34 @@ type refOrbit struct {
 	probed       bool // true if off-center candidates were already probed for this viewport
 }
 
+// cancelCheckMask controls how often long perturbation loops poll isCancelled
+// (every 4096 iterations), keeping cancellation latency sub-millisecond with
+// negligible branch overhead.
+const cancelCheckMask = 4095
+
 // newRefOrbit computes the Mandelbrot orbit of c0 = (cx, cy) in double-double
 // precision up to limit iterations, stopping early if the orbit escapes past
 // BailoutSq.
 func newRefOrbit(cx, cy DD, limit int) *refOrbit {
-	r := &refOrbit{cx: cx, cy: cy}
-	r.extend(limit)
+	r, _ := newRefOrbitCancel(cx, cy, limit, nil)
 	return r
+}
+
+func newRefOrbitCancel(cx, cy DD, limit int, isCancelled func() bool) (*refOrbit, bool) {
+	r := &refOrbit{cx: cx, cy: cy}
+	if !r.extendCancel(limit, isCancelled) {
+		return nil, false
+	}
+	return r, true
 }
 
 // extend advances the reference orbit up to limit iterations, resuming from
 // (lastA, lastB) so auto-iteration boosts do not recompute the prefix.
 func (r *refOrbit) extend(limit int) {
+	r.extendCancel(limit, nil)
+}
+
+func (r *refOrbit) extendCancel(limit int, isCancelled func() bool) bool {
 	if limit <= 0 {
 		if len(r.pts) == 0 {
 			r.pts = []refPoint{{}}
@@ -77,19 +112,30 @@ func (r *refOrbit) extend(limit int) {
 		if limit > r.limit {
 			r.limit = limit
 		}
-		return
+		return true
 	}
 	if limit <= r.limit || r.escaped {
 		if limit > r.limit {
 			r.limit = limit
 		}
-		return
+		return true
+	}
+	if isCancelled != nil && isCancelled() {
+		return false
 	}
 	if r.pts == nil {
 		r.pts = make([]refPoint, 0, min(limit, 1024))
 	}
 	a, b := r.lastA, r.lastB
 	for len(r.pts) < limit {
+		if isCancelled != nil && len(r.pts)&cancelCheckMask == 0 && len(r.pts) > 0 && isCancelled() {
+			r.lastA, r.lastB = a, b
+			r.maxRef = len(r.pts) - 1
+			if len(r.pts) > r.limit {
+				r.limit = len(r.pts)
+			}
+			return false
+		}
 		as := DDSqr(a)
 		bs := DDSqr(b)
 		magSq := as.Hi + bs.Hi
@@ -106,6 +152,7 @@ func (r *refOrbit) extend(limit int) {
 	}
 	r.maxRef = len(r.pts) - 1
 	r.limit = limit
+	return true
 }
 
 // refProbeOffsets are normalized viewport offsets (relative to center) tested
@@ -115,14 +162,18 @@ var refProbeOffsets = [8][2]float64{
 	{-0.3, -0.3}, {0.3, -0.3}, {-0.3, 0.3}, {0.3, 0.3},
 }
 
-// selectRefOrbit chooses a reference orbit for vp up to limit iterations.
-// Normally it uses the viewport center. If the center is inside the main
-// cardioid/period-2 bulb (and not the whole viewport) or escapes early, it
-// probes a small ring of off-center candidates and keeps the longest orbit so
-// pixels do not rebase repeatedly against a short reference.
-func selectRefOrbit(vp Viewport, limit int) *refOrbit {
+// selectRefOrbitCancel chooses a reference orbit for vp up to limit iterations,
+// aborting early if isCancelled returns true. Normally it uses the viewport
+// center. If the center is inside the main cardioid/period-2 bulb (and not the
+// whole viewport) or escapes early, it probes a small ring of off-center
+// candidates and keeps the longest orbit so pixels do not rebase repeatedly
+// against a short reference.
+func selectRefOrbitCancel(vp Viewport, limit int, isCancelled func() bool) (*refOrbit, bool) {
 	if limit <= 0 {
-		return nil
+		return nil, true
+	}
+	if isCancelled != nil && isCancelled() {
+		return nil, false
 	}
 	centerInCardioid := inMainCardioidOrBulbStrict(vp.CX.Hi, vp.CY.Hi)
 	if centerInCardioid {
@@ -136,15 +187,19 @@ func selectRefOrbit(vp Viewport, limit int) *refOrbit {
 			}
 		}
 		if allIn {
-			return nil
+			return nil, true
 		}
 	}
 
 	var best *refOrbit
 	if !centerInCardioid {
-		best = newRefOrbit(vp.CX, vp.CY, limit)
+		var ok bool
+		best, ok = newRefOrbitCancel(vp.CX, vp.CY, limit, isCancelled)
+		if !ok {
+			return nil, false
+		}
 		if !best.escaped || best.maxRef >= limit/4 {
-			return best
+			return best, true
 		}
 	}
 
@@ -152,12 +207,18 @@ func selectRefOrbit(vp Viewport, limit int) *refOrbit {
 	// boundary: probe off-center candidates for a longer-lived reference orbit.
 	goodEnough := limit / 2
 	for _, off := range refProbeOffsets {
+		if isCancelled != nil && isCancelled() {
+			return nil, false
+		}
 		ox := off[0] * vp.SpanX
 		oy := off[1] * vp.SpanY
 		if inMainCardioidOrBulbStrict(vp.CX.Hi+ox, vp.CY.Hi+oy) {
 			continue
 		}
-		cand := newRefOrbit(DDAddFloat(vp.CX, ox), DDAddFloat(vp.CY, oy), limit)
+		cand, ok := newRefOrbitCancel(DDAddFloat(vp.CX, ox), DDAddFloat(vp.CY, oy), limit, isCancelled)
+		if !ok {
+			return nil, false
+		}
 		cand.offX = ox
 		cand.offY = oy
 		if best == nil || cand.maxRef > best.maxRef {
@@ -168,10 +229,10 @@ func selectRefOrbit(vp Viewport, limit int) *refOrbit {
 		}
 	}
 	if best == nil || best.maxRef == 0 {
-		return nil
+		return nil, true
 	}
 	best.probed = true
-	return best
+	return best, true
 }
 
 // eval evaluates a pixel at offset (dca, dcb) from the reference center c0 by
@@ -179,13 +240,29 @@ func selectRefOrbit(vp Viewport, limit int) *refOrbit {
 // float64, down to MinViewportSpan (1e-28). It returns the smooth escape value
 // and exterior distance estimate, matching EvalDEDD's contract.
 func (r *refOrbit) eval(dca, dcb float64, limit int) (float32, float64) {
+	v, dist, _ := r.evalCancel(dca, dcb, limit, nil)
+	return v, dist
+}
+
+func (r *refOrbit) evalCancel(dca, dcb float64, limit int, isCancelled func() bool) (float32, float64, bool) {
+	v, dist, _, ok := r.evalResume(dca, dcb, limit, nil, isCancelled)
+	return v, dist, ok
+}
+
+// evalResume evaluates or resumes a perturbation orbit at (dca, dcb) up to
+// limit iterations. If resume is non-nil with resume.iter < limit, iteration
+// picks up directly from the saved state. On reaching limit without escaping
+// or proving periodicity, the returned *orbitState allows future boosts to
+// continue from limit.
+func (r *refOrbit) evalResume(dca, dcb float64, limit int, resume *orbitState, isCancelled func() bool) (float32, float64, *orbitState, bool) {
 	// If the reference escaped immediately (pts only holds Z_0 = 0), fall back
 	// to direct double-double evaluation for this pixel.
 	if r.maxRef == 0 {
-		return EvalDEDD(DDAddFloat(r.cx, dca), DDAddFloat(r.cy, dcb), limit)
+		v, dist := EvalDEDD(DDAddFloat(r.cx, dca), DDAddFloat(r.cy, dcb), limit)
+		return v, dist, nil, true
 	}
 	if inMainCardioidOrBulbStrict(r.cx.Hi+dca, r.cy.Hi+dcb) {
-		return SmoothConverged, 0
+		return SmoothConverged, 0, nil, true
 	}
 
 	pts := r.pts
@@ -193,7 +270,23 @@ func (r *refOrbit) eval(dca, dcb float64, limit int) (float32, float64) {
 
 	var dr, di float64 // perturbation delta δ = z - Z_{refIter}
 	var da, db float64 // orbit derivative dz/dc for distance estimation
+	var oldDr, oldDi float64
 	refIter := 0
+	oldRef := -1
+	period := 0
+	checkEvery := brentInitialPeriod
+	startIter := 0
+
+	if resume != nil && int(resume.iter) < limit && int(resume.refIter) <= maxRef {
+		dr, di = resume.dr, resume.di
+		da, db = resume.da, resume.db
+		oldDr, oldDi = resume.oldDr, resume.oldDi
+		refIter = int(resume.refIter)
+		oldRef = int(resume.oldRef)
+		period = int(resume.period)
+		checkEvery = max(int(resume.checkEvery), brentInitialPeriod)
+		startIter = int(resume.iter)
+	}
 
 	// Brent's cycle detection adapted for perturbation. Checking the full z = Z + δ
 	// in float64 would lose δ's precision when |δ| is tiny (e.g. 1e-20), falsely
@@ -203,12 +296,11 @@ func (r *refOrbit) eval(dca, dcb float64, limit int) (float32, float64) {
 	deltaMag := math.Hypot(dca, dcb)
 	checkCycle := deltaMag > 0
 	cycleTol := 1e-12 * deltaMag
-	var oldDr, oldDi float64
-	oldRef := -1
-	period := 0
-	checkEvery := brentInitialPeriod
 
-	for i := range limit {
+	for i := startIter; i < limit; i++ {
+		if isCancelled != nil && i&cancelCheckMask == 0 && i > startIter && isCancelled() {
+			return 0, 0, nil, false
+		}
 		// Reconstruct the pixel's true iterate z = Z_{refIter} + δ to test
 		// escape and drive the distance-estimate derivative.
 		rp := pts[refIter]
@@ -217,13 +309,13 @@ func (r *refOrbit) eval(dca, dcb float64, limit int) (float32, float64) {
 		fi := zi + di
 		magSq := fr*fr + fi*fi
 		if magSq > BailoutSq {
-			return SmoothEscape(i, magSq), DistanceEstimate(magSq, da, db)
+			return SmoothEscape(i, magSq), DistanceEstimate(magSq, da, db), nil, true
 		}
 
 		if checkCycle {
 			if refIter == oldRef &&
 				math.Abs(dr-oldDr) < cycleTol && math.Abs(di-oldDi) < cycleTol {
-				return SmoothConverged, 0
+				return SmoothConverged, 0, nil, true
 			}
 			period++
 			if period >= checkEvery {
@@ -256,5 +348,17 @@ func (r *refOrbit) eval(dca, dcb float64, limit int) (float32, float64) {
 		// Safe without a bounds check: r.maxRef == 0 returned early above.
 		refIter++
 	}
-	return SmoothUnresolved, 0
+	return SmoothUnresolved, 0, &orbitState{
+		dr:         dr,
+		di:         di,
+		da:         da,
+		db:         db,
+		oldDr:      oldDr,
+		oldDi:      oldDi,
+		refIter:    int32(refIter),
+		oldRef:     int32(oldRef),
+		period:     int32(period),
+		checkEvery: int32(checkEvery),
+		iter:       int32(limit),
+	}, true
 }
