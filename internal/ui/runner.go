@@ -671,6 +671,9 @@ type computeWorker struct {
 	cache            *fractal.FrameCache
 	animScaleID      uint64
 	animToColorScale float64
+	lastAnimVP       fractal.Viewport
+	lastAnimW        int
+	lastAnimH        int
 }
 
 // shouldCacheOnSwitch reports whether an outgoing live buffer has earned a
@@ -769,12 +772,15 @@ func (c *computeWorker) run() {
 // renderAnimFrame computes one frame of a bookmark flight or click-zoom tween.
 // Returns false if the quit channel closed while pacing the frame.
 func (c *computeWorker) renderAnimFrame(snap RenderSnapshot, w, subH int) bool {
+	isDirectTween := snap.AnimDuration <= clickZoomAnimDuration
 	if c.animScaleID != snap.AnimID {
 		c.animScaleID = snap.AnimID
+		c.lastAnimVP = fractal.Viewport{}
+		c.lastAnimW, c.lastAnimH = 0, 0
 		if c.curBuf != nil && (c.curBuf.IsComplete() || c.shouldCacheOnSwitch(c.curBuf)) {
 			c.cache.Put(c.curBuf)
 		}
-		if snap.AnimDuration <= clickZoomAnimDuration {
+		if isDirectTween {
 			// Skip destination probe on short click-zoom tweens so every frame
 			// goes toward smooth motion; UpdateAutoColorScale damps on landing.
 			c.animToColorScale = 0
@@ -802,41 +808,90 @@ func (c *computeWorker) renderAnimFrame(snap RenderSnapshot, w, subH int) bool {
 
 	frameStart := time.Now()
 	frameVP := fractal.FlightViewport(snap.AnimFrom, snap.AnimOverview, snap.AnimTo, t)
-	if c.curBuf == nil || c.curBuf.W != w || c.curBuf.H != subH || c.curBuf.VP != frameVP {
+	if c.lastAnimW != w || c.lastAnimH != subH || c.lastAnimVP != frameVP {
 		frameIter := fractal.BaseMaxIter(frameVP, snap.ScrW, snap.ScrH*subpixelsPerRow)
-		scaleDiv := 2
-		if frameIter >= halfResIterThreshold || frameVP.NeedsDeepPrecisionForSize(w, subH) {
-			scaleDiv = 3
+		if isDirectTween {
+			// Direct click/box tweens preserve the active auto-boosted or manual
+			// iteration limit so deep minibrots never flash black mid-zoom.
+			frameIter = snap.MaxIter
 		}
-		coarseW, coarseH := max(w/scaleDiv, 1), max(subH/scaleDiv, 1)
-		coarseBuf := fractal.NewFrameBufferWithIter(coarseW, coarseH, frameVP, frameIter)
 
-		isFrameCancelled := c.cancelledForUntil(snap.Generation, frameStart.Add(bookmarkAnimFrameBudget))
-		completed, _ := fractal.RefineBuffer(coarseBuf, nil, isFrameCancelled)
-		if completed && !isFrameCancelled() {
-			if st := coarseBuf.IterStats(); st.Escaped == 0 && st.Unresolved > 0 && frameIter < fractal.MaxMaxIter {
-				boosted := fractal.NewFrameBufferWithIter(coarseW, coarseH, frameVP, fractal.ClampMaxIter(frameIter*2))
-				if ok, _ := fractal.RefineBuffer(boosted, nil, isFrameCancelled); ok {
-					coarseBuf = boosted
+		var nextBuf *fractal.FrameBuffer
+		reprojectedOnly := false
+		if isDirectTween {
+			reproj := fractal.NewFrameBufferWithIter(w, subH, frameVP, frameIter)
+			populated := c.cache.ReprojectInto(reproj, c.curBuf)
+			if populated == w*subH {
+				nextBuf = reproj
+				reprojectedOnly = true
+			} else if populated > 0 {
+				nextBuf = reproj
+			}
+		}
+
+		if !reprojectedOnly {
+			scaleDiv := 2
+			if frameIter >= halfResIterThreshold || frameVP.NeedsDeepPrecisionForSize(w, subH) {
+				scaleDiv = 3
+			}
+			coarseW, coarseH := max(w/scaleDiv, 1), max(subH/scaleDiv, 1)
+			coarseBuf := fractal.NewFrameBufferWithIter(coarseW, coarseH, frameVP, frameIter)
+
+			deadline := frameStart.Add(bookmarkAnimFrameBudget)
+			if animEnd := snap.AnimStart.Add(animDur); animEnd.Before(deadline) {
+				deadline = animEnd
+			}
+			isFrameCancelled := c.cancelledForUntil(snap.Generation, deadline)
+			completed, _ := fractal.RefineBuffer(coarseBuf, nil, isFrameCancelled)
+			if completed && !isFrameCancelled() {
+				for st := coarseBuf.IterStats(); st.Escaped == 0 && st.Unresolved > 0 && coarseBuf.MaxIter < fractal.MaxMaxIter; st = coarseBuf.IterStats() {
+					nextIter := fractal.ClampMaxIter(coarseBuf.MaxIter * 2)
+					if nextIter <= coarseBuf.MaxIter {
+						break
+					}
+					boosted := fractal.NewFrameBufferWithIter(coarseW, coarseH, frameVP, nextIter)
+					boosted.AdoptRefOrbit(coarseBuf)
+					if ok, _ := fractal.RefineBuffer(boosted, nil, isFrameCancelled); ok {
+						coarseBuf = boosted
+					} else {
+						break
+					}
+				}
+			}
+			if completed && c.app.Generation() == snap.Generation {
+				st := coarseBuf.IterStats()
+				allUnresolved := st.Escaped == 0 && st.Unresolved > 0
+				if !allUnresolved {
+					if nextBuf == nil {
+						nextBuf = fractal.NewFrameBufferWithIter(w, subH, frameVP, coarseBuf.MaxIter)
+						nextBuf.FillApproxFrom(coarseBuf)
+					} else {
+						nextBuf.FillEmptyApproxFrom(coarseBuf)
+					}
+					c.curBuf = nextBuf
+					c.curBufComputed = 0
+					c.curBufSSComputed = 0
 				}
 			}
 		}
-		if completed && c.app.Generation() == snap.Generation {
-			nextBuf := fractal.NewFrameBufferWithIter(w, subH, frameVP, coarseBuf.MaxIter)
-			nextBuf.FillApproxFrom(coarseBuf)
-			c.curBuf = nextBuf
-			c.curBufComputed = 0
-			c.curBufSSComputed = 0
+
+		if nextBuf != nil && c.app.Generation() == snap.Generation {
+			c.lastAnimVP = frameVP
+			c.lastAnimW, c.lastAnimH = w, subH
 			var frameScale float64
 			if c.animToColorScale > 0 {
 				frameScale = animColorScale(snap.AnimFromColorScale, c.animToColorScale, snap.AnimFrom, snap.AnimOverview, snap.AnimTo, t)
 			}
 			c.app.AdvanceAnimation(snap.AnimID, frameVP, frameScale)
-			c.publish(c.curBuf, true)
+			c.publish(nextBuf, true)
 		}
 	}
 
-	if rem := bookmarkAnimFrameInterval - time.Since(frameStart); rem > 0 {
+	frameInterval := bookmarkAnimFrameInterval
+	if isDirectTween {
+		frameInterval = framePaceInterval
+	}
+	if rem := frameInterval - time.Since(frameStart); rem > 0 {
 		timer := time.NewTimer(rem)
 		select {
 		case <-c.quit:
@@ -1019,11 +1074,30 @@ func shouldHalfResPreview(buf *fractal.FrameBuffer) bool {
 	// Skip coarse preview when reprojection already covers most of the viewport
 	// (e.g. PageUp/wheel zoom in, or zoom out with a wider cached frame), since
 	// splatting 2x2 blocks would look chunkier than the reprojected frame.
+	// However, if nothing escaped yet and many pixels are unresolved approximations
+	// (e.g. after raising MaxIter on a blank frame), run a coarse preview so the
+	// screen fills in quickly instead of painting the outer border then tiles.
 	empty := 0
-	for _, st := range buf.States {
-		if st == fractal.PixelEmpty {
+	escaped := 0
+	unresolvedApprox := 0
+	for i, st := range buf.States {
+		switch st {
+		case fractal.PixelEmpty:
 			empty++
+		case fractal.PixelApprox:
+			if buf.Vals[i] >= 0 {
+				escaped++
+			} else if buf.Vals[i] == fractal.SmoothUnresolved {
+				unresolvedApprox++
+			}
+		case fractal.PixelExact:
+			if buf.Vals[i] >= 0 {
+				escaped++
+			}
 		}
 	}
-	return empty > len(buf.States)/8
+	if empty > len(buf.States)/8 {
+		return true
+	}
+	return escaped == 0 && unresolvedApprox > len(buf.States)/8
 }

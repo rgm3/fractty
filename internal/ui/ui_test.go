@@ -1048,6 +1048,17 @@ func TestShouldHalfResPreview(t *testing.T) {
 	if shouldHalfResPreview(highIter) {
 		t.Fatalf("expected fully reprojected PixelApprox buffer to skip half-res preview")
 	}
+
+	// However, a completely unresolved (black) PixelApprox buffer with zero
+	// escaped pixels should run CoarsePreview so it fills quickly instead of
+	// painting the outer ring then tiles.
+	for i := range highIter.Vals {
+		highIter.Vals[i] = fractal.SmoothUnresolved
+		highIter.States[i] = fractal.PixelApprox
+	}
+	if !shouldHalfResPreview(highIter) {
+		t.Fatalf("expected all-SmoothUnresolved PixelApprox buffer to trigger half-res preview")
+	}
 }
 
 func TestAutoColorScaleAdaptsToSpreadAndStaysPanInvariant(t *testing.T) {
@@ -2905,5 +2916,102 @@ func TestPresenterIgnoresKeysDuringPaste(t *testing.T) {
 	}
 	if got := app.OverlaySnapshot().ColorMode; got == origMode {
 		t.Fatalf("expected post-paste 'm' to change color mode from %v", origMode)
+	}
+}
+
+// TestClickZoomAtDeepMinibrotReprojectsWithoutBlackFlash reproduces clicking into
+// a deep minibrot where BaseMaxIter (~5.7k) is far below the escape threshold
+// (~23k-46k) so a fresh BaseMaxIter frame is 100% SmoothUnresolved black.
+// Click-zoom tweens must reproject the already-rendered high-iteration frame
+// instead of flashing black and overwriting the cache on landing.
+func TestClickZoomAtDeepMinibrotReprojectsWithoutBlackFlash(t *testing.T) {
+	re, err := fractal.ParseDD("-1.78644025556362516")
+	if err != nil {
+		t.Fatalf("failed to parse real coordinate: %v", err)
+	}
+	im, err := fractal.ParseDD("-0.00000000000000092")
+	if err != nil {
+		t.Fatalf("failed to parse imag coordinate: %v", err)
+	}
+
+	const scrW, scrH = 40, 12
+	bufW, bufH := scrW, scrH*subpixelsPerRow
+
+	app := NewState()
+	app.ApplyStartupOptions(scrW, scrH, config.Options{
+		HasCustomCenter: true,
+		CenterRe:        re,
+		CenterIm:        im,
+		Zoom:            5.98e13,
+		IterOverride:    45920,
+	})
+
+	// Seed a completed high-iteration minibrot frame (where BaseMaxIter alone
+	// would be 100% SmoothUnresolved black).
+	initialSnap := app.Snapshot()
+	seedBuf := fractal.NewFrameBufferWithIter(bufW, bufH, initialSnap.VP, initialSnap.MaxIter)
+	for i := range seedBuf.Vals {
+		seedBuf.Vals[i] = 32000.0
+		seedBuf.Dists[i] = 1.0
+		seedBuf.States[i] = fractal.PixelExact
+	}
+
+	frames := &frameExchange{}
+	quit := make(chan struct{})
+	wake := make(chan struct{}, 1)
+	worker := &computeWorker{
+		app:       app,
+		frames:    frames,
+		wake:      wake,
+		quit:      quit,
+		notifyUI:  func() {},
+		statusClr: newStatusTimer(func() {}),
+		curBuf:    seedBuf,
+		cache:     fractal.NewFrameCache(fractal.DefaultFrameCacheBytes),
+	}
+
+	// Trigger a primary click at center to start a click-zoom tween.
+	app.HandleMouseEvent(tcell.NewEventMouse(scrW/2, scrH/2, tcell.ButtonPrimary, tcell.ModNone), scrW, scrH)
+	app.HandleMouseEvent(tcell.NewEventMouse(scrW/2, scrH/2, tcell.ButtonNone, tcell.ModNone), scrW, scrH)
+
+	snap := app.Snapshot()
+	if !snap.Animating {
+		t.Fatal("expected click to start zoom tween")
+	}
+	// Advance AnimStart slightly so t > 0 produces an intermediate viewport.
+	snap.AnimStart = time.Now().Add(-clickZoomAnimDuration / 2)
+
+	if !worker.renderAnimFrame(snap, bufW, bufH) {
+		t.Fatal("renderAnimFrame returned false unexpectedly")
+	}
+
+	frames.mu.Lock()
+	published := frames.buf
+	escaped := 0
+	if published != nil {
+		for i, st := range published.States {
+			if st != fractal.PixelEmpty && published.Vals[i] >= 0 {
+				escaped++
+			}
+		}
+	}
+	frames.mu.Unlock()
+	if published == nil || escaped != bufW*bufH {
+		t.Fatalf("expected click-zoom animation frame to reproject all %d escaped pixels, got %d", bufW*bufH, escaped)
+	}
+
+	// After the animation finishes, reprojecting into the static destination
+	// frame must also preserve escaped pixels without flashing black.
+	app.FinishAnimationWithColorScale(snap.AnimID, 0)
+	finalSnap := app.Snapshot()
+	dst := fractal.NewFrameBufferWithIter(bufW, bufH, finalSnap.VP, finalSnap.MaxIter)
+	pop := worker.cache.ReprojectInto(dst, worker.curBuf)
+	if pop != bufW*bufH {
+		t.Fatalf("post-anim reproject populated = %d, want %d", pop, bufW*bufH)
+	}
+	for i, v := range dst.Vals {
+		if v < 0 {
+			t.Fatalf("post-anim pixel %d was black (%v), expected escaped reprojection", i, v)
+		}
 	}
 }
