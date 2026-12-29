@@ -57,6 +57,8 @@ func overlayThemeForMode(mode palette.ColorMode) overlayTheme {
 		t.footer = tcell.StyleDefault.Background(color.Black).Foreground(color.NewRGBColor(128, 128, 128))
 	case palette.Mode256:
 		t.footer = tcell.StyleDefault.Background(color.Black).Foreground(color.PaletteColor(244))
+	case palette.ModeMono:
+		t.footer = tcell.StyleDefault.Dim(true)
 	}
 	return t
 }
@@ -290,6 +292,7 @@ var helpEntries = []helpEntry{
 	{key: "Palette", desc: "c / C (cycle)  , / . (density)"},
 	{key: "Dither", desc: "d / D (none / bayer / mix on ramps)"},
 	{key: "Glyphs", desc: "g / G (half / quad / braille / ascii*)"},
+	{key: "SGR attrs", desc: "a / A (toggle dim / bold)"},
 	{key: "Color mode", desc: "m / M (mono / 16 / 256 / truecolor)"},
 	{key: "Invert", desc: "i / I (flip interior or cell polarity)"},
 	{key: "Iterations", desc: "n / N (2x / half; auto on reset)"},
@@ -338,14 +341,44 @@ func helpVisibleRows(sw, sh int) int {
 	if isCompactOverlay(sw, sh) {
 		return max(sh, 1)
 	}
-	boxH := min(sh, len(helpEntries)+3)
-	return max(boxH-3, 1)
+	boxH := min(sh, len(helpEntries)+2)
+	return max(boxH-2, 1)
 }
 
 func clampHelpScroll(scroll, sw, sh int) int {
 	visible := helpVisibleRows(sw, sh)
 	maxScroll := max(len(helpEntries)-visible, 0)
 	return min(max(scroll, 0), maxScroll)
+}
+
+// putHelpDesc draws a help entry description with parentheticals (...) and '/'
+// separators muted so keybindings stand out cleanly.
+func putHelpDesc(s tcell.Screen, x, y, maxX int, desc string, mainSt, mutedSt tcell.Style) {
+	if desc == "" || x >= maxX {
+		return
+	}
+	col := x
+	depth := 0
+	for _, r := range desc {
+		if col >= maxX {
+			break
+		}
+		if r == '(' {
+			depth++
+		}
+		st := mainSt
+		if depth > 0 || r == '/' {
+			st = mutedSt
+		}
+		if r == ')' && depth > 0 {
+			depth--
+		}
+		_, putW := s.Put(col, y, string(r), st)
+		if putW <= 0 {
+			break
+		}
+		col += putW
+	}
 }
 
 func drawHelpOverlay(s tcell.Screen, scroll, cellWidth int, theme overlayTheme) {
@@ -375,19 +408,29 @@ func drawHelpOverlay(s tcell.Screen, scroll, cellWidth int, theme overlayTheme) 
 			}
 			putClipped(s, 0, rowIdx, maxX, entry.key, theme.key)
 			if kx := textCellWidth(entry.key) + 1; kx < maxX {
-				putClipped(s, kx, rowIdx, maxX, entry.desc, theme.desc)
+				putHelpDesc(s, kx, rowIdx, maxX, entry.desc, theme.desc, theme.footer)
 			}
 		}
 		drawScrollIndicators(s, sw-1, 0, visible-1, start, end, n)
 		return
 	}
 
-	const (
-		title  = " fractty Help "
-		footer = "↑/↓ scroll  ?, h, Esc: close"
-		boxW   = 54
-	)
-	boxH := n + 3 // top border + entries + footer + bottom border
+	const title = " fractty Help "
+	maxKeyW, maxDescW := 0, 0
+	for _, entry := range helpEntries {
+		if entry.key == "---" {
+			continue
+		}
+		if kw := textCellWidth(entry.key); kw > maxKeyW {
+			maxKeyW = kw
+		}
+		if dw := textCellWidth(entry.desc); dw > maxDescW {
+			maxDescW = dw
+		}
+	}
+	descOff := 2 + maxKeyW + 2 // border+space (2) + key + gap (2)
+	boxW := max(descOff+maxDescW+2, textCellWidth(title)+4)
+	boxH := n + 2 // top border + entries + bottom border
 
 	w := min(sw, boxW)
 	h := min(sh, boxH)
@@ -401,7 +444,7 @@ func drawHelpOverlay(s tcell.Screen, scroll, cellWidth int, theme overlayTheme) 
 		putClipped(s, x0+(w-tw)/2, y0, x0+w-1, title, theme.title)
 	}
 
-	visible := max(h-3, 0)
+	visible := max(h-2, 0)
 	start := clampHelpScroll(scroll, sw, sh)
 	end := min(start+visible, n)
 	innerW := w - 4
@@ -415,15 +458,9 @@ func drawHelpOverlay(s tcell.Screen, scroll, cellWidth int, theme overlayTheme) 
 			continue
 		}
 		putClipped(s, x0+2, y, x0+w-1, entry.key, theme.key)
-		putClipped(s, x0+16, y, x0+w-1, entry.desc, theme.desc)
+		putHelpDesc(s, x0+descOff, y, x0+w-1, entry.desc, theme.desc, theme.footer)
 	}
 	drawScrollIndicators(s, x0+w-1, y0+1, y0+visible, start, end, n)
-
-	footerY := y0 + h - 2
-	if footerY > y0 {
-		fx := max(x0+(w-textCellWidth(footer))/2, x0+1)
-		putClipped(s, fx, footerY, x0+w-1, footer, theme.footer)
-	}
 }
 
 type listModalItem struct {

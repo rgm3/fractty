@@ -377,6 +377,30 @@ func TestDrawBookmarksOverlayFitsAllDescriptions(t *testing.T) {
 	}
 }
 
+func TestDrawHelpOverlayFitsAllDescriptions(t *testing.T) {
+	scr := newMockScreen(80, 30, 256)
+	scr.Clear()
+	drawHelpOverlay(scr, 0, 1, defaultOverlayTheme)
+
+	var all strings.Builder
+	for y := range scr.h {
+		all.WriteString(screenRow(scr, y))
+		all.WriteByte('\n')
+	}
+	text := all.String()
+	for _, entry := range helpEntries {
+		if entry.key == "---" {
+			continue
+		}
+		if !strings.Contains(text, entry.key) {
+			t.Errorf("help overlay truncated key %q", entry.key)
+		}
+		if !strings.Contains(text, entry.desc) {
+			t.Errorf("help overlay truncated description %q", entry.desc)
+		}
+	}
+}
+
 func TestSmallTerminalHelpScrollCompactOverlaysAndNarrowHUD(t *testing.T) {
 	// 80x12: Help scrolls and shows ▲/▼ indicators.
 	app := NewState()
@@ -385,10 +409,17 @@ func TestSmallTerminalHelpScrollCompactOverlaysAndNarrowHUD(t *testing.T) {
 	scr := newMockScreen(80, 12, 256)
 	scr.Clear()
 	drawHelpOverlay(scr, app.ChromeSnapshot().HelpScroll, 1, defaultOverlayTheme)
-	if !strings.Contains(screenRow(scr, 0), "fractty Help") {
-		t.Fatalf("expected title in top border, got %q", screenRow(scr, 0))
+	topRow := screenRow(scr, 0)
+	if !strings.Contains(topRow, "fractty Help") {
+		t.Fatalf("expected title in top border, got %q", topRow)
 	}
-	if ch, _, _ := scr.Get(13+54-1, 9); ch != "▼" {
+	rightBorderX := strings.LastIndexFunc(topRow, func(r rune) bool { return r == '┐' })
+	if rightBorderX < 0 {
+		t.Fatalf("could not find right border corner in top row %q", topRow)
+	}
+	// Right border X in rune columns.
+	rightBorderCol := len([]rune(topRow[:rightBorderX]))
+	if ch, _, _ := scr.Get(rightBorderCol, 10); ch != "▼" {
 		t.Fatalf("expected down indicator '▼' on 80x12 Help overlay, got %q", ch)
 	}
 	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyEnd, "", tcell.ModNone), 80, 12)
@@ -397,11 +428,11 @@ func TestSmallTerminalHelpScrollCompactOverlaysAndNarrowHUD(t *testing.T) {
 	}
 	scr.Clear()
 	drawHelpOverlay(scr, app.ChromeSnapshot().HelpScroll, 1, defaultOverlayTheme)
-	if ch, _, _ := scr.Get(13+54-1, 1); ch != "▲" {
+	if ch, _, _ := scr.Get(rightBorderCol, 1); ch != "▲" {
 		t.Fatalf("expected up indicator '▲' after scrolling Help to bottom, got %q", ch)
 	}
-	if !strings.Contains(screenRow(scr, 9), "Quit") {
-		t.Fatalf("expected bottom row to show Quit entry, got %q", screenRow(scr, 9))
+	if !strings.Contains(screenRow(scr, 10), "Quit") {
+		t.Fatalf("expected bottom row to show Quit entry, got %q", screenRow(scr, 10))
 	}
 
 	// 15x15: Help and Bookmarks render compact borderless views; HUD shows zoom only.
