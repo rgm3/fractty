@@ -3,7 +3,10 @@
 
 package fractal
 
-import "testing"
+import (
+	"sync/atomic"
+	"testing"
+)
 
 func TestCoarsePreviewMatchesFullRefineAndAvoidsDuplication(t *testing.T) {
 	vp := DefaultViewport()
@@ -598,11 +601,10 @@ func TestFovealSortScalesByComplexSubpixelSize(t *testing.T) {
 func TestRefineBufferSkipsFlushesAfterCancel(t *testing.T) {
 	vp := DefaultViewport()
 	buf := NewFrameBufferWithIter(32, 32, vp, 500)
-	calls := 0
+	var calls atomic.Int64
 	flushes := 0
 	isCancelled := func() bool {
-		calls++
-		return calls > 5
+		return calls.Add(1) > 5
 	}
 	ok, _ := RefineBufferParallel(buf, 2, func() { flushes++ }, isCancelled)
 	if ok {

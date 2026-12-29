@@ -226,10 +226,9 @@ func TestRefineCancellationAndChainedZoomPreview(t *testing.T) {
 	buf2 := NewFrameBuffer(termW, subH, vp2)
 	buf2.ReprojectFrom(buf1)
 
-	checks := 0
+	var checks atomic.Int64
 	completed, computed := RefineBuffer(buf2, nil, func() bool {
-		checks++
-		return checks > 5
+		return checks.Add(1) > 5
 	})
 	if completed {
 		t.Fatalf("expected refinement to cancel early")
