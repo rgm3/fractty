@@ -1,0 +1,32 @@
+Architectures: amd64 arm64
+Codename: stable
+Components: main
+Date: Tue, 29 Dec 2026 19:22:17 +0000
+Description: fractty APT repository
+Label: fractty
+Origin: fractty
+Suite: stable
+MD5Sum:
+ 60220bdfcc82428786479eb63c9dfc57              180 Release
+ c56fd6be240c8f786d44dc0a54a1244a              457 main/binary-amd64/Packages
+ 1f73f3f9ebc54e930b7497fc1d41953e              351 main/binary-amd64/Packages.gz
+ 3936429885e6c9b8df5cefd58483efd1              457 main/binary-arm64/Packages
+ a3a57b390e153e32729863162a29b6f7              352 main/binary-arm64/Packages.gz
+SHA1:
+ 4a2779173692b68fd87ef0bbe2055a6239309975              180 Release
+ 3f5862eeef9fee379d1c43799e3d156aa23c63ed              457 main/binary-amd64/Packages
+ c32e6601c48bfd33aed41ad2ade5434d7fc6047d              351 main/binary-amd64/Packages.gz
+ 6c8eac745baf2f82e9a1af2ad6cd267d92a0ccd7              457 main/binary-arm64/Packages
+ f73b8c36d381997194e29cb682c49e2635bfb3d2              352 main/binary-arm64/Packages.gz
+SHA256:
+ f0b9d48c84bc8809d27f122fa978c5382fc370a1d8466e0e066a110ed57eae42              180 Release
+ 15e4f4818ed4b832c6db1170e6f254958ba7951763441ba540bd8611e142fb95              457 main/binary-amd64/Packages
+ 73b46f67a241afdc3b061bd9ac8a3d152676034b7bed4e679b2ce0c87d745b6f              351 main/binary-amd64/Packages.gz
+ 355f93dd3e22de36d1ecdd4fe010d7f0f9c31224de76f68bf8b49dcd2c91ae75              457 main/binary-arm64/Packages
+ 63308edd7fd62148b78f07b167427182974bae5d6128a86493e9851ef43721ee              352 main/binary-arm64/Packages.gz
+SHA512:
+ ce3227eee35ea2e8c550a9ad9225cd01737367a63c9f3d2cd98542ccc015140cea253d6f1efb7eae27a381807f2b358393a906aa190a3fa76e3eb62459d36758              180 Release
+ 0f3869c6ba44ee30b1afa63aa2f0d3e21c70c90c91930747290b49eb2e0520338814de66199a94571d15e36398a3864266e44328395e096d0a85355f55d0aaf9              457 main/binary-amd64/Packages
+ 2e9277303cbf27fd6bebff4b51488f118b5509b492bdabcce96c1ec3ddeff3fe92f4fbb0eed9f2da7366ee480305a2bc38e4fa8698fb32312a8656b3df8659f7              351 main/binary-amd64/Packages.gz
+ bba20f79e40b1137f42696f575d54fa34d9658a173f8cd813367fe75d8374f24cfc42264976aef90d631918e39d586a252a6280e5001842842a9ae89e7c475c0              457 main/binary-arm64/Packages
+ ed7387113ee8d7b8e6abb24f04d109e42800acf27692155ec3fe28e15ad800b9a32b49a2b7af6e1baa53dec31339dfa8fb8c961b16ab2f56f691085cedfc92ca              352 main/binary-arm64/Packages.gz

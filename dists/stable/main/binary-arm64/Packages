@@ -1,0 +1,14 @@
+Package: fractty
+Version: 0.3.0
+Architecture: arm64
+Maintainer: Roland G. McIntosh
+Installed-Size: 3342
+Filename: pool/main/fractty_0.3.0_linux_arm64.deb
+Size: 1373362
+MD5sum: 15283aaa817a04f1b5357b9db8a86dd9
+SHA1: 648751acccd35a7e5d945de501da50dcdb594f48
+SHA256: 364bb2f12e5de01ca85684924780eac8737f7297aca20b724db3a651d6c3ce43
+Priority: optional
+Homepage: https://github.com/rgm3/fractty
+Description: Interactive Mandelbrot set explorer in your terminal
+
