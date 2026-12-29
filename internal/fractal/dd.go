@@ -145,6 +145,16 @@ func (a DD) Format(prec int) string {
 	if math.IsNaN(a.Hi) || math.IsNaN(a.Lo) {
 		return "NaN"
 	}
+	if math.IsInf(a.Hi, 0) || math.IsInf(a.Lo, 0) {
+		sum := a.Hi + a.Lo
+		if math.IsNaN(sum) {
+			return "NaN"
+		}
+		if sum < 0 {
+			return "-Inf"
+		}
+		return "+Inf"
+	}
 	var hi, lo, sum big.Float
 	hi.SetPrec(128).SetFloat64(a.Hi)
 	lo.SetPrec(128).SetFloat64(a.Lo)

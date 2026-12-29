@@ -34,14 +34,15 @@ const (
 	maxAutoColorScale   = 10.0
 )
 
-// ColorMode represents the color depth supported by the active terminal.
+// ColorMode represents the color depth supported by the active terminal,
+// ordered from lowest to highest capability.
 type ColorMode uint8
 
 const (
-	Mode16 ColorMode = iota
+	ModeMono ColorMode = iota
+	Mode16
 	Mode256
 	ModeTrueColor
-	ModeMono
 )
 
 // String returns a human-readable name for the color mode.

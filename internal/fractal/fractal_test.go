@@ -814,3 +814,40 @@ func TestClampedScaleAllowsZoomBackFromAspectOverflow(t *testing.T) {
 		t.Fatalf("expected clamped zoom-in to hit MinViewportSpan (%v), got %v", MinViewportSpan, got.SpanY)
 	}
 }
+
+func TestDDFormatInfinitiesDoNotPanic(t *testing.T) {
+	if got := (DD{Hi: math.Inf(1), Lo: 0}).Format(4); got != "+Inf" {
+		t.Fatalf("(+Inf, 0).Format = %q, want +Inf", got)
+	}
+	if got := (DD{Hi: math.Inf(-1), Lo: 0}).Format(4); got != "-Inf" {
+		t.Fatalf("(-Inf, 0).Format = %q, want -Inf", got)
+	}
+	if got := (DD{Hi: math.Inf(1), Lo: math.Inf(-1)}).Format(4); got != "NaN" {
+		t.Fatalf("(+Inf, -Inf).Format = %q, want NaN", got)
+	}
+}
+
+func TestViewportFromCenterDDZoomPortraitPreservesAspect(t *testing.T) {
+	// Portrait terminal: screenAspect = (20/40)*0.5 = 0.25 < 1.
+	vp := ViewportFromCenterDDZoom(DDFromFloat(-0.5), DDFromFloat(0), 1e30, 20, 40, DefaultCharAspect)
+	gotAspect := vp.SpanX / vp.SpanY
+	if math.Abs(gotAspect-0.25) > 1e-9 {
+		t.Fatalf("portrait max-zoom aspect = %v, want 0.25 (SpanX=%v, SpanY=%v)", gotAspect, vp.SpanX, vp.SpanY)
+	}
+	if vp.SpanX < MinViewportSpan || vp.SpanY < MinViewportSpan {
+		t.Fatalf("spans below MinViewportSpan: SpanX=%v SpanY=%v", vp.SpanX, vp.SpanY)
+	}
+}
+
+func TestOverviewViewportDeepZoomInCurrentViewUsesDD(t *testing.T) {
+	cx := DD{Hi: -0.75, Lo: 0}
+	cy := DDFromFloat(0.1)
+	from := NewViewportCenter(cx, cy, 1e-19, 1e-19)
+	// Point shifted by 1e-18 (> from.SpanX/2) has the same float64 Hi limb as from.CX,
+	// so float64 bounds would falsely classify it as inside from.
+	to := NewViewportCenter(DDAddFloat(cx, 1e-18), cy, 1e-19, 1e-19)
+	ov := OverviewViewport(from, to, 80, 24, DefaultCharAspect)
+	if ov == from {
+		t.Fatalf("expected OverviewViewport to pull out for DD-separated deep-zoom point, got unchanged from")
+	}
+}

@@ -108,7 +108,11 @@ func ViewportFromCenterDDZoom(re, im DD, zoom float64, w, h int, charAspect floa
 	if w > 0 && h > 0 && charAspect > 0 {
 		screenAspect = screenAspectRatio(w, h, charAspect)
 	}
-	spanX := max(spanY*screenAspect, MinViewportSpan)
+	spanX := spanY * screenAspect
+	if spanX < MinViewportSpan {
+		spanX = MinViewportSpan
+		spanY = min(spanX/screenAspect, MaxViewportSpan)
+	}
 	return NewViewportCenter(re, im, spanX, spanY)
 }
 
@@ -419,7 +423,8 @@ func OverviewViewport(from, to Viewport, w, h int, charAspect float64) Viewport 
 
 	// If destination is already within the current viewport, only zoom out a
 	// little bit (or stay put if already at/wider than default or deeper than from).
-	inCurrentView := toX >= from.X0 && toX <= from.X1 && toY >= from.Y0 && toY <= from.Y1
+	inCurrentView := math.Abs(DDSub(to.CX, from.CX).Float64()) <= from.SpanX*0.5 &&
+		math.Abs(DDSub(to.CY, from.CY).Float64()) <= from.SpanY*0.5
 	if inCurrentView {
 		if from.SpanY >= def.SpanY*0.95 || from.SpanY <= to.SpanY*1.1 {
 			return from
