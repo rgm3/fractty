@@ -103,6 +103,10 @@ jobs:
           fi
           printf '%s\n' "$APT_GPG_PRIVATE_KEY" | gpg --batch --import
           gpg --armor --export "$APT_GPG_KEY_ID" > gh-pages/pubkey.gpg
+          if ! test -s gh-pages/pubkey.gpg; then
+            echo "::error::Exported gh-pages/pubkey.gpg is empty; verify APT_GPG_KEY_ID matches the imported key"
+            exit 1
+          fi
 
       - name: Generate and sign APT metadata
         env:
