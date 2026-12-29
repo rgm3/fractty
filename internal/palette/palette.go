@@ -26,12 +26,12 @@ const (
 	// escape count, and depthColorDamping gently reduces density at deep zooms
 	// so dense spirals stay smooth.
 	LogColorFreq      = 0.28
-	depthColorDamping = 0.06
+	depthColorDamping = 0.03
 
 	// targetPaletteCycles is the minimum number of palette cycles the 5th-95th
 	// percentile of a frame's log2(smooth+1) spread should span at 1x user scale.
-	targetPaletteCycles = 1.25
-	maxAutoColorScale   = 10.0
+	targetPaletteCycles = 1.4
+	maxAutoColorScale   = 32.0
 )
 
 // ColorMode represents the color depth supported by the active terminal,

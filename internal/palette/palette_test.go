@@ -173,6 +173,10 @@ func TestHSVInterpolationShortestArcAndZoomDamping(t *testing.T) {
 	if got := AutoColorScaleForSpread(1e-10, 1e-10, 0.85); !(got > 4.0 && got <= maxAutoColorScale) {
 		t.Fatalf("narrow deep spread auto scale = %v, want in (4, %v]", got, maxAutoColorScale)
 	}
+	// Very deep narrow basins should boost beyond 10x so they don't wash out.
+	if got := AutoColorScaleForSpread(1e-18, 1e-18, 0.25); !(got > 15.0 && got <= maxAutoColorScale) {
+		t.Fatalf("ultra-deep narrow spread auto scale = %v, want in (15, %v]", got, maxAutoColorScale)
+	}
 }
 
 func TestANSI16UsesAllColors(t *testing.T) {
