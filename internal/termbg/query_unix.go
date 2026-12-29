@@ -7,6 +7,7 @@ package termbg
 
 import (
 	"errors"
+	"io"
 	"os"
 	"time"
 
@@ -70,6 +71,9 @@ func query(timeout time.Duration) ([]byte, error) {
 		}
 		if err != nil {
 			return reply, err
+		}
+		if nr == 0 {
+			return reply, io.EOF
 		}
 	}
 	return reply, nil

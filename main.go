@@ -96,6 +96,17 @@ func runPrintMode(opts config.Options, stdoutFD int, stdoutIsTTY bool) error {
 	}
 
 	detected := detectPrintColorCaps(stdoutIsTTY)
+	effMode := palette.ParseColorMode(opts.ColorMode, detected).ColorMode
+	if stdoutIsTTY && !opts.HasBackground && effMode == palette.ModeTrueColor {
+		if bg, ok := termbg.Detect(termbg.DefaultTimeout); ok {
+			opts.Background = bg
+		}
+	}
+	if stdoutIsTTY && (effMode != palette.ModeMono || opts.AttrMode == palette.AttrOn) {
+		if restore := enableStdoutVT(os.Stdout); restore != nil {
+			defer restore()
+		}
+	}
 	return ui.Print(os.Stdout, opts, cols, rows, detected)
 }
 
@@ -121,6 +132,9 @@ func detectPrintColorCaps(isTTY bool) palette.TerminalCaps {
 	}
 	ct := strings.ToLower(os.Getenv("COLORTERM"))
 	termName := strings.ToLower(os.Getenv("TERM"))
+	if termName == "dumb" {
+		return palette.TerminalCaps{Colors: 1, ColorMode: palette.ModeMono}
+	}
 	if runtime.GOOS == "windows" ||
 		os.Getenv("WT_SESSION") != "" ||
 		ct == "truecolor" || ct == "direct" || ct == "24bit" ||
