@@ -58,8 +58,10 @@
   <p class="subtitle">An interactive Mandelbrot set explorer for your terminal.</p>
 
   <h2>Install on Debian, Ubuntu &amp; WSL2</h2>
-  <pre><code>curl -fsSL https://rgm3.github.io/fractty/pubkey.gpg | sudo gpg --dearmor -o /etc/apt/keyrings/fractty.gpg
-echo "deb [signed-by=/etc/apt/keyrings/fractty.gpg] https://rgm3.github.io/fractty stable main" | sudo tee /etc/apt/sources.list.d/fractty.list
+  <pre><code>curl -fsSL https://rgm3.github.io/fractty/pubkey.gpg \
+  | sudo gpg --dearmor -o /etc/apt/keyrings/fractty.gpg
+echo "deb [signed-by=/etc/apt/keyrings/fractty.gpg] https://rgm3.github.io/fractty stable main" \
+  | sudo tee /etc/apt/sources.list.d/fractty.list
 sudo apt update
 sudo apt install fractty</code></pre>
 
