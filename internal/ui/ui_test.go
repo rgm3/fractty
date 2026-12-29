@@ -2804,3 +2804,132 @@ func TestAdjustForResizeClearsDragGuardsZeroAndRefitsDefaultFlight(t *testing.T)
 		t.Fatalf("AnimTo after resize = %+v, want DefaultViewportForSize %+v", got, wantTo)
 	}
 }
+
+func TestSetMaxCapsPreservesExplicitHigherColorOverride(t *testing.T) {
+	const w, h = 80, 24
+	app := NewState()
+	// Simulate --color truecolor on a terminal that reports 256 colors.
+	app.SetCaps(palette.TerminalCaps{Colors: 1 << 24, ColorMode: palette.ModeTrueColor})
+	app.SetMaxCaps(palette.TerminalCaps{Colors: 256, ColorMode: palette.Mode256})
+
+	// Cycling m through all 4 modes must return to ModeTrueColor.
+	seen := make(map[palette.ColorMode]bool)
+	for range 4 {
+		app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "m", tcell.ModNone), w, h)
+		seen[app.OverlaySnapshot().ColorMode] = true
+	}
+	if !seen[palette.ModeTrueColor] {
+		t.Fatalf("expected --color truecolor override to remain reachable when cycling m, saw %v", seen)
+	}
+}
+
+func TestDiscretePaletteSkipsSupersamplingAndTriggersOnSwitchToSmooth(t *testing.T) {
+	const w, h = 20, 10
+	app := NewState()
+	app.SetCaps(palette.TerminalCaps{Colors: 1 << 24, ColorMode: palette.ModeTrueColor})
+	app.SetMaxCaps(palette.TerminalCaps{Colors: 1 << 24, ColorMode: palette.ModeTrueColor})
+	cgaIdx := palette.IndexByName("CGA")
+	app.ApplyStartupOptions(w, h, config.Options{
+		PaletteIndex: cgaIdx,
+		GlyphMode:    palette.GlyphHalf,
+		HasGlyphMode: true,
+	})
+
+	snap := app.Snapshot()
+	frames := &frameExchange{}
+	worker := &computeWorker{
+		app:      app,
+		frames:   frames,
+		quit:     make(chan struct{}),
+		notifyUI: func() {},
+		cache:    fractal.NewFrameCache(fractal.DefaultFrameCacheBytes),
+	}
+	if !worker.renderStaticFrame(snap, w, h*2) {
+		t.Fatal("renderStaticFrame did not complete")
+	}
+	if worker.curBuf.SSDone || len(worker.curBuf.HasSS) > 0 {
+		t.Fatal("expected SupersampleEdges to be skipped for discrete truecolor palette")
+	}
+
+	// Cycle palettes until we land on a smooth palette; the transition discrete -> smooth
+	// must include DirtyView so SupersampleEdges runs.
+	var sawDirtyView bool
+	for range palette.Count() {
+		wasDiscrete := palette.At(app.ShadingSnapshot().PaletteIdx).IsDiscrete()
+		d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "c", tcell.ModNone), w, h)
+		nowDiscrete := palette.At(app.ShadingSnapshot().PaletteIdx).IsDiscrete()
+		if wasDiscrete && !nowDiscrete {
+			if !d.Has(DirtyView) {
+				t.Fatalf("switching discrete -> smooth in truecolor half mode returned dirty=%v, want DirtyView", d)
+			}
+			sawDirtyView = true
+			break
+		}
+	}
+	if !sawDirtyView {
+		t.Fatal("did not observe a discrete -> smooth palette transition")
+	}
+}
+
+func TestIncrementalDirtyFlushPreservesMonoSelectionHighlight(t *testing.T) {
+	const w, h = 32, 16
+	scr := newMockScreen(w, h, 1)
+	app := NewState()
+	app.SetCaps(palette.TerminalCaps{Colors: 1, ColorMode: palette.ModeMono})
+	app.ApplyStartupOptions(w, h, config.Options{
+		GlyphMode:    palette.GlyphHalf,
+		HasGlyphMode: true,
+		DitherMode:   palette.DitherNone,
+		HasDitherMode: true,
+		Invert:       true, // interior/escaped polarity produces solid '█' cells
+	})
+
+	snap := app.Snapshot()
+	buf := fractal.NewFrameBufferWithIter(w, h*2, snap.VP, 100)
+	fractal.RefineBuffer(buf, nil, nil)
+	buf.EnableDirtyTracking()
+
+	frames := &frameExchange{}
+	frames.publish(buf, true)
+
+	// Activate a selection box spanning the center where '█' cells sit.
+	app.HandleMouseEvent(tcell.NewEventMouse(4, 4, tcell.ButtonPrimary, tcell.ModAlt), w, h)
+	app.HandleMouseEvent(tcell.NewEventMouse(12, 10, tcell.ButtonPrimary, tcell.ModAlt), w, h)
+
+	p := &uiPresenter{
+		s:      scr,
+		app:    app,
+		frames: frames,
+		now:    time.Now,
+	}
+	if !p.present() {
+		t.Fatal("initial present returned false")
+	}
+
+	// Find a border cell on top edge y=4 whose underlying fractal cell is '█'.
+	checkX := -1
+	for x := 5; x < 12; x++ {
+		if p.layer.cells[4*w+x].ch == "█" {
+			checkX = x
+			break
+		}
+	}
+	if checkX < 0 {
+		t.Skip("no '█' cell on selection border")
+	}
+	_, stBefore, _ := scr.Get(checkX, 4)
+	if !stBefore.HasReverse() {
+		t.Fatalf("expected Reverse(true) on mono selection border over '█' before dirty flush")
+	}
+
+	// Simulate an incremental dirty-block update far away from the selection border.
+	buf.MarkDirtyPixel(w-1, h*2-1)
+	frames.publish(buf, true)
+	if !p.present() {
+		t.Fatal("incremental present returned false")
+	}
+	_, stAfter, _ := scr.Get(checkX, 4)
+	if !stAfter.HasReverse() {
+		t.Fatalf("expected Reverse(true) to persist on mono selection border over '█' after incremental dirty flush")
+	}
+}

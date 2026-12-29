@@ -229,9 +229,10 @@ type State struct {
 	statusMsg   string
 	statusUntil time.Time
 	userMoved   bool
-	gen         atomic.Uint64
-	subpixelKey atomic.Uint32
-	colorMode   atomic.Uint32
+	gen             atomic.Uint64
+	subpixelKey     atomic.Uint32
+	colorMode       atomic.Uint32
+	discretePalette atomic.Bool
 
 	drag dragSession
 }
@@ -281,6 +282,17 @@ func (s *State) setColorModeLocked(m palette.ColorMode) {
 	s.colorMode.Store(uint32(m))
 }
 
+func (s *State) setPaletteIdxLocked(idx int) {
+	s.paletteIdx = idx
+	s.discretePalette.Store(palette.At(idx).IsDiscrete())
+}
+
+// IsDiscretePalette reports lock-free whether the active palette uses fixed
+// discrete stops (which never use Quincunx supersampling).
+func (s *State) IsDiscretePalette() bool {
+	return s.discretePalette.Load()
+}
+
 // ColorMode returns the active terminal color mode lock-free so render workers
 // can abort truecolor-only AA work immediately when the user switches modes.
 func (s *State) ColorMode() palette.ColorMode {
@@ -300,7 +312,7 @@ func (s *State) SetCaps(caps palette.TerminalCaps) {
 	s.caps = caps
 	s.colorMode.Store(uint32(caps.ColorMode))
 	s.maxCaps = caps
-	s.paletteIdx = palette.DefaultIndexForMode(caps.ColorMode)
+	s.setPaletteIdxLocked(palette.DefaultIndexForMode(caps.ColorMode))
 	s.ditherMode = palette.DefaultDitherForMode(caps.ColorMode)
 	s.setGlyphModeLocked(palette.DefaultGlyphForMode(caps.ColorMode))
 	s.mu.Unlock()
@@ -308,10 +320,14 @@ func (s *State) SetCaps(caps palette.TerminalCaps) {
 
 // SetMaxCaps records the terminal's detected capability ceiling so runtime
 // color-mode cycling can downgrade or return up to what the terminal supports,
-// even when launched with a lower --color override.
+// while preserving any higher --color override explicitly requested by the user.
 func (s *State) SetMaxCaps(detected palette.TerminalCaps) {
 	s.mu.Lock()
-	s.maxCaps = detected
+	if s.caps.ColorMode > detected.ColorMode {
+		s.maxCaps = s.caps
+	} else {
+		s.maxCaps = detected
+	}
 	s.mu.Unlock()
 }
 
@@ -319,10 +335,9 @@ func (s *State) SetMaxCaps(detected palette.TerminalCaps) {
 // ascending capability order: mono, 16, 256, truecolor (capped at maxCaps).
 func (s *State) availableColorModesLocked() []palette.ColorMode {
 	modes := []palette.ColorMode{palette.ModeMono}
-	if s.maxCaps.ColorMode == palette.ModeMono {
-		return modes
+	if s.maxCaps.ColorMode >= palette.Mode16 {
+		modes = append(modes, palette.Mode16)
 	}
-	modes = append(modes, palette.Mode16)
 	if s.maxCaps.ColorMode >= palette.Mode256 {
 		modes = append(modes, palette.Mode256)
 	}
@@ -399,7 +414,7 @@ func (s *State) ApplyStartupOptions(w, h int, opts config.Options) {
 		s.userMoved = false
 	}
 	if opts.PaletteIndex >= 0 && opts.PaletteIndex < palette.Count() {
-		s.paletteIdx = opts.PaletteIndex
+		s.setPaletteIdxLocked(opts.PaletteIndex)
 	}
 	if opts.IterOverride > 0 {
 		s.setManualMaxIterLocked(fractal.ClampManualMaxIter(opts.IterOverride))
@@ -436,6 +451,7 @@ func (s *State) AdjustForResize(w, h int) {
 		s.activeOverlay = OverlayNone
 		s.setStatusLocked("Too small")
 	}
+	s.helpScroll = clampHelpScroll(s.helpScroll, w, h)
 	if !s.userMoved {
 		s.vp = fractal.DefaultViewportForSize(w, h, s.charAspect)
 	} else {

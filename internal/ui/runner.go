@@ -604,8 +604,15 @@ func (u *uiPresenter) present() bool {
 			// expired, or selection moved) during an incremental dirty-block
 			// update, blit the updated fractal layer so old overlay cells outside
 			// the dirty blocks are erased without re-shading the full frame.
-			if canIncremental && needChrome {
-				u.layer.blit(u.s)
+			// When chrome did not change but a selection marquee is active,
+			// restore the marquee border cells before drawOverlays so
+			// drawSelectionBox samples the true underlying fractal cells.
+			if canIncremental {
+				if needChrome {
+					u.layer.blit(u.s)
+				} else if u.layer.lastSel.Active {
+					u.layer.restoreSelectionBorder(u.s, u.layer.lastSel)
+				}
 			}
 			u.layer.lastSel = curOverlay.Selection
 			drawOverlays(u.s, curOverlay, wideRamp, true)
@@ -699,7 +706,8 @@ func (c *computeWorker) cancelledForSS(gen uint64, scaleKey uint32) func() bool 
 		default:
 			return c.app.Generation() != gen ||
 				c.app.SubpixelScaleKey() != scaleKey ||
-				c.app.ColorMode() != palette.ModeTrueColor
+				c.app.ColorMode() != palette.ModeTrueColor ||
+				c.app.IsDiscretePalette()
 		}
 	}
 }
@@ -766,7 +774,7 @@ func (c *computeWorker) renderAnimFrame(snap RenderSnapshot, w, subH int) bool {
 			c.animToColorScale = scale
 		} else {
 			probeDeadline := time.Now().Add(animColorProbeTimeout)
-			c.animToColorScale = probeAutoColorScale(snap.AnimTo, w, subH, c.cancelledForUntil(snap.Generation, probeDeadline))
+			c.animToColorScale = probeAutoColorScale(snap.AnimTo, snap.ScrW, snap.ScrH*subpixelsPerRow, c.cancelledForUntil(snap.Generation, probeDeadline))
 		}
 	}
 
@@ -787,7 +795,7 @@ func (c *computeWorker) renderAnimFrame(snap RenderSnapshot, w, subH int) bool {
 	frameStart := time.Now()
 	frameVP := fractal.FlightViewport(snap.AnimFrom, snap.AnimOverview, snap.AnimTo, t)
 	if c.curBuf == nil || c.curBuf.W != w || c.curBuf.H != subH || c.curBuf.VP != frameVP {
-		frameIter := fractal.BaseMaxIter(frameVP, w, subH)
+		frameIter := fractal.BaseMaxIter(frameVP, snap.ScrW, snap.ScrH*subpixelsPerRow)
 		scaleDiv := 2
 		if frameIter >= halfResIterThreshold || frameVP.NeedsDeepPrecisionForSize(w, subH) {
 			scaleDiv = 3
@@ -963,7 +971,7 @@ func (c *computeWorker) renderStaticFrame(snap RenderSnapshot, w, subH int) bool
 	}
 	if completed && !c.curBuf.SSDone && !isCancelled() {
 		sh := c.app.ShadingSnapshot()
-		if sh.ColorMode == palette.ModeTrueColor && !sh.GlyphMode.IsRamp() && sh.GlyphMode != palette.GlyphBraille {
+		if sh.ColorMode == palette.ModeTrueColor && !palette.At(sh.PaletteIdx).IsDiscrete() && !sh.GlyphMode.IsRamp() && sh.GlyphMode != palette.GlyphBraille {
 			isSSCancelled := c.cancelledForSS(snap.Generation, scaleKey)
 			ssProgressivePublish := func() {
 				if !isSSCancelled() {

@@ -92,20 +92,25 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 				s.setStatusLocked("Palette: not used in mono")
 				return DirtyChrome, false
 			}
+			wasDiscrete := palette.At(s.paletteIdx).IsDiscrete()
 			if str == "c" {
-				s.paletteIdx = (s.paletteIdx + 1) % palette.Count()
+				s.setPaletteIdxLocked((s.paletteIdx + 1) % palette.Count())
 			} else {
-				s.paletteIdx = (s.paletteIdx - 1 + palette.Count()) % palette.Count()
+				s.setPaletteIdxLocked((s.paletteIdx - 1 + palette.Count()) % palette.Count())
 			}
+			dirty := DirtyShading | DirtyChrome
 			if s.caps.ColorMode == palette.ModeTrueColor {
 				if palette.At(s.paletteIdx).IsDiscrete() {
 					s.ditherMode = palette.DitherBayer
 				} else {
 					s.ditherMode = palette.DitherNone
+					if wasDiscrete && !s.glyphMode.IsRamp() && s.glyphMode != palette.GlyphBraille {
+						dirty |= DirtyView
+					}
 				}
 			}
 			s.setStatusLocked(fmt.Sprintf("Palette: %s", palette.At(s.paletteIdx).Name))
-			return DirtyShading | DirtyChrome, false
+			return dirty, false
 		case "d", "D":
 			if s.caps.ColorMode == palette.ModeTrueColor && !palette.At(s.paletteIdx).IsDiscrete() {
 				s.setStatusLocked("Dither: n/a (smooth palette)")
@@ -169,7 +174,7 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 			}
 			s.setStatusLocked(fmt.Sprintf("Color mode: %s", next))
 			dirty := DirtyShading | DirtyChrome
-			if next == palette.ModeTrueColor && !s.glyphMode.IsRamp() && s.glyphMode != palette.GlyphBraille {
+			if next == palette.ModeTrueColor && !palette.At(s.paletteIdx).IsDiscrete() && !s.glyphMode.IsRamp() && s.glyphMode != palette.GlyphBraille {
 				dirty |= DirtyView
 			}
 			return dirty, false

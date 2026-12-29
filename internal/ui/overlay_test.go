@@ -9,8 +9,10 @@ import (
 	"testing"
 
 	"github.com/gdamore/tcell/v3"
+	"github.com/gdamore/tcell/v3/color"
 
 	"github.com/rgm3/fractty/internal/config"
+	"github.com/rgm3/fractty/internal/palette"
 )
 
 func screenRow(scr *mockScreen, y int) string {
@@ -467,5 +469,44 @@ func TestSmallTerminalHelpScrollCompactOverlaysAndNarrowHUD(t *testing.T) {
 	}
 	if got := tiny.ChromeSnapshot().Status; got != "Too small" {
 		t.Fatalf("status on 8x2 Help = %q, want %q", got, "Too small")
+	}
+}
+
+func TestMonoOverlayThemeEmitsNoColor(t *testing.T) {
+	scr := newMockScreen(60, 12, 1)
+	ov := OverlayState{
+		ShadingState: ShadingState{ColorMode: palette.ModeMono},
+		ChromeState: ChromeState{
+			Overlay:    OverlayHelp,
+			HelpScroll: 2,
+			Status:     "Zoom 2.00x",
+		},
+	}
+	PresentOverlays(scr, ov)
+	w, h := scr.Size()
+	for y := range h {
+		for x := range w {
+			_, st, _ := scr.Get(x, y)
+			if fg := st.GetForeground(); fg != color.Default && fg != color.None {
+				t.Fatalf("mono overlay cell (%d,%d) has non-default fg %v", x, y, fg)
+			}
+			if bg := st.GetBackground(); bg != color.Default && bg != color.None {
+				t.Fatalf("mono overlay cell (%d,%d) has non-default bg %v", x, y, bg)
+			}
+		}
+	}
+}
+
+func TestAdjustForResizeClampsHelpScroll(t *testing.T) {
+	app := NewState()
+	app.ResetForSize(80, 10)
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "?", tcell.ModNone), 80, 10)
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyEnd, "", tcell.ModNone), 80, 10)
+	if app.ChromeSnapshot().HelpScroll == 0 {
+		t.Fatal("expected HelpScroll > 0 on short terminal")
+	}
+	app.AdjustForResize(80, 40)
+	if got := app.ChromeSnapshot().HelpScroll; got != 0 {
+		t.Fatalf("HelpScroll after resizing taller = %d, want 0", got)
 	}
 }

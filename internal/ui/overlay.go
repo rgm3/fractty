@@ -58,7 +58,27 @@ func overlayThemeForMode(mode palette.ColorMode) overlayTheme {
 	case palette.Mode256:
 		t.footer = tcell.StyleDefault.Background(color.Black).Foreground(color.PaletteColor(244))
 	case palette.ModeMono:
-		t.footer = tcell.StyleDefault.Dim(true)
+		base := tcell.StyleDefault
+		bold := tcell.StyleDefault.Bold(true)
+		dim := tcell.StyleDefault.Dim(true)
+		rev := tcell.StyleDefault.Reverse(true)
+		revBold := tcell.StyleDefault.Reverse(true).Bold(true)
+		return overlayTheme{
+			pill:      revBold,
+			border:    base,
+			title:     bold,
+			key:       bold,
+			desc:      base,
+			sep:       dim,
+			footer:    dim,
+			itemKey:   bold,
+			itemLabel: bold,
+			itemDesc:  base,
+			selKey:    revBold,
+			selLabel:  revBold,
+			selDesc:   rev,
+			scroll:    bold,
+		}
 	}
 	return t
 }
@@ -82,9 +102,9 @@ func drawOverlays(s tcell.Screen, overlay OverlayState, wideRamp int, includeSel
 		drawSelectionBox(s, chrome.Selection, wideRamp, overlay.ColorMode, overlay.Background)
 	}
 	if chrome.Status != "" {
-		drawStatusPill(s, chrome.Status, wideRamp)
+		drawStatusPill(s, chrome.Status, wideRamp, theme)
 	} else if chrome.HUD != "" {
-		drawStatusPill(s, chrome.HUD, wideRamp)
+		drawStatusPill(s, chrome.HUD, wideRamp, theme)
 	}
 	switch chrome.Overlay {
 	case OverlayBookmarks:
@@ -268,7 +288,7 @@ func drawSelectionBox(s tcell.Screen, sel SelectionBox, cellWidth int, mode pale
 	putBorder(x1, y1, string(tcell.RuneLRCorner))
 }
 
-func drawStatusPill(s tcell.Screen, msg string, cellWidth int) {
+func drawStatusPill(s tcell.Screen, msg string, cellWidth int, theme overlayTheme) {
 	sw, sh := s.Size()
 	if sw < 4 || sh < 1 || msg == "" {
 		return
@@ -278,7 +298,7 @@ func drawStatusPill(s tcell.Screen, msg string, cellWidth int) {
 	endX := min(max(pillW-1, 0), sw-1)
 	s.LockRegion(0, sh-1, endX+1, 1, false)
 	clearWideEdges(s, 0, endX, sh-1, sh-1, sw, cellWidth)
-	putClipped(s, 0, sh-1, sw, pill, defaultOverlayTheme.pill)
+	putClipped(s, 0, sh-1, sw, pill, theme.pill)
 }
 
 type helpEntry struct {
@@ -319,12 +339,12 @@ func centeredScrollWindow(selected, total, visible int) (start, end int) {
 	return start, start + visible
 }
 
-func drawScrollIndicators(s tcell.Screen, x, topY, botY, start, end, total int) {
+func drawScrollIndicators(s tcell.Screen, x, topY, botY, start, end, total int, theme overlayTheme) {
 	if start > 0 {
-		s.Put(x, topY, "▲", defaultOverlayTheme.scroll)
+		s.Put(x, topY, "▲", theme.scroll)
 	}
 	if end < total {
-		s.Put(x, botY, "▼", defaultOverlayTheme.scroll)
+		s.Put(x, botY, "▼", theme.scroll)
 	}
 }
 
@@ -411,7 +431,7 @@ func drawHelpOverlay(s tcell.Screen, scroll, cellWidth int, theme overlayTheme) 
 				putHelpDesc(s, kx, rowIdx, maxX, entry.desc, theme.desc, theme.footer)
 			}
 		}
-		drawScrollIndicators(s, sw-1, 0, visible-1, start, end, n)
+		drawScrollIndicators(s, sw-1, 0, visible-1, start, end, n, theme)
 		return
 	}
 
@@ -460,7 +480,7 @@ func drawHelpOverlay(s tcell.Screen, scroll, cellWidth int, theme overlayTheme) 
 		putClipped(s, x0+2, y, x0+w-1, entry.key, theme.key)
 		putHelpDesc(s, x0+descOff, y, x0+w-1, entry.desc, theme.desc, theme.footer)
 	}
-	drawScrollIndicators(s, x0+w-1, y0+1, y0+visible, start, end, n)
+	drawScrollIndicators(s, x0+w-1, y0+1, y0+visible, start, end, n, theme)
 }
 
 type listModalItem struct {
@@ -513,7 +533,7 @@ func drawListModal(s tcell.Screen, spec listModalSpec, cellWidth int, theme over
 				putClipped(s, x, rowIdx, maxX, item.Label, ls)
 			}
 		}
-		drawScrollIndicators(s, sw-1, 0, visible-1, start, end, n)
+		drawScrollIndicators(s, sw-1, 0, visible-1, start, end, n, theme)
 		return
 	}
 
@@ -595,7 +615,7 @@ func drawListModal(s tcell.Screen, spec listModalSpec, cellWidth int, theme over
 				putClipped(s, descX, y, x0+w-1, item.Desc, ds)
 			}
 		}
-		drawScrollIndicators(s, x0+w-1, y0+1, y0+visible, start, end, n)
+		drawScrollIndicators(s, x0+w-1, y0+1, y0+visible, start, end, n, theme)
 	}
 
 	footerY := y0 + h - 2

@@ -339,9 +339,9 @@ func presentSelectionDelta(s tcell.Screen, layer *fractalLayer, chrome ChromeSta
 		drawSelectionBox(s, chrome.Selection, layer.wideRamp, layer.colorMode, layer.termBG)
 	}
 	if chrome.Status != "" {
-		drawStatusPill(s, chrome.Status, layer.wideRamp)
+		drawStatusPill(s, chrome.Status, layer.wideRamp, overlayThemeForMode(layer.colorMode))
 	} else if chrome.HUD != "" {
-		drawStatusPill(s, chrome.HUD, layer.wideRamp)
+		drawStatusPill(s, chrome.HUD, layer.wideRamp, overlayThemeForMode(layer.colorMode))
 	}
 	layer.lastSel = chrome.Selection
 	s.Show()
@@ -539,6 +539,100 @@ func renderFractalLayerCellsDirty(s tcell.Screen, layer *fractalLayer, buf *frac
 	return renderFractalCellsDirty(captureSink{s: s, layer: layer}, buf, shading, layer, dirtyBlocks, dirtyW, dirtyH)
 }
 
+func putBrailleCell(s cellSink, x, row int, cs [8]color.Color, mode palette.ColorMode, termBG palette.RGB) {
+	st := tcell.StyleDefault
+	if mode != palette.ModeTrueColor {
+		var mask rune
+		fg := color.Default
+		bestCount := 0
+		for k, c := range cs {
+			if mode == palette.ModeMono {
+				if c == color.White {
+					mask |= palette.BrailleDotBits[k]
+				}
+				continue
+			}
+			if c == color.Default {
+				continue
+			}
+			mask |= palette.BrailleDotBits[k]
+			count := 0
+			for _, other := range cs {
+				if other == c {
+					count++
+				}
+			}
+			if count > bestCount {
+				bestCount = count
+				fg = c
+			}
+		}
+		ch := palette.BrailleGlyph(int(mask))
+		if mode == palette.ModeMono {
+			s.Put(x, row, ch, st)
+			return
+		}
+		s.Put(x, row, ch, st.Background(color.Default).Foreground(fg))
+		return
+	}
+	ch, bg, fg := palette.BrailleBlockCellBG(cs, termBG)
+	s.Put(x, row, ch, st.Background(bg).Foreground(fg))
+}
+
+func putQuadCell(s cellSink, x, row int, ul, ur, ll, lr color.Color, mode palette.ColorMode, termBG palette.RGB) {
+	st := tcell.StyleDefault
+	if mode == palette.ModeMono {
+		mask := 0
+		if ul == color.White {
+			mask |= 1 << 0
+		}
+		if ur == color.White {
+			mask |= 1 << 1
+		}
+		if ll == color.White {
+			mask |= 1 << 2
+		}
+		if lr == color.White {
+			mask |= 1 << 3
+		}
+		s.Put(x, row, palette.QuadrantGlyph(mask), st)
+		return
+	}
+	ch, bg, fg := palette.QuadrantBlockCellBG(ul, ur, ll, lr, termBG)
+	s.Put(x, row, ch, st.Background(bg).Foreground(fg))
+}
+
+func putHalfCell(s cellSink, x, row int, bg, fg color.Color, mode palette.ColorMode) {
+	const (
+		lowerHalfBlock = "▄"
+		upperHalfBlock = "▀"
+	)
+	st := tcell.StyleDefault
+	if mode == palette.ModeMono {
+		topOn := bg == color.White
+		botOn := fg == color.White
+		ch := " "
+		switch {
+		case topOn && botOn:
+			ch = "█"
+		case topOn:
+			ch = "▀"
+		case botOn:
+			ch = "▄"
+		}
+		s.Put(x, row, ch, st)
+		return
+	}
+	if bg == color.Default && fg == color.Default {
+		s.Put(x, row, " ", st.Background(color.Default).Foreground(color.Default))
+	} else if fg == color.Default {
+		// Keep color.Default in the bg slot (SGR 49) by flipping to an upper half-block.
+		s.Put(x, row, upperHalfBlock, st.Background(color.Default).Foreground(bg))
+	} else {
+		s.Put(x, row, lowerHalfBlock, st.Background(bg).Foreground(fg))
+	}
+}
+
 func renderFractalCellsDirty(s cellSink, buf *fractal.FrameBuffer, shading ShadingState, layer *fractalLayer, dirtyBlocks []bool, dirtyW, dirtyH int) int {
 	sw, sh := s.Size()
 	if sw <= 0 || sh <= 0 {
@@ -546,11 +640,6 @@ func renderFractalCellsDirty(s cellSink, buf *fractal.FrameBuffer, shading Shadi
 	}
 	sx, sy := shading.GlyphMode.SubpixelScale()
 
-	const (
-		lowerHalfBlock = "▄"
-		upperHalfBlock = "▀"
-	)
-	st := tcell.StyleDefault
 	pal := palette.At(shading.PaletteIdx)
 	userScale := shading.ColorScale
 	if shading.AutoColorScale > 0 {
@@ -598,18 +687,7 @@ func renderFractalCellsDirty(s cellSink, buf *fractal.FrameBuffer, shading Shadi
 							sampleAt(x0, y2), sampleAt(x1, y2),
 							sampleAt(x0, y3), sampleAt(x1, y3),
 						}
-						if shading.ColorMode == palette.ModeMono {
-							var mask rune
-							for k, c := range cs {
-								if c == color.White {
-									mask |= palette.BrailleDotBits[k]
-								}
-							}
-							s.Put(x, row, palette.BrailleGlyph(int(mask)), st)
-							continue
-						}
-						ch, bg, fg := palette.BrailleBlockCellBG(cs, shading.Background)
-						s.Put(x, row, ch, st.Background(bg).Foreground(fg))
+						putBrailleCell(s, x, row, cs, shading.ColorMode, shading.Background)
 					}
 				}
 			case palette.GlyphQuad:
@@ -621,29 +699,7 @@ func renderFractalCellsDirty(s cellSink, buf *fractal.FrameBuffer, shading Shadi
 							putMonoQuadCell(s, buf, x, row, leftX, rightX, topY, botY, layer.monoOffX, layer.monoOffY, mLo, mInv, shading.Invert)
 							continue
 						}
-						ul := sampleAt(leftX, topY)
-						ur := sampleAt(rightX, topY)
-						ll := sampleAt(leftX, botY)
-						lr := sampleAt(rightX, botY)
-						if shading.ColorMode == palette.ModeMono {
-							mask := 0
-							if ul == color.White {
-								mask |= 1 << 0
-							}
-							if ur == color.White {
-								mask |= 1 << 1
-							}
-							if ll == color.White {
-								mask |= 1 << 2
-							}
-							if lr == color.White {
-								mask |= 1 << 3
-							}
-							s.Put(x, row, palette.QuadrantGlyph(mask), st)
-							continue
-						}
-						ch, bg, fg := palette.QuadrantBlockCellBG(ul, ur, ll, lr, shading.Background)
-						s.Put(x, row, ch, st.Background(bg).Foreground(fg))
+						putQuadCell(s, x, row, sampleAt(leftX, topY), sampleAt(rightX, topY), sampleAt(leftX, botY), sampleAt(rightX, botY), shading.ColorMode, shading.Background)
 					}
 				}
 			default:
@@ -654,30 +710,7 @@ func renderFractalCellsDirty(s cellSink, buf *fractal.FrameBuffer, shading Shadi
 							putMonoHalfCell(s, buf, x, row, x, topY, botY, layer.monoOffX, layer.monoOffY, mLo, mInv, shading.Invert)
 							continue
 						}
-						bg := sampleAt(x, topY)
-						fg := sampleAt(x, botY)
-						if shading.ColorMode == palette.ModeMono {
-							topOn := bg == color.White
-							botOn := fg == color.White
-							ch := " "
-							switch {
-							case topOn && botOn:
-								ch = "█"
-							case topOn:
-								ch = "▀"
-							case botOn:
-								ch = "▄"
-							}
-							s.Put(x, row, ch, st)
-							continue
-						}
-						if bg == color.Default && fg == color.Default {
-							s.Put(x, row, " ", st.Background(color.Default).Foreground(color.Default))
-						} else if fg == color.Default {
-							s.Put(x, row, upperHalfBlock, st.Background(color.Default).Foreground(bg))
-						} else {
-							s.Put(x, row, lowerHalfBlock, st.Background(bg).Foreground(fg))
-						}
+						putHalfCell(s, x, row, sampleAt(x, topY), sampleAt(x, botY), shading.ColorMode)
 					}
 				}
 			}
@@ -699,10 +732,6 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 	// Clear any cell locks left over from a previous wide-glyph frame.
 	s.LockRegion(0, 0, sw, sh, false)
 
-	const (
-		lowerHalfBlock = "▄" // U+2584 Lower half block
-		upperHalfBlock = "▀" // U+2580 Upper half block
-	)
 	st := tcell.StyleDefault
 	pal := palette.At(shading.PaletteIdx)
 	userScale := shading.ColorScale
@@ -719,14 +748,6 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 	if shading.ColorMode == palette.ModeMono && !shading.GlyphMode.IsRamp() && shading.DitherMode == palette.DitherBayer {
 		monoLo, monoHi, _ = buf.LogEscapeRange()
 		mLo, mInv = monoRangeScale(buf, monoLo, monoHi)
-	}
-
-	putStyled := func(x, row int, ch string, bg, fg color.Color) {
-		if shading.ColorMode == palette.ModeMono {
-			s.Put(x, row, ch, st)
-			return
-		}
-		s.Put(x, row, ch, st.Background(bg).Foreground(fg))
 	}
 
 	sampleAt := func(bx, by int) color.Color {
@@ -803,12 +824,8 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 						continue
 					}
 					bg, fg, frac := pal.PairForSmooth(v, shading.ColorMode, effScale)
-					if shading.Invert {
-						bg, fg = fg, bg
-						frac = 1.0 - frac
-					}
 					mixCh, swap := palette.MixRampCell(frac, ramp, rampUseAttrs)
-					if swap {
+					if swap != shading.Invert {
 						bg, fg = fg, bg
 					}
 					putRampCell(x, row, mixCh, st.Background(bg).Foreground(fg))
@@ -869,38 +886,7 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 					sampleAt(x0, y2), sampleAt(x1, y2),
 					sampleAt(x0, y3), sampleAt(x1, y3),
 				}
-				if shading.ColorMode != palette.ModeTrueColor {
-					var mask rune
-					fg := color.Default
-					bestCount := 0
-					for k, c := range cs {
-						if shading.ColorMode == palette.ModeMono {
-							if c == color.White {
-								mask |= palette.BrailleDotBits[k]
-							}
-							continue
-						}
-						if c == color.Default {
-							continue
-						}
-						mask |= palette.BrailleDotBits[k]
-						count := 0
-						for _, other := range cs {
-							if other == c {
-								count++
-							}
-						}
-						if count > bestCount {
-							bestCount = count
-							fg = c
-						}
-					}
-					ch := palette.BrailleGlyph(int(mask))
-					putStyled(x, row, ch, color.Default, fg)
-					continue
-				}
-				ch, bg, fg := palette.BrailleBlockCellBG(cs, shading.Background)
-				putStyled(x, row, ch, bg, fg)
+				putBrailleCell(s, x, row, cs, shading.ColorMode, shading.Background)
 			}
 		}
 	case shading.GlyphMode.IsQuadrant():
@@ -916,29 +902,7 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 					putMonoQuadCell(s, buf, x, row, leftX, rightX, topY, botY, offX, offY, mLo, mInv, shading.Invert)
 					continue
 				}
-				ul := sampleAt(leftX, topY)
-				ur := sampleAt(rightX, topY)
-				ll := sampleAt(leftX, botY)
-				lr := sampleAt(rightX, botY)
-				if shading.ColorMode == palette.ModeMono {
-					mask := 0
-					if ul == color.White {
-						mask |= 1 << 0
-					}
-					if ur == color.White {
-						mask |= 1 << 1
-					}
-					if ll == color.White {
-						mask |= 1 << 2
-					}
-					if lr == color.White {
-						mask |= 1 << 3
-					}
-					s.Put(x, row, palette.QuadrantGlyph(mask), st)
-					continue
-				}
-				ch, bg, fg := palette.QuadrantBlockCellBG(ul, ur, ll, lr, shading.Background)
-				putStyled(x, row, ch, bg, fg)
+				putQuadCell(s, x, row, sampleAt(leftX, topY), sampleAt(rightX, topY), sampleAt(leftX, botY), sampleAt(rightX, botY), shading.ColorMode, shading.Background)
 			}
 		}
 	default:
@@ -954,31 +918,7 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 					putMonoHalfCell(s, buf, x, row, bx, topY, botY, offX, offY, mLo, mInv, shading.Invert)
 					continue
 				}
-				bg := sampleAt(bx, topY)
-				fg := sampleAt(bx, botY)
-				if shading.ColorMode == palette.ModeMono {
-					topOn := bg == color.White
-					botOn := fg == color.White
-					ch := " "
-					switch {
-					case topOn && botOn:
-						ch = "█"
-					case topOn:
-						ch = "▀"
-					case botOn:
-						ch = "▄"
-					}
-					s.Put(x, row, ch, st)
-					continue
-				}
-				if bg == color.Default && fg == color.Default {
-					putStyled(x, row, " ", color.Default, color.Default)
-				} else if fg == color.Default {
-					// Keep color.Default in the bg slot (SGR 49) by flipping to an upper half-block.
-					putStyled(x, row, upperHalfBlock, color.Default, bg)
-				} else {
-					putStyled(x, row, lowerHalfBlock, bg, fg)
-				}
+				putHalfCell(s, x, row, sampleAt(bx, topY), sampleAt(bx, botY), shading.ColorMode)
 			}
 		}
 	}

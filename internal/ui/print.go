@@ -112,7 +112,7 @@ func Print(w io.Writer, opts config.Options, cols, rows int, detected palette.Te
 		fractal.RefineBuffer(buf, nil, nil)
 	}
 	app.UpdateAutoColorScale(snap.Generation, buf)
-	if caps.ColorMode == palette.ModeTrueColor && !snap.Overlay.GlyphMode.IsRamp() && snap.Overlay.GlyphMode != palette.GlyphBraille {
+	if caps.ColorMode == palette.ModeTrueColor && !palette.At(snap.Overlay.PaletteIdx).IsDiscrete() && !snap.Overlay.GlyphMode.IsRamp() && snap.Overlay.GlyphMode != palette.GlyphBraille {
 		fractal.SupersampleEdges(buf, runtime.NumCPU(), nil, nil)
 	}
 
