@@ -142,7 +142,7 @@ func TestParseFlags(t *testing.T) {
 		{"--zoom", "Inf"},
 		{"--iter", "-10"},
 		{"--iter", "9"},
-		{"--iter", "100000"},
+		{"--iter", "100001"},
 		{"--aspect", "0.1"},
 		{"--aspect", "1.5"},
 		{"--aspect", "NaN"},

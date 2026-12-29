@@ -347,11 +347,11 @@ func TestAdaptiveMaxIter(t *testing.T) {
 		t.Fatalf("expected higher resolution to increase maxIter: hiRes=%d <= base=%d", hiRes, baseIter)
 	}
 
-	// Zoomed far out clamps to the floor; the deepest zoom clamps to the cap.
+	// Zoomed far out clamps to the floor; extreme zoom + resolution clamps to the cap.
 	if got := BaseMaxIter(NewViewport(-5e5, 5e5, -5e5, 5e5), 80, 48); got != MinMaxIter {
 		t.Fatalf("far zoom-out: maxIter=%d, want %d", got, MinMaxIter)
 	}
-	if got := BaseMaxIter(NewViewportCenter(DDFromFloat(-0.7436), DDFromFloat(0.1318), MinViewportSpan, MinViewportSpan), 80, 48); got != MaxMaxIter {
+	if got := BaseMaxIter(NewViewportCenter(DDFromFloat(-0.7436), DDFromFloat(0.1318), MinViewportSpan, MinViewportSpan), 10000, 10000); got != MaxMaxIter {
 		t.Fatalf("max zoom: maxIter=%d, want %d", got, MaxMaxIter)
 	}
 }

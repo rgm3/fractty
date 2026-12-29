@@ -15,7 +15,7 @@ const (
 	DefaultMaxIter = 500
 	MinMaxIter     = 200
 	MinManualIter  = 10
-	MaxMaxIter     = 50000
+	MaxMaxIter     = 100000
 
 	// Reference 80x24 terminal (48 half-block pixel rows) used to normalize
 	// effective resolution in PixelDepth.
