@@ -15,6 +15,9 @@ run][ken_shirriff]:
 
 # 2015 IBM 1401 (132x60 fanfold page, 24 iterations)
 ./fractty --center -0.75,0 --zoom 1.15 --iter 24 --aspect 0.60 --glyphs "[ X]" --color mono --print 132x60
+
+# Classic DOS / GameBoy nostalgia (CP437 smileys, sun, and diamond)
+./fractty --palette gameboy --glyphs "[ .·•◦*♦☺☼☻]" --print 80x23
 ```
 
 ```text
@@ -33,27 +36,23 @@ run][ken_shirriff]:
 
 *(25×11 preview of the Brooks & Matelski set.)*
 
-## Hearts
+## Emoji
 
 ```sh
 # Full color-gradient hearts
 ./fractty --glyphs "[🖤🩶🩷💗💖💘❤️🧡💛💚🩵💙💜🤎🤍]" --color mono --print 80x23
 
-# Pink/red heart burst (space = empty interior)
-./fractty --glyphs "[ 🩷❤️💗💖💘]" --print 80x23
-
-# Binary heart mask
-./fractty --glyphs "[ ❤️]" --print 80x23
-```
-
-## Skin-Tone Variants
-
-```sh
-# Sparse-to-dense hand gestures (light -> dark)
+# Skin tone variants - sparse-to-dense hand gestures (light -> dark)
 ./fractty --glyphs "[ 🤏🏻👆🏻👌🏼✌🏼👍🏽✋🏾✊🏿]" --print 80x23
 
-# Sparse-to-dense hand gestures (dark -> light)
-./fractty --glyphs "[ 🤏🏿👆🏿✌🏾👌🏾👍🏽✋🏼✊🏻🫶🏻]" --print 80x23
+# Moon phases (filled bulb)
+./fractty --glyphs "[🌑🌒🌓🌔🌕]" --invert --print 80x23
+
+# Full-spectrum squares
+./fractty --glyphs "[⬛🟫🟥🟧🟨🟩🟦🟪⬜]" --print 80x23
+
+# Forest & growth
+./fractty --glyphs "[ .🌱🐛🫒🐢🌵🌿☘️🍀🌴🌲🌳🍏🥬🟢]" --invert --palette Emerald --print 80x23
 ```
 
 ## Shaded Unicode & Dither Textures
@@ -65,9 +64,6 @@ run][ken_shirriff]:
 # Crosshatch / diagonal engraving
 ./fractty --glyphs "[ ╱╳╬█]" --print 80x23
 
-# Braille density ramp (filled bulb)
-./fractty --glyphs "[⠀⠁⠃⠇⠏⠟⠿⣿]" --invert --print 80x23
-
 # Box-drawing wireframes
 ./fractty --glyphs "[ ·┈─═╋╬█]" --print 80x23
 ```
@@ -75,65 +71,38 @@ run][ken_shirriff]:
 ## Geometric & Symbol Examples
 
 ```sh
+# Astronomy / sparkles
+./fractty --glyphs "[ ·˙°∘*✧✦✶✷✸✹✺✻✼]" --invert --print 80x23
+
 # Concentric dots / bubbles
 ./fractty --glyphs "[ ·•◦○◎●]" --print 80x23
 
 # Square fills
 ./fractty --glyphs "[ ▫▪◻◼■]" --print 80x23
 
-# Choppy halftone edges
-./fractty --glyphs "[ ▖▚▜█]" --print 80x23
-
 # Signal / bar meter
 ./fractty --glyphs "[ ▁▂▃▄▅▆▇█]" --print 80x23
-
-# Playing card suits (hollow -> emoji solid)
-./fractty --glyphs "[ ♢♡♧♤♦️♥️♣️♠️]" --print 80x23
 ```
 
-## Thematic & Chaotic
+## International
 
 ```sh
-# Astronomy / sparkles
-./fractty --glyphs "[ ·˙°∘*✧✦✶✷✸✹✺✻✼]" --invert --print 80x23
-
-# Music notes
-./fractty --glyphs "[ ♭♮♯♩♪♫♬]" --print 80x23
-
-# Currency
-./fractty --glyphs "[ .¢¤₺£€$¥₽₹₱₪₴₩]" --print 80x23
-
-# Moon phases (filled bulb)
-./fractty --glyphs "[🌑🌒🌓🌔🌕]" --invert --print 80x23
-
-# Full-spectrum squares
-./fractty --glyphs "[⬛🟫🟥🟧🟨🟩🟦🟪⬜]" --print 80x23
-
-# Full-spectrum circles
-./fractty --glyphs "[⚫🟤🔴🟠🟡🟢🔵🟣⚪]" --print 80x23
-
-# Forest & growth
-./fractty --glyphs "[ .🌱🌵🌿☘️🍀🌴🌲🌳🍏🥬🟢]" --invert --palette Emerald --print 80x23
-```
-
-## Hanzi
-
-```sh
-# Stroke density
+# Hanzi stroke density
 ./fractty --glyphs "[　丶一二三十口日月中木田目晶黑龘]" --print 80x23
 
-# Nature & elements
+# Hanzi nature & elements
 ./fractty --glyphs "[空水山木火金石雨風花森黑雷]" --print 80x23
+
+# European scripts (Latin diacritics + Greek + Cyrillic)
+./fractty --glyphs "[ ·,´:¡iìıíîïéèêëñçøåæßαβγδλμξπσΦΨΩгжзклмнпрфхцчшщыюяДЖЩ]" --print 80x23
 ```
 
-## Large Multilingual Ramps
+## Unicode & Width Stress Test
 
 ```sh
-# Narrow 1-column mix: Latin + Greek + Cyrillic
-./fractty --glyphs "[ .·,´^:;¡i\!ıΙιіІгΓсСѵѴοОоаАеЕкКтТпПнНрРмМвВзЗфФхХдДжЖшШщЩыЫюЮяЯθΘΦΨΩДЖЩ]" --print 80x23
-
-# Mixed-width: ASCII + Greek + Cyrillic + Hanzi + blocks + emoji
-./fractty --glyphs "[ .·:一αβг口λЖ日шΦ月ψΨ田ΩДЖ森晶黑░▒▓█🌱🌿🌳🌲🌑🌒🌓🌔🌕❤️🔥]" --print 80x23
+# Mixed-width + grapheme clusters: ASCII, combining mark, Greek, Cyrillic,
+# Hanzi, blocks, emoji, VS16, skin tone, ZWJ, and flag
+./fractty --glyphs "[ .·:éαβг口λЖ日шΦ月ψΨ田ΩДЖ森晶黑░▒▓█🌱🌿🌳🌲🌑🌒🌓🌔🌕❤️👍🏽👩‍💻🇺🇸🔥]" --print 80x23
 ```
 
 [brooks_matelski]: https://en.wikipedia.org/wiki/Mandelbrot_set#History
