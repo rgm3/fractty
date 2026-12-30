@@ -141,60 +141,84 @@ func pixelColor(buf *fractal.FrameBuffer, i, x, y, offX, offY int, monoLo, monoH
 		}
 		return color.Black
 	}
+	invertBlock := shading.Invert && !shading.GlyphMode.IsRamp()
+	effShading := shading
+	if invertBlock {
+		effShading.Background = palette.RGB{
+			R: 255 - shading.Background.R,
+			G: 255 - shading.Background.G,
+			B: 255 - shading.Background.B,
+		}
+	}
 	var c color.Color
 	switch {
+	case pal.IsMonotonic():
+		v := buf.Vals[i]
+		if buf.States[i] == fractal.PixelEmpty {
+			v = -1
+		}
+		shade := palette.EdgeShade(buf.Dists[i])
+		if shading.GlyphMode.IsRamp() {
+			shade = 1.0
+		}
+		scheme := shading.ColorScheme
+		if invertBlock {
+			if scheme == palette.SchemeLight {
+				scheme = palette.SchemeDark
+			} else {
+				scheme = palette.SchemeLight
+			}
+		}
+		return pal.ColorForSmoothMonotonic(v, shade, x+offX, y+offY, monoLo, monoHi, shading.DitherMode == palette.DitherBayer, shading.ColorMode, scheme)
 	case shading.ColorMode == palette.ModeTrueColor && pal.IsDiscrete():
 		if buf.States[i] == fractal.PixelEmpty {
-			c = color.Default
+			c = pal.InteriorColor(shading.ColorMode, shading.ColorScheme)
 		} else if shading.DitherMode == palette.DitherBayer {
 			shade := palette.EdgeShade(buf.Dists[i])
 			if shading.GlyphMode.IsRamp() {
 				shade = 1.0
 			}
-			c = pal.ColorForSmoothBayer(buf.Vals[i], shade, x+offX, y+offY, shading.ColorMode, scale, shading.Background)
+			c = pal.ColorForSmoothBayerScheme(buf.Vals[i], shade, x+offX, y+offY, shading.ColorMode, scale, effShading.Background, shading.ColorScheme)
 		} else {
-			c = pal.ColorForSmoothDiscrete(buf.Vals[i], scale)
+			c = pal.ColorForSmoothDiscreteScheme(buf.Vals[i], scale, shading.ColorScheme)
 		}
 	case shading.ColorMode == palette.ModeTrueColor:
-		c = bufferPixelColor(buf, i, x, y, pal, shading, scale)
+		c = bufferPixelColor(buf, i, x, y, pal, effShading, scale)
 	case buf.States[i] == fractal.PixelEmpty:
-		c = color.Default
+		c = pal.InteriorColor(shading.ColorMode, shading.ColorScheme)
 	case shading.DitherMode == palette.DitherBayer:
 		shade := palette.EdgeShade(buf.Dists[i])
 		if shading.GlyphMode.IsRamp() {
 			shade = 1.0
 		}
-		c = pal.ColorForSmoothBayer(buf.Vals[i], shade, x+offX, y+offY, shading.ColorMode, scale, shading.Background)
+		c = pal.ColorForSmoothBayerScheme(buf.Vals[i], shade, x+offX, y+offY, shading.ColorMode, scale, effShading.Background, shading.ColorScheme)
 	default:
-		c = shadedPixelColor(buf.Vals[i], buf.Dists[i], buf.States[i], pal, shading.ColorMode, scale, shading.Background)
+		c = shadedPixelColor(buf.Vals[i], buf.Dists[i], buf.States[i], pal, shading.ColorMode, scale, effShading.Background)
 	}
-	if shading.Invert && !shading.GlyphMode.IsRamp() {
-		return invertColor(c, shading.ColorMode, shading.Background)
+	if invertBlock && c == color.Default {
+		return invertedInteriorColor(shading.ColorMode, shading.ColorScheme, effShading.Background)
 	}
 	return c
 }
 
-// invertColor flips brightness/polarity for non-ramp modes so the default
-// interior becomes contrasting bright/inverted. In truecolor it performs exact
-// RGB inversion (resolving color.Default against bg).
-func invertColor(c color.Color, mode palette.ColorMode, bg palette.RGB) color.Color {
-	if c == color.Default {
-		if mode == palette.ModeTrueColor {
-			return color.NewRGBColor(255-bg.R, 255-bg.G, 255-bg.B)
+// invertedInteriorColor returns the contrasting interior/edge fill color used
+// when Invert is active in non-ramp color modes, keeping escaped palette hues
+// intact while flipping figure-ground polarity.
+func invertedInteriorColor(mode palette.ColorMode, scheme palette.ColorScheme, invBG palette.RGB) color.Color {
+	switch mode {
+	case palette.ModeTrueColor:
+		return color.NewRGBColor(invBG.R, invBG.G, invBG.B)
+	case palette.Mode256:
+		if scheme == palette.SchemeLight {
+			return color.PaletteColor(16)
+		}
+		return color.PaletteColor(231)
+	default:
+		if scheme == palette.SchemeLight {
+			return color.Black
 		}
 		return color.White
 	}
-	if c == color.Black {
-		return color.White
-	}
-	if c == color.White {
-		return color.Black
-	}
-	if mode == palette.ModeTrueColor {
-		r, g, b := c.RGB()
-		return color.NewRGBColor(255-r, 255-g, 255-b)
-	}
-	return c
 }
 
 func (s ShadingState) wideRamp() int {
@@ -215,17 +239,18 @@ type cachedCell struct {
 // overlay-only updates (help, bookmarks, HUD, status pills, box-zoom marquee)
 // can blit and composite overlays with zero subpixel resampling.
 type fractalLayer struct {
-	w, h      int
-	wideRamp  int
-	colorMode palette.ColorMode
-	termBG    palette.RGB
-	monoLo    float64
-	monoHi    float64
-	monoOffX  int
-	monoOffY  int
-	cells     []cachedCell
-	valid     bool
-	lastSel   SelectionBox
+	w, h        int
+	wideRamp    int
+	colorMode   palette.ColorMode
+	colorScheme palette.ColorScheme
+	termBG      palette.RGB
+	monoLo      float64
+	monoHi      float64
+	monoOffX    int
+	monoOffY    int
+	cells       []cachedCell
+	valid       bool
+	lastSel     SelectionBox
 }
 
 func (l *fractalLayer) resize(w, h int) {
@@ -339,9 +364,9 @@ func presentSelectionDelta(s tcell.Screen, layer *fractalLayer, chrome ChromeSta
 		drawSelectionBox(s, chrome.Selection, layer.wideRamp, layer.colorMode, layer.termBG)
 	}
 	if chrome.Status != "" {
-		drawStatusPill(s, chrome.Status, layer.wideRamp, overlayThemeForMode(layer.colorMode))
+		drawStatusPill(s, chrome.Status, layer.wideRamp, overlayThemeForMode(layer.colorMode, layer.colorScheme))
 	} else if chrome.HUD != "" {
-		drawStatusPill(s, chrome.HUD, layer.wideRamp, overlayThemeForMode(layer.colorMode))
+		drawStatusPill(s, chrome.HUD, layer.wideRamp, overlayThemeForMode(layer.colorMode, layer.colorScheme))
 	}
 	layer.lastSel = chrome.Selection
 	s.Show()
@@ -504,6 +529,7 @@ func renderFractalLayerCells(s tcell.Screen, layer *fractalLayer, buf *fractal.F
 	}
 	layer.wideRamp = wideRamp
 	layer.colorMode = shading.ColorMode
+	layer.colorScheme = shading.ColorScheme
 	layer.termBG = shading.Background
 	layer.monoLo, layer.monoHi = mc.lo, mc.hi
 	layer.monoOffX, layer.monoOffY = mc.offX, mc.offY
@@ -640,7 +666,7 @@ func renderFractalCellsDirty(s cellSink, buf *fractal.FrameBuffer, shading Shadi
 	}
 	sx, sy := shading.GlyphMode.SubpixelScale()
 
-	pal := palette.At(shading.PaletteIdx)
+	pal := palette.At(shading.PaletteIdx).WithReversed(shading.ReversePalette)
 	userScale := shading.ColorScale
 	if shading.AutoColorScale > 0 {
 		userScale *= shading.AutoColorScale
@@ -733,7 +759,7 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 	s.LockRegion(0, 0, sw, sh, false)
 
 	st := tcell.StyleDefault
-	pal := palette.At(shading.PaletteIdx)
+	pal := palette.At(shading.PaletteIdx).WithReversed(shading.ReversePalette)
 	userScale := shading.ColorScale
 	if shading.AutoColorScale > 0 {
 		userScale *= shading.AutoColorScale
@@ -745,7 +771,7 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 		offX, offY = worldBayerOffset(buf.VP, buf.W, buf.H)
 	}
 	var monoLo, monoHi, mLo, mInv float64
-	if shading.ColorMode == palette.ModeMono && !shading.GlyphMode.IsRamp() && shading.DitherMode == palette.DitherBayer {
+	if (shading.ColorMode == palette.ModeMono && !shading.GlyphMode.IsRamp() && shading.DitherMode == palette.DitherBayer) || pal.IsMonotonic() {
 		monoLo, monoHi, _ = buf.LogEscapeRange()
 		mLo, mInv = monoRangeScale(buf, monoLo, monoHi)
 	}
@@ -769,7 +795,13 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 		}
 		wideRamp = cellWidth
 		rampLo, rampHi, _ := buf.LogEscapeRange()
-		const fineDimBG = 0.20
+		fineDimBG := 0.20
+		if shading.ColorScheme == palette.SchemeLight {
+			// A 20% sRGB step down from a light background is much larger
+			// perceptually (gamma ~2.2) than 20% up from black; use a softer
+			// tint on light themes so cells keep crisp glyph contrast.
+			fineDimBG = 0.07
+		}
 		rampUseAttrs := shading.UseAttrs && cellWidth == 1
 		isTrueColor := shading.ColorMode == palette.ModeTrueColor
 		putRampCell := func(x, row int, ch string, cellSt tcell.Style) {
@@ -816,8 +848,8 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 				isIndexed := shading.ColorMode == palette.Mode256 || shading.ColorMode == palette.Mode16 || (shading.ColorMode == palette.ModeTrueColor && pal.IsDiscrete())
 				if isIndexed && shading.DitherMode == palette.DitherMix {
 					if v < 0 {
-						inBG := color.Default
-						if shading.Invert {
+						inBG := pal.InteriorColor(shading.ColorMode, shading.ColorScheme)
+						if inBG == color.Default && shading.Invert {
 							inBG = color.White
 						}
 						putRampCell(x, row, " ", st.Background(inBG))

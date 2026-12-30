@@ -115,13 +115,29 @@ const trueColorLUTSize = 4096
 // Palette defines a smooth fractal color scheme across truecolor, 256-color,
 // and 16-color terminals.
 type Palette struct {
-	Name     string
-	discrete bool // true for retro fixed-stop palettes (GameBoy, CGA, CRT, C64, PICO8)
-	stopsRGB []rgbStop
-	stopsHSV []hsvStop
-	ramp256  []int
-	ramp16   []color.Color
-	lut      *[trueColorLUTSize]rgbStop
+	Name           string
+	discrete       bool // true for retro fixed-stop palettes (GameBoy, CGA, CRT, C64, PICO8)
+	monotonic      bool // true to map log2(smooth+1) monotonically across [lo, hi] without cyclic wrap
+	opaqueInterior bool // true to fill interior/edges from ramp endpoints instead of color.Default
+	stopsRGB       []rgbStop
+	lightStopsRGB  []rgbStop // optional light-mode stop variant for discrete palettes
+	reversed       bool      // true when palette stop order is flipped at runtime (v/V)
+	stopsHSV       []hsvStop
+	ramp256        []int
+	ramp16         []color.Color
+	lut            *[trueColorLUTSize]rgbStop
+}
+
+// IsMonotonic reports whether p maps escape counts monotonically across the
+// frame's log range instead of wrapping cyclically.
+func (p Palette) IsMonotonic() bool {
+	return p.monotonic
+}
+
+// WithReversed returns a copy of p with its stop order flipped when rev is true.
+func (p Palette) WithReversed(rev bool) Palette {
+	p.reversed = rev
+	return p
 }
 
 // IsDiscrete reports whether p uses fixed discrete color stops (enabling
@@ -244,22 +260,22 @@ var allPalettes = []Palette{
 	{
 		Name: "ANSI16",
 		stopsRGB: []rgbStop{
-			{0, 0, 128},    // Navy
-			{0, 0, 255},    // Blue
-			{0, 128, 128},  // Teal
-			{0, 255, 255},  // Aqua
-			{0, 128, 0},    // Green
-			{0, 255, 0},    // Lime
-			{255, 255, 0},  // Yellow
-			{255, 255, 255},// White
-			{192, 192, 192},// Silver
-			{128, 128, 128},// Gray
-			{128, 128, 0},  // Olive
-			{255, 0, 0},    // Red
-			{128, 0, 0},    // Maroon
-			{255, 0, 255},  // Fuchsia
-			{128, 0, 128},  // Purple
-			{0, 0, 128},    // wrap to Navy
+			{0, 0, 128},     // Navy
+			{0, 0, 255},     // Blue
+			{0, 128, 128},   // Teal
+			{0, 255, 255},   // Aqua
+			{0, 128, 0},     // Green
+			{0, 255, 0},     // Lime
+			{255, 255, 0},   // Yellow
+			{255, 255, 255}, // White
+			{192, 192, 192}, // Silver
+			{128, 128, 128}, // Gray
+			{128, 128, 0},   // Olive
+			{255, 0, 0},     // Red
+			{128, 0, 0},     // Maroon
+			{255, 0, 255},   // Fuchsia
+			{128, 0, 128},   // Purple
+			{0, 0, 128},     // wrap to Navy
 		},
 		ramp256: []int{18, 21, 30, 51, 28, 46, 226, 231, 250, 244, 100, 196, 88, 201, 90},
 		// All 15 non-black ANSI colors; Black is reserved for interior and edge shading
@@ -273,15 +289,17 @@ var allPalettes = []Palette{
 	},
 	// Classic discrete retro palettes (ditherable even in truecolor).
 	{
-		Name:     "GameBoy",
-		discrete: true,
+		Name:           "GameBoy",
+		discrete:       true,
+		monotonic:      true,
+		opaqueInterior: true,
 		stopsRGB: []rgbStop{
-			{15, 56, 15},   // #0f380f darkest
-			{48, 98, 48},   // #306230 dark
+			{155, 188, 15}, // #9bbc0f lightest (outer field / light interior)
 			{139, 172, 15}, // #8bac0f light
-			{155, 188, 15}, // #9bbc0f lightest
+			{48, 98, 48},   // #306230 dark
+			{15, 56, 15},   // #0f380f darkest (halo / dark interior)
 		},
-		ramp16: []color.Color{color.Black, color.Green, color.Olive, color.Lime},
+		ramp16: []color.Color{color.Lime, color.Olive, color.Green, color.Black},
 	},
 	{
 		Name:     "CGA",
@@ -291,6 +309,12 @@ var allPalettes = []Palette{
 			{85, 255, 255},  // #55ffff cyan
 			{255, 85, 255},  // #ff55ff magenta
 			{255, 255, 255}, // #ffffff white
+		},
+		lightStopsRGB: []rgbStop{
+			{245, 245, 245}, // #f5f5f5 paper white
+			{0, 152, 168},   // #0098a8 deep cyan
+			{168, 0, 140},   // #a8008c deep magenta
+			{20, 20, 28},    // #14141c ink black
 		},
 		ramp16: []color.Color{color.Black, color.Aqua, color.Fuchsia, color.White},
 	},
@@ -303,6 +327,12 @@ var allPalettes = []Palette{
 			{200, 109, 0}, // #c86d00
 			{255, 176, 0}, // #ffb000
 		},
+		lightStopsRGB: []rgbStop{
+			{250, 240, 218}, // #faf0da warm parchment
+			{218, 154, 48},  // #da9a30 amber
+			{156, 82, 0},    // #9c5200 burnt sienna
+			{58, 26, 0},     // #3a1a00 espresso ink
+		},
 		ramp16: []color.Color{color.Black, color.Maroon, color.Olive, color.Yellow},
 	},
 	{
@@ -313,6 +343,12 @@ var allPalettes = []Palette{
 			{0, 90, 0},    // #005a00
 			{24, 184, 24}, // #18b818
 			{51, 255, 51}, // #33ff33
+		},
+		lightStopsRGB: []rgbStop{
+			{232, 245, 232}, // #e8f5e8 mint paper
+			{104, 178, 104}, // #68b268 sage
+			{26, 120, 42},   // #1a782a forest
+			{8, 48, 14},     // #08300e deep pine ink
 		},
 		ramp16: []color.Color{color.Black, color.Green, color.Teal, color.Lime},
 	},
@@ -336,6 +372,24 @@ var allPalettes = []Palette{
 			{158, 158, 158}, // Light Grey
 			{108, 94, 181},  // Light Blue
 			{255, 255, 255}, // White
+		},
+		lightStopsRGB: []rgbStop{
+			{242, 240, 232}, // Paper White
+			{196, 196, 192}, // Light Grey
+			{148, 194, 132}, // Soft Green
+			{176, 186, 102}, // Muted Yellow
+			{104, 154, 168}, // Cyan
+			{120, 108, 182}, // Periwinkle
+			{154, 103, 89},  // Dusty Red
+			{132, 132, 132}, // Grey
+			{111, 79, 37},   // Orange-Brown
+			{82, 126, 62},   // Moss Green
+			{104, 55, 43},   // Brick Red
+			{96, 52, 118},   // Plum
+			{62, 50, 148},   // Deep Blue
+			{67, 57, 0},     // Dark Brown
+			{58, 58, 58},    // Charcoal
+			{20, 20, 22},    // Ink Black
 		},
 		ramp16: []color.Color{
 			color.Black, color.Gray, color.Purple, color.Navy,
@@ -364,6 +418,24 @@ var allPalettes = []Palette{
 			{131, 118, 156}, // Lavender
 			{255, 119, 168}, // Pink
 			{255, 204, 170}, // Peach
+		},
+		lightStopsRGB: []rgbStop{
+			{255, 241, 232}, // Warm White
+			{244, 198, 168}, // Peach
+			{216, 208, 196}, // Light Grey
+			{224, 188, 32},  // Warm Yellow
+			{228, 128, 158}, // Rose
+			{218, 134, 22},  // Amber
+			{131, 118, 156}, // Lavender
+			{34, 146, 212},  // Sky Blue
+			{24, 176, 72},   // Bright Green
+			{214, 22, 74},   // Crimson
+			{171, 82, 54},   // Brown
+			{0, 118, 72},    // Deep Green
+			{95, 87, 79},    // Dark Grey
+			{114, 34, 76},   // Dark Purple
+			{29, 43, 83},    // Dark Blue
+			{18, 18, 24},    // Ink Black
 		},
 		ramp16: []color.Color{
 			color.Black, color.Navy, color.Purple, color.Green,
@@ -678,6 +750,12 @@ func (p Palette) ColorForSmoothShaded(smooth float32, shade float64, mode ColorM
 		return color.Default
 	}
 	t := smoothToT(smooth, colorScale)
+	if p.reversed {
+		t = 1.0 - t
+		if t >= 1.0 {
+			t = 0
+		}
+	}
 
 	switch mode {
 	case ModeTrueColor:
@@ -712,7 +790,14 @@ func (p Palette) rgbForSmooth(smooth float32, colorScale float64) (int32, int32,
 	if smooth < 0 {
 		return 0, 0, 0
 	}
-	return p.sampleTrueColor(smoothToT(smooth, colorScale))
+	t := smoothToT(smooth, colorScale)
+	if p.reversed {
+		t = 1.0 - t
+		if t >= 1.0 {
+			t = 0
+		}
+	}
+	return p.sampleTrueColor(t)
 }
 
 // dimRGBToward blends an RGB color toward bg: shade 1 keeps the color, shade 0

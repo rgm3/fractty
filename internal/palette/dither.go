@@ -275,7 +275,7 @@ const (
 // AttrNone. When useAttrs is true on ramps of 3+ glyphs, it adds SGR Dim/Bold:
 //   - Non-truecolor (mono/16/256): Dim (dark end) -> Normal (midtones) -> Bold (dense top end).
 //   - Truecolor: Normal -> Bold (dense top end), skipping Dim since 24-bit RGB
-//     + fineDimBG already handle dark shading.
+//   - fineDimBG already handle dark shading.
 func RampCellRange(smooth float32, maxIter int, lo, hi float64, ramp []string, invert, useAttrs, trueColor bool) (string, CellAttr) {
 	if len(ramp) == 0 {
 		ramp = DefaultASCIIRamp
@@ -512,35 +512,154 @@ func (p Palette) rampLen(mode ColorMode) int {
 // ColorForSmoothDiscrete returns the floor-quantized exact RGB stop of a
 // discrete retro palette (no dithering, no interpolation).
 func (p Palette) ColorForSmoothDiscrete(smooth float32, colorScale float64) color.Color {
-	if smooth < 0 {
+	return p.ColorForSmoothDiscreteScheme(smooth, colorScale, SchemeUnknown)
+}
+
+// monotonicEndpoints reports whether a monotonic/opaque-interior palette
+// should invert its stop order for scheme, along with the resolved interior
+// and edge-dither colors. Palettes with opaqueInterior derive interior from
+// the outer-field endpoint and edge from the boundary-halo endpoint so dark
+// and light terminals mirror each other without per-palette color pointers.
+func (p Palette) monotonicEndpoints(mode ColorMode, scheme ColorScheme) (invert bool, interior, edge color.Color) {
+	invert = scheme != SchemeLight
+	if p.reversed {
+		invert = !invert
+	}
+	if !p.opaqueInterior {
+		return invert, color.Default, color.Default
+	}
+	n := p.rampLen(mode)
+	if n == 0 {
+		return invert, color.Default, color.Default
+	}
+	firstIdx, lastIdx := 0, n-1
+	if invert {
+		firstIdx, lastIdx = lastIdx, firstIdx
+	}
+	return invert, p.rampColorAt(firstIdx, mode), p.rampColorAt(lastIdx, mode)
+}
+
+// InteriorColor returns the color for in-set pixels of p in mode under scheme.
+// Most palettes return color.Default so the terminal background shows through;
+// palettes with opaqueInterior return their polarity-matched endpoint stop.
+func (p Palette) InteriorColor(mode ColorMode, scheme ColorScheme) color.Color {
+	if !p.opaqueInterior {
 		return color.Default
 	}
+	_, interior, _ := p.monotonicEndpoints(mode, scheme)
+	return interior
+}
+
+func (p Palette) paletteT(smooth float32, colorScale float64) float64 {
 	t := smoothToT(smooth, colorScale)
-	n := len(p.stopsRGB)
+	if p.reversed {
+		t = 1.0 - t
+		if t >= 1.0 {
+			t = 0
+		}
+	}
+	return t
+}
+
+// ColorForSmoothMonotonic maps a smooth escape value monotonically across
+// p's discrete stops using the frame's [lo, hi] log2(smooth+1) range with
+// optional 8x8 Bayer ordered dithering (no cyclic wrap).
+func (p Palette) ColorForSmoothMonotonic(smooth float32, shade float64, x, y int, lo, hi float64, dither bool, mode ColorMode, scheme ColorScheme) color.Color {
+	invert, interior, edge := p.monotonicEndpoints(mode, scheme)
+	if smooth < 0 {
+		return interior
+	}
+	if dither && shade < BayerThreshold(x+4, y+4) {
+		return edge
+	}
+	var t float64
+	if hi > lo {
+		t = (math.Log2(float64(smooth)+1.0) - lo) / (hi - lo)
+		t = min(max(t, 0.0), 1.0)
+	}
+	n := p.rampLen(mode)
+	if n <= 1 {
+		return p.rampColorAt(0, mode)
+	}
+	pos := t * float64(n-1)
+	i := int(math.Floor(pos))
+	if dither && i < n-1 && (pos-float64(i)) >= BayerThreshold(x, y) {
+		i++
+	}
+	if i >= n {
+		i = n - 1
+	}
+	if invert {
+		i = n - 1 - i
+	}
+	return p.rampColorAt(i, mode)
+}
+
+func (p Palette) discreteStopAt(idx, n int, scheme ColorScheme) color.Color {
+	i := ((idx % n) + n) % n
+	if scheme == SchemeLight && len(p.lightStopsRGB) > 0 {
+		s := p.lightStopsRGB[i]
+		return color.NewRGBColor(int32(s.r), int32(s.g), int32(s.b))
+	}
+	s := p.stopsRGB[i]
+	return color.NewRGBColor(int32(s.r), int32(s.g), int32(s.b))
+}
+
+func (p Palette) discreteStopLen(scheme ColorScheme) int {
+	if scheme == SchemeLight && len(p.lightStopsRGB) > 0 {
+		return len(p.lightStopsRGB)
+	}
+	return len(p.stopsRGB)
+}
+
+// ColorForSmoothDiscreteScheme maps a smooth escape value to a discrete RGB
+// stop, using the palette's light-mode stop variant when scheme is SchemeLight.
+func (p Palette) ColorForSmoothDiscreteScheme(smooth float32, colorScale float64, scheme ColorScheme) color.Color {
+	if smooth < 0 {
+		return p.InteriorColor(ModeTrueColor, scheme)
+	}
+	n := p.discreteStopLen(scheme)
 	if n == 0 {
 		return color.Default
 	}
+	t := p.paletteT(smooth, colorScale)
 	i := int(math.Floor(t*float64(n))) % n
-	s := p.stopsRGB[i]
-	return color.NewRGBColor(int32(s.r), int32(s.g), int32(s.b))
+	return p.discreteStopAt(i, n, scheme)
 }
 
 // ColorForSmoothBayer maps a smooth escape value to a discrete palette stop
 // using 8x8 Bayer ordered dithering at world-anchored subpixel coordinate (x, y).
 // On non-discrete ModeTrueColor palettes it falls back to ColorForSmoothShaded.
 func (p Palette) ColorForSmoothBayer(smooth float32, shade float64, x, y int, mode ColorMode, colorScale float64, bg RGB) color.Color {
+	return p.ColorForSmoothBayerScheme(smooth, shade, x, y, mode, colorScale, bg, SchemeUnknown)
+}
+
+// ColorForSmoothBayerScheme maps a smooth escape value to a discrete palette
+// stop with 8x8 Bayer ordered dithering, using light-mode stop variants on
+// truecolor light terminals when available.
+func (p Palette) ColorForSmoothBayerScheme(smooth float32, shade float64, x, y int, mode ColorMode, colorScale float64, bg RGB, scheme ColorScheme) color.Color {
 	if mode == ModeTrueColor && !p.discrete {
 		return p.ColorForSmoothShaded(smooth, shade, mode, colorScale, bg)
 	}
 	if smooth < 0 {
-		return color.Default
+		return p.InteriorColor(mode, scheme)
 	}
 	edgeThreshold := BayerThreshold(x+4, y+4)
 	if shade < edgeThreshold {
-		return color.Default
+		return p.InteriorColor(mode, scheme)
 	}
 	threshold := BayerThreshold(x, y)
-	t := smoothToT(smooth, colorScale)
+	t := p.paletteT(smooth, colorScale)
+	if mode == ModeTrueColor && p.discrete {
+		n := p.discreteStopLen(scheme)
+		pos := t * float64(n)
+		i := int(math.Floor(pos))
+		frac := pos - float64(i)
+		if frac >= threshold {
+			i++
+		}
+		return p.discreteStopAt(i, n, scheme)
+	}
 	n := p.rampLen(mode)
 	pos := t * float64(n)
 	i := int(math.Floor(pos))
@@ -559,7 +678,7 @@ func (p Palette) PairForSmooth(smooth float32, mode ColorMode, colorScale float6
 	if smooth < 0 {
 		return color.Default, color.Default, 0
 	}
-	t := smoothToT(smooth, colorScale)
+	t := p.paletteT(smooth, colorScale)
 	n := p.rampLen(mode)
 	pos := t * float64(n)
 	i := int(math.Floor(pos))

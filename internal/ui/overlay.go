@@ -47,17 +47,10 @@ var defaultOverlayTheme = overlayTheme{
 	scroll:    tcell.StyleDefault.Background(color.Black).Foreground(color.Yellow).Bold(true),
 }
 
-// overlayThemeForMode derives an overlayTheme for the active color mode.
-// Footer hint text uses a softer mid-gray on truecolor and 256-color terminals;
-// light-theme polarity can be added here once background polarity is tracked.
-func overlayThemeForMode(mode palette.ColorMode) overlayTheme {
-	t := defaultOverlayTheme
-	switch mode {
-	case palette.ModeTrueColor:
-		t.footer = tcell.StyleDefault.Background(color.Black).Foreground(color.NewRGBColor(128, 128, 128))
-	case palette.Mode256:
-		t.footer = tcell.StyleDefault.Background(color.Black).Foreground(color.PaletteColor(244))
-	case palette.ModeMono:
+// overlayThemeForMode derives an overlayTheme for the active color mode and
+// terminal color scheme.
+func overlayThemeForMode(mode palette.ColorMode, scheme palette.ColorScheme) overlayTheme {
+	if mode == palette.ModeMono {
 		base := tcell.StyleDefault
 		bold := tcell.StyleDefault.Bold(true)
 		dim := tcell.StyleDefault.Dim(true)
@@ -80,7 +73,92 @@ func overlayThemeForMode(mode palette.ColorMode) overlayTheme {
 			scroll:    bold,
 		}
 	}
+	if scheme == palette.SchemeLight {
+		return lightOverlayThemeForMode(mode)
+	}
+	t := defaultOverlayTheme
+	switch mode {
+	case palette.ModeTrueColor:
+		t.footer = tcell.StyleDefault.Background(color.Black).Foreground(color.NewRGBColor(128, 128, 128))
+	case palette.Mode256:
+		t.footer = tcell.StyleDefault.Background(color.Black).Foreground(color.PaletteColor(244))
+	}
 	return t
+}
+
+// lightOverlayThemeForMode builds a high-contrast overlay theme tuned for
+// light terminal backgrounds (e.g. Solarized Light). It uses color.Default as
+// the surface so overlays blend naturally with the user's light background and
+// replaces low-contrast yellow text with deep amber, teal, and navy accents.
+func lightOverlayThemeForMode(mode palette.ColorMode) overlayTheme {
+	bg := color.Default
+	var (
+		fgText   color.Color
+		fgMuted  color.Color
+		fgAccent color.Color
+		fgBorder color.Color
+		fgTitle  color.Color
+		selBG    color.Color
+		selFG    color.Color
+	)
+	switch mode {
+	case palette.ModeTrueColor:
+		fgText = color.NewRGBColor(32, 42, 48)     // charcoal slate
+		fgMuted = color.NewRGBColor(88, 110, 117)  // Solarized base01
+		fgAccent = color.NewRGBColor(135, 95, 0)   // deep amber (high contrast vs yellow)
+		fgBorder = color.NewRGBColor(42, 116, 130) // deep teal
+		fgTitle = color.NewRGBColor(0, 72, 120)    // deep navy blue
+		selBG = color.NewRGBColor(0, 72, 120)      // deep navy selection bar
+		selFG = color.NewRGBColor(250, 248, 240)   // warm white on selection
+	case palette.Mode256:
+		fgText = color.PaletteColor(235)
+		fgMuted = color.PaletteColor(242)
+		fgAccent = color.PaletteColor(94)
+		fgBorder = color.PaletteColor(30)
+		fgTitle = color.PaletteColor(24)
+		selBG = color.PaletteColor(24)
+		selFG = color.PaletteColor(231)
+	default:
+		// In 16-color light themes (e.g. Solarized Light), ANSI black (slot 0)
+		// can be remapped to a light background tone; color.Default (SGR 39)
+		// always uses the terminal's actual foreground ink.
+		fgText = color.Default
+		fgMuted = color.Gray
+		fgAccent = color.Olive
+		fgBorder = color.Teal
+		fgTitle = color.Navy
+		selBG = color.Default
+		selFG = color.Default
+	}
+	pill := tcell.StyleDefault.Background(selBG).Foreground(selFG).Bold(true)
+	selKey := tcell.StyleDefault.Background(selBG).Foreground(selFG).Bold(true)
+	selLabel := tcell.StyleDefault.Background(selBG).Foreground(selFG).Bold(true)
+	selDesc := tcell.StyleDefault.Background(selBG).Foreground(selFG)
+	if mode == palette.Mode16 {
+		// In 16-color light themes (e.g. Solarized Light), ANSI color slots
+		// can remap navy/white to low-contrast pairs; reverse video uses the
+		// terminal's own fg/bg pair for guaranteed legibility.
+		pill = tcell.StyleDefault.Reverse(true).Bold(true)
+		selKey = tcell.StyleDefault.Reverse(true).Bold(true)
+		selLabel = tcell.StyleDefault.Reverse(true).Bold(true)
+		selDesc = tcell.StyleDefault.Reverse(true)
+	}
+	return overlayTheme{
+		pill:      pill,
+		border:    tcell.StyleDefault.Background(bg).Foreground(fgBorder),
+		title:     tcell.StyleDefault.Background(bg).Foreground(fgTitle).Bold(true),
+		key:       tcell.StyleDefault.Background(bg).Foreground(fgAccent).Bold(true),
+		desc:      tcell.StyleDefault.Background(bg).Foreground(fgText),
+		sep:       tcell.StyleDefault.Background(bg).Foreground(fgBorder),
+		footer:    tcell.StyleDefault.Background(bg).Foreground(fgMuted),
+		itemKey:   tcell.StyleDefault.Background(bg).Foreground(fgAccent).Bold(true),
+		itemLabel: tcell.StyleDefault.Background(bg).Foreground(fgText).Bold(true),
+		itemDesc:  tcell.StyleDefault.Background(bg).Foreground(fgMuted),
+		selKey:    selKey,
+		selLabel:  selLabel,
+		selDesc:   selDesc,
+		scroll:    tcell.StyleDefault.Background(bg).Foreground(fgTitle).Bold(true),
+	}
 }
 
 const (
@@ -97,7 +175,7 @@ func isCompactOverlay(sw, sh int) bool {
 
 func drawOverlays(s tcell.Screen, overlay OverlayState, wideRamp int, includeSelection bool) {
 	chrome := overlay.ChromeState
-	theme := overlayThemeForMode(overlay.ColorMode)
+	theme := overlayThemeForMode(overlay.ColorMode, overlay.ColorScheme)
 	if includeSelection && chrome.Selection.Active {
 		drawSelectionBox(s, chrome.Selection, wideRamp, overlay.ColorMode, overlay.Background)
 	}
@@ -218,7 +296,7 @@ func drawBox(s tcell.Screen, x0, y0, w, h int, borderStyle, fillStyle tcell.Styl
 // rgbLuminance returns the ITU-R BT.709 relative luminance of an 8-bit sRGB
 // triple in [0, 1].
 func rgbLuminance(r, g, b int32) float64 {
-	return (0.2126*float64(r) + 0.7152*float64(g) + 0.0722*float64(b)) / 255.0
+	return (palette.RGB{R: r, G: g, B: b}).Luminance()
 }
 
 // selectionCellStyle returns a box-zoom border style that preserves the
@@ -326,7 +404,7 @@ type helpEntry struct {
 var helpEntries = []helpEntry{
 	{key: "Pan", desc: "Arrows (Shift: faster)"},
 	{key: "Zoom/Rotate", desc: "+ / - (zoom)  r / R (rotate 15°)"},
-	{key: "Palette", desc: "c / C (cycle)  , / . (density)"},
+	{key: "Palette", desc: "c / C (cycle)  v (reverse)  , / . (density)"},
 	{key: "Dither", desc: "d / D (none / bayer / mix on ramps)"},
 	{key: "Glyphs", desc: "g / G (half / quad / braille / ascii*)"},
 	{key: "SGR attrs", desc: "a / A (toggle dim / bold)"},

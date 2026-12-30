@@ -186,6 +186,18 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 				s.setStatusLocked("Attrs: off")
 			}
 			return DirtyShading | DirtyChrome, false
+		case "v", "V":
+			if s.caps.ColorMode == palette.ModeMono {
+				s.setStatusLocked("Palette: not used in mono")
+				return DirtyChrome, false
+			}
+			s.reversePalette = !s.reversePalette
+			if s.reversePalette {
+				s.setStatusLocked("Palette order: reversed")
+			} else {
+				s.setStatusLocked("Palette order: normal")
+			}
+			return DirtyShading | DirtyChrome, false
 		case "i", "I":
 			s.invert = !s.invert
 			if s.invert {
@@ -213,8 +225,10 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 				idx := int(str[0] - '0')
 				if idx < len(config.BuiltinBookmarks) {
 					s.bookmarkIdx = idx
-					s.startBookmarkAnimationLocked(config.BuiltinBookmarks[idx], w, h)
-					return DirtyView | DirtyChrome, false
+					if s.startBookmarkAnimationLocked(config.BuiltinBookmarks[idx], w, h) {
+						return DirtyView | DirtyChrome, false
+					}
+					return DirtyChrome, false
 				}
 			}
 		}
@@ -241,8 +255,10 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 	case tcell.KeyHome:
 		if len(config.BuiltinBookmarks) > 0 {
 			s.bookmarkIdx = 0
-			s.startBookmarkAnimationLocked(config.BuiltinBookmarks[0], w, h)
-			return DirtyView | DirtyChrome, false
+			if s.startBookmarkAnimationLocked(config.BuiltinBookmarks[0], w, h) {
+				return DirtyView | DirtyChrome, false
+			}
+			return DirtyChrome, false
 		}
 	case tcell.KeyPgUp:
 		return s.applyZoomInLocked(s.vp.ZoomAtCenter(1.0 / keyZoomFactor)), false
@@ -408,8 +424,10 @@ func (s *State) handleBookmarksKeyLocked(ev *tcell.EventKey, w, h int) (DirtyFla
 	case listActionConfirm:
 		if n > 0 {
 			s.bookmarkIdx = nextIdx
-			s.startBookmarkAnimationLocked(config.BuiltinBookmarks[nextIdx], w, h)
-			return DirtyView | DirtyChrome, false
+			if s.startBookmarkAnimationLocked(config.BuiltinBookmarks[nextIdx], w, h) {
+				return DirtyView | DirtyChrome, false
+			}
+			return DirtyChrome, false
 		}
 		s.openOverlayLocked(OverlayNone)
 		return DirtyChrome, false
@@ -440,8 +458,10 @@ func (s *State) HandleMouseEvent(ev *tcell.EventMouse, w, h int) DirtyFlags {
 			if s.activeOverlay == OverlayBookmarks && buttons&tcell.ButtonPrimary != 0 {
 				if idx, ok := bookmarkAt(s.scrW, s.scrH, s.bookmarkIdx, len(config.BuiltinBookmarks), x, y); ok {
 					s.bookmarkIdx = idx
-					s.startBookmarkAnimationLocked(config.BuiltinBookmarks[idx], w, h)
-					return DirtyView | DirtyChrome
+					if s.startBookmarkAnimationLocked(config.BuiltinBookmarks[idx], w, h) {
+						return DirtyView | DirtyChrome
+					}
+					return DirtyChrome
 				}
 			}
 			s.openOverlayLocked(OverlayNone)

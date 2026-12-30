@@ -20,14 +20,14 @@ import (
 
 const (
 	// Click zooms in/out by a full 2x level; wheel/key zooms smoothly.
-	clickZoomFactor   = 2.0
-	wheelZoomFactor   = 1.2
-	keyZoomFactor     = 1.2
+	clickZoomFactor    = 2.0
+	wheelZoomFactor    = 1.2
+	keyZoomFactor      = 1.2
 	keyRotateStepRad   = 15.0 * math.Pi / 180.0
 	wheelRotateStepRad = 5.0 * math.Pi / 180.0
 	rotateSnapTolRad   = 3.0 * math.Pi / 180.0
-	fastPanMultiplier = 3
-	subpixelsPerRow   = 2 // lower-half-block cells pack 2 vertical pixels per row
+	fastPanMultiplier  = 3
+	subpixelsPerRow    = 2 // lower-half-block cells pack 2 vertical pixels per row
 
 	statusDisplayDuration     = 2 * time.Second
 	statusClearGrace          = 50 * time.Millisecond
@@ -94,7 +94,10 @@ type ShadingState struct {
 	Invert         bool
 	ColorScale     float64
 	AutoColorScale float64
-	Background     palette.RGB // terminal background (--bg) that edges blend toward in truecolor
+	Background     palette.RGB         // terminal background (--bg or OSC 11) that edges blend toward in truecolor
+	Foreground     palette.RGB         // terminal foreground (OSC 10) for contrast derivation
+	ColorScheme    palette.ColorScheme // detected terminal dark/light polarity
+	ReversePalette bool                // true when palette stop order is reversed (v/V)
 }
 
 // OverlayKind identifies which modal overlay, if any, is currently open.
@@ -191,28 +194,32 @@ type autoColorState struct {
 // State holds thread-safe interactive application state shared between the
 // event loop and the progressive rendering loop.
 type State struct {
-	mu            sync.Mutex
-	vp            fractal.Viewport
-	caps          palette.TerminalCaps
-	maxCaps       palette.TerminalCaps // detected terminal ceiling for runtime mode switching
-	ditherMode    palette.DitherMode
-	glyphMode     palette.GlyphMode
-	customGlyphs  string
-	useAttrs      bool
-	invert        bool
-	paletteIdx    int
-	colorScale    float64
-	autoColor     autoColorState
-	background    palette.RGB
-	iterBonus     int
-	charAspect    float64
-	scrW, scrH    int // last known terminal size in cells (iteration limits depend on resolution)
-	activeOverlay OverlayKind
-	bookmarkIdx   int
-	helpScroll    int
-	showHUD       bool
-	unfocused     bool
-	focusGainedAt time.Time
+	mu             sync.Mutex
+	vp             fractal.Viewport
+	caps           palette.TerminalCaps
+	maxCaps        palette.TerminalCaps // detected terminal ceiling for runtime mode switching
+	ditherMode     palette.DitherMode
+	glyphMode      palette.GlyphMode
+	customGlyphs   string
+	useAttrs       bool
+	invert         bool
+	paletteIdx     int
+	colorScale     float64
+	autoColor      autoColorState
+	background     palette.RGB
+	foreground     palette.RGB
+	hasForeground  bool
+	colorScheme    palette.ColorScheme
+	reversePalette bool
+	iterBonus      int
+	charAspect     float64
+	scrW, scrH     int // last known terminal size in cells (iteration limits depend on resolution)
+	activeOverlay  OverlayKind
+	bookmarkIdx    int
+	helpScroll     int
+	showHUD        bool
+	unfocused      bool
+	focusGainedAt  time.Time
 
 	animActive         bool
 	animToDefault      bool
@@ -239,12 +246,12 @@ type State struct {
 	// Automatic iteration tuning (see maxIterLocked / AutoTuneIterations).
 	// manualIter is set once the user picks a limit with i/I or --iter; it
 	// disables auto-boosting until the view is reset.
-	manualIter  bool
-	autoLevel   int     // auto boost: base limit is multiplied by 2^autoLevel
-	autoDepth   float64 // PixelDepth at which autoLevel was last raised
-	statusMsg   string
-	statusUntil time.Time
-	userMoved   bool
+	manualIter      bool
+	autoLevel       int     // auto boost: base limit is multiplied by 2^autoLevel
+	autoDepth       float64 // PixelDepth at which autoLevel was last raised
+	statusMsg       string
+	statusUntil     time.Time
+	userMoved       bool
 	gen             atomic.Uint64
 	subpixelKey     atomic.Uint32
 	colorMode       atomic.Uint32
@@ -410,6 +417,39 @@ func (s *State) resetViewLocked(w, h int) {
 	s.resetIterModeLocked()
 }
 
+// SetColorScheme updates the terminal's color scheme and optional default
+// foreground/background colors (matching tcell's EventColorScheme model).
+// It returns the DirtyFlags invalidated by the change.
+func (s *State) SetColorScheme(scheme palette.ColorScheme, fg, bg palette.RGB, hasFg, hasBg bool) DirtyFlags {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := false
+	if scheme != palette.SchemeUnknown && s.colorScheme != scheme {
+		s.colorScheme = scheme
+		changed = true
+	}
+	if hasFg && (!s.hasForeground || s.foreground != fg) {
+		s.foreground = fg
+		s.hasForeground = true
+		changed = true
+	}
+	if hasBg && s.background != bg {
+		s.background = bg
+		changed = true
+	}
+	if !changed {
+		return DirtyNone
+	}
+	return DirtyShading | DirtyChrome
+}
+
+// ColorScheme returns the active terminal color scheme (dark, light, or unknown).
+func (s *State) ColorScheme() palette.ColorScheme {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.colorScheme
+}
+
 // ApplyStartupOptions configures the initial viewport, palette, and iteration limit
 // from parsed CLI options.
 func (s *State) ApplyStartupOptions(w, h int, opts config.Options) {
@@ -442,6 +482,9 @@ func (s *State) ApplyStartupOptions(w, h int, opts config.Options) {
 		s.setManualMaxIterLocked(fractal.ClampManualMaxIter(opts.IterOverride))
 	}
 	s.background = opts.Background
+	s.foreground = opts.Foreground
+	s.hasForeground = opts.HasForeground
+	s.colorScheme = opts.ColorScheme
 	if opts.HasGlyphMode {
 		s.setGlyphModeLocked(opts.GlyphMode)
 		s.customGlyphs = opts.CustomGlyphs
@@ -605,6 +648,9 @@ func (s *State) shadingLocked() ShadingState {
 		ColorScale:     s.colorScale,
 		AutoColorScale: s.autoColor.scale,
 		Background:     s.background,
+		Foreground:     s.foreground,
+		ColorScheme:    s.colorScheme,
+		ReversePalette: s.reversePalette,
 	}
 }
 
@@ -856,21 +902,28 @@ func (s *State) AutoTuneIterations(gen uint64, stats fractal.IterStats) bool {
 	return true
 }
 
-func (s *State) startBookmarkAnimationLocked(bm config.Bookmark, w, h int) {
+func (s *State) startBookmarkAnimationLocked(bm config.Bookmark, w, h int) bool {
 	s.activeOverlay = OverlayNone
 	s.drag = dragSession{}
-	prevColorScale := max(s.autoColor.scale, 1.0)
-	s.resetIterModeLocked()
 	dest := fractal.ViewportFromCenterZoom(bm.Re, bm.Im, bm.Zoom, w, h, s.charAspect)
 	if bm.IsDefault {
 		dest = fractal.DefaultViewportForSize(w, h, s.charAspect)
-		if s.vp == dest {
+	}
+	// Already sitting at this bookmark (and not mid-flight elsewhere): treat as
+	// a no-op so auto-tuned iterations and the rendered buffer stay untouched,
+	// except bookmark 0 still resets an explicit manual iteration limit.
+	if !s.animActive && s.vp == dest {
+		if bm.IsDefault && s.manualIter {
 			s.resetViewLocked(w, h)
 			s.showViewStatusLocked()
 			s.gen.Add(1)
-			return
+			return true
 		}
+		s.setStatusLocked(fmt.Sprintf("Bookmark: %s", bm.Name))
+		return false
 	}
+	prevColorScale := max(s.autoColor.scale, 1.0)
+	s.resetIterModeLocked()
 	s.animActive = true
 	s.animToDefault = bm.IsDefault
 	s.animFromColorScale = prevColorScale
@@ -884,6 +937,7 @@ func (s *State) startBookmarkAnimationLocked(bm config.Bookmark, w, h int) {
 	s.userMoved = true
 	s.setStatusLocked(fmt.Sprintf("Bookmark: %s", bm.Name))
 	s.gen.Add(1)
+	return true
 }
 
 // bookmarkFlightDuration scales flight time gently with total log10 zoom travel
