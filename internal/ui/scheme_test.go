@@ -147,13 +147,13 @@ func TestDitherMixLightAndMonotonic(t *testing.T) {
 	}
 }
 
-func TestIndexedBrailleGameBoyAndInvert(t *testing.T) {
+func TestBrailleColorStippling(t *testing.T) {
 	const sw, sh = 20, 10
 	vp := fractal.DefaultViewportForSize(sw, sh, fractal.DefaultCharAspect)
 	buf := fractal.NewFrameBufferWithIter(sw*2, sh*4, vp, 100)
 	fractal.RefineBuffer(buf, nil, nil)
 
-	cases := []struct {
+	indexedCases := []struct {
 		name string
 		sh   ShadingState
 	}{
@@ -181,29 +181,65 @@ func TestIndexedBrailleGameBoyAndInvert(t *testing.T) {
 			},
 		},
 	}
-	for _, tc := range cases {
+	solidFull := string(rune(0x2800 | 0xff))
+	for _, tc := range indexedCases {
 		t.Run(tc.name, func(t *testing.T) {
 			scr := newMockScreen(sw, sh, 256)
 			PresentBuffer(scr, buf, OverlayState{ShadingState: tc.sh})
-			solidFull := string(rune(0x2800 | 0xff))
-			sawBlank, sawPartial := false, false
+			sawPartial := false
 			for y := range sh {
 				for x := range sw {
 					ch, st, _ := scr.Get(x, y)
-					if st.GetBackground().IsRGB() || st.GetForeground().IsRGB() {
-						t.Fatalf("cell (%d,%d) leaked 24-bit RGB color in %s: bg=%v fg=%v", x, y, tc.sh.ColorMode, st.GetBackground(), st.GetForeground())
+					if st.GetBackground() != color.Default {
+						t.Fatalf("cell (%d,%d) indexed Braille bg = %v, want Default", x, y, st.GetBackground())
 					}
-					if ch == " " {
-						sawBlank = true
-					} else if ch != solidFull {
+					if st.GetForeground().IsRGB() {
+						t.Fatalf("cell (%d,%d) leaked 24-bit RGB fg in %s: %v", x, y, tc.sh.ColorMode, st.GetForeground())
+					}
+					if ch != " " && ch != solidFull {
 						sawPartial = true
 					}
 				}
 			}
-			if !sawBlank || !sawPartial {
-				t.Fatalf("expected both uniform blank cells and partial Braille dot masks (sawBlank=%v, sawPartial=%v)", sawBlank, sawPartial)
+			if !sawPartial {
+				t.Fatalf("expected partial Braille dot masks in %s", tc.name)
 			}
 		})
+	}
+
+	// Truecolor Braille always Bayer-stipples dots even with DitherNone, keeps
+	// empty interior cells transparent, and tints escaped cell backgrounds softly.
+	scrTC := newMockScreen(sw, sh, 1<<24)
+	PresentBuffer(scrTC, buf, OverlayState{ShadingState: ShadingState{
+		PaletteIdx:  palette.IndexByName("Ocean"),
+		ColorMode:   palette.ModeTrueColor,
+		DitherMode:  palette.DitherNone,
+		GlyphMode:   palette.GlyphBraille,
+		ColorScale:  1.0,
+		Background:  palette.RGB{R: 20, G: 20, B: 24},
+		ColorScheme: palette.SchemeDark,
+	}})
+	sawBlank, sawPartial, sawTintedBG := false, false, false
+	for y := range sh {
+		for x := range sw {
+			ch, st, _ := scrTC.Get(x, y)
+			if ch == " " {
+				if st != tcell.StyleDefault {
+					t.Fatalf("blank truecolor Braille cell (%d,%d) had style %v, want StyleDefault", x, y, st)
+				}
+				sawBlank = true
+				continue
+			}
+			if ch != solidFull {
+				sawPartial = true
+			}
+			if st.GetBackground().IsRGB() {
+				sawTintedBG = true
+			}
+		}
+	}
+	if !sawBlank || !sawPartial || !sawTintedBG {
+		t.Fatalf("truecolor Braille expected blank, partial dots, and tinted bg (blank=%v partial=%v tintedBG=%v)", sawBlank, sawPartial, sawTintedBG)
 	}
 }
 

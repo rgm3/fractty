@@ -75,6 +75,12 @@ func TestDiscreteSchemeAdaptation(t *testing.T) {
 	if c := gb.InteriorColor(Mode16, SchemeDark); c != color.Black {
 		t.Fatalf("GameBoy Mode16 dark interior = %v, want Black", c)
 	}
+	if c := gb.InteriorColor(Mode256, SchemeLight); c != color.PaletteColor(148) {
+		t.Fatalf("GameBoy Mode256 light interior = %v, want PaletteColor(148)", c)
+	}
+	if c := gb.InteriorColor(Mode256, SchemeDark); c != color.PaletteColor(22) {
+		t.Fatalf("GameBoy Mode256 dark interior = %v, want PaletteColor(22)", c)
+	}
 
 	// CGA uses authentic dark-mode stops on dark terminals and its light-mode
 	// variant on light terminals, with color.Default interior in both.

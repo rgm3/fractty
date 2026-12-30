@@ -299,7 +299,10 @@ var allPalettes = []Palette{
 			{48, 98, 48},   // #306230 dark
 			{15, 56, 15},   // #0f380f darkest (halo / dark interior)
 		},
-		ramp16: []color.Color{color.Lime, color.Olive, color.Green, color.Black},
+		// Hand-tuned 4-stop DMG green ramp so auto-quantization doesn't collapse
+		// the two light stops or fall into neutral charcoal grayscale.
+		ramp256: []int{148, 106, 64, 22},
+		ramp16:  []color.Color{color.Lime, color.Olive, color.Green, color.Black},
 	},
 	{
 		Name:     "CGA",
@@ -571,7 +574,7 @@ func buildTrueColorLUT(p Palette) *[trueColorLUTSize]rgbStop {
 
 func init() {
 	for i := range allPalettes {
-		if allPalettes[i].Name != "ANSI16" {
+		if len(allPalettes[i].ramp256) == 0 {
 			allPalettes[i].ramp256 = buildRamp256(allPalettes[i])
 		}
 		allPalettes[i].lut = buildTrueColorLUT(allPalettes[i])

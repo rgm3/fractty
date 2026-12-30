@@ -184,7 +184,7 @@ In truecolor `pixelColor` always routes `ModeTrueColor` through `bufferPixelColo
 
 | File | Responsibility |
 | --- | --- |
-| `internal/palette/dither.go` | `GlyphMode`, `DitherMode`, defaults per `ColorMode`, `bayer8x8`, `srgbToLin`, `ColorForSmoothBayerScheme`, `QuadrantBlockCellBG`, `BrailleBlockCellBG` |
+| `internal/palette/dither.go` | `GlyphMode`, `DitherMode`, defaults per `ColorMode`, `bayer8x8`, `srgbToLin`, `ColorForSmoothBayerScheme`, `QuadrantBlockCellBG` |
 | `internal/palette/dither_test.go` | Flag parsing, mode defaults, 8×8 Bayer bounds/wrapping, quadrant fitting tests |
 | `internal/palette/palette.go` | Expanded `ramp16` tables, `ANSI16` palette, `Mode16` default/random selection |
 | `internal/config/config.go` | `--dither` and `--glyphs` flags (default `auto`) |
