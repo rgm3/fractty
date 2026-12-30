@@ -209,7 +209,7 @@ func TestBayerDitherRangeAndStability(t *testing.T) {
 		t.Fatalf("negative coordinate wrap mismatch")
 	}
 	pal := At(IndexByName("Ocean"))
-	if got := pal.ColorForSmoothBayer(-1, 1, 0, 0, Mode16, DefaultColorScale, RGB{}); got != color.Default {
+	if got := pal.ColorForSmoothBayerScheme(-1, 1, 0, 0, Mode16, DefaultColorScale, RGB{}, SchemeUnknown); got != color.Default {
 		t.Fatalf("in-set Bayer = %v, want Default", got)
 	}
 	// At minimum edge shade (EdgeShadeFloor = 0.55), Bayer dithering preserves
@@ -217,7 +217,7 @@ func TestBayerDitherRangeAndStability(t *testing.T) {
 	lit, blank := 0, 0
 	for y := range 8 {
 		for x := range 8 {
-			if pal.ColorForSmoothBayer(10, EdgeShadeFloor, x, y, Mode16, DefaultColorScale, RGB{}) == color.Default {
+			if pal.ColorForSmoothBayerScheme(10, EdgeShadeFloor, x, y, Mode16, DefaultColorScale, RGB{}, SchemeUnknown) == color.Default {
 				blank++
 			} else {
 				lit++
@@ -229,11 +229,11 @@ func TestBayerDitherRangeAndStability(t *testing.T) {
 	}
 
 	// PairForSmooth returns adjacent stops and frac in [0, 1); in-set returns Default.
-	bgIn, fgIn, fracIn := pal.PairForSmooth(-1, Mode256, DefaultColorScale)
+	bgIn, fgIn, fracIn := pal.PairForSmooth(-1, Mode256, DefaultColorScale, SchemeUnknown)
 	if bgIn != color.Default || fgIn != color.Default || fracIn != 0 {
 		t.Fatalf("in-set PairForSmooth = (%v, %v, %v), want (Default, Default, 0)", bgIn, fgIn, fracIn)
 	}
-	bg, fg, frac := pal.PairForSmooth(12.5, Mode256, DefaultColorScale)
+	bg, fg, frac := pal.PairForSmooth(12.5, Mode256, DefaultColorScale, SchemeUnknown)
 	if bg == color.Default || fg == color.Default || bg == fg || frac < 0 || frac >= 1 {
 		t.Fatalf("escaped PairForSmooth = (%v, %v, %v), want distinct indexed pair and frac in [0,1)", bg, fg, frac)
 	}
@@ -312,5 +312,19 @@ func TestBrailleBlockCell(t *testing.T) {
 	if bgMean == cDark || bgMean == cMid1 || fgMean != cBright {
 		t.Fatalf("unexpected gradient braille colors: got bg=%v fg=%v (want bg averaged away from %v/%v, fg=%v)",
 			bgMean, fgMean, cDark, cMid1, cBright)
+	}
+
+	// Indexed Braille keeps only colors present in cs (never synthesizes 24-bit RGB)
+	// and renders crisp dot masks for opaque-interior / inverted cells.
+	indexedMix := [8]color.Color{
+		color.Black, color.Green, color.Olive, color.Lime,
+		color.Black, color.Black, color.Green, color.Lime,
+	}
+	ich, ibg, ifg := BrailleBlockCellIndexed(indexedMix, RGB{})
+	if ich == " " || ich == string(rune(0x2800|0xff)) {
+		t.Fatalf("expected partial Braille mask for mixed indexed cell, got %q", ich)
+	}
+	if ibg.IsRGB() || ifg.IsRGB() {
+		t.Fatalf("BrailleBlockCellIndexed leaked 24-bit RGB colors: bg=%v fg=%v", ibg, ifg)
 	}
 }

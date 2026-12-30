@@ -9,6 +9,8 @@ import (
 	"github.com/gdamore/tcell/v3"
 	"github.com/gdamore/tcell/v3/color"
 
+	"github.com/rgm3/fractty/internal/config"
+	"github.com/rgm3/fractty/internal/fractal"
 	"github.com/rgm3/fractty/internal/palette"
 )
 
@@ -51,22 +53,157 @@ func TestOverlayThemeLightAndDark(t *testing.T) {
 	}
 }
 
-func TestStateSetColorScheme(t *testing.T) {
+func TestApplyStartupOptionsColorScheme(t *testing.T) {
 	st := NewState()
-	fg := palette.RGB{R: 0x65, G: 0x7b, B: 0x83}
 	bg := palette.RGB{R: 0xfd, G: 0xf6, B: 0xe3}
-	if d := st.SetColorScheme(palette.SchemeLight, fg, bg, true, true); d != (DirtyShading | DirtyChrome) {
-		t.Fatalf("first SetColorScheme dirty = %v, want DirtyShading|DirtyChrome", d)
-	}
-	if st.ColorScheme() != palette.SchemeLight {
-		t.Fatalf("ColorScheme = %v, want light", st.ColorScheme())
-	}
-	if d := st.SetColorScheme(palette.SchemeLight, fg, bg, true, true); d != DirtyNone {
-		t.Fatalf("idempotent SetColorScheme dirty = %v, want DirtyNone", d)
-	}
+	st.ApplyStartupOptions(80, 24, config.Options{
+		Background:    bg,
+		HasBackground: true,
+		ColorScheme:   palette.SchemeLight,
+		PaletteIndex:  -1,
+	})
 	sh := st.ShadingSnapshot()
-	if sh.ColorScheme != palette.SchemeLight || sh.Foreground != fg || sh.Background != bg {
+	if sh.ColorScheme != palette.SchemeLight || sh.Background != bg {
 		t.Fatalf("ShadingSnapshot mismatch: %+v", sh)
+	}
+}
+
+func TestDitherMixLightAndMonotonic(t *testing.T) {
+	const sw, sh = 20, 10
+	vp := fractal.DefaultViewportForSize(sw, sh, fractal.DefaultCharAspect)
+	buf := fractal.NewFrameBufferWithIter(sw, sh, vp, 100)
+	fractal.RefineBuffer(buf, nil, nil)
+
+	lightBG := palette.RGB{R: 0xfd, G: 0xf6, B: 0xe3}
+	wantInvLight := color.NewRGBColor(255-lightBG.R, 255-lightBG.G, 255-lightBG.B)
+
+	// CGA on truecolor light terminal with DitherMix + Invert uses dark inverted
+	// interior (not ANSI White) and light-mode stops on escaped cells.
+	scrCGA := newMockScreen(sw, sh, 1<<24)
+	PresentBuffer(scrCGA, buf, OverlayState{ShadingState: ShadingState{
+		PaletteIdx:  palette.IndexByName("CGA"),
+		ColorMode:   palette.ModeTrueColor,
+		DitherMode:  palette.DitherMix,
+		GlyphMode:   palette.GlyphASCII,
+		Invert:      true,
+		ColorScale:  1.0,
+		Background:  lightBG,
+		ColorScheme: palette.SchemeLight,
+	}})
+	sawInvInterior := false
+	for y := range sh {
+		for x := range sw {
+			_, st, _ := scrCGA.Get(x, y)
+			if st.GetBackground() == color.White {
+				t.Fatalf("CGA light DitherMix+Invert used ANSI White bg at (%d,%d)", x, y)
+			}
+			if st.GetBackground() == wantInvLight {
+				sawInvInterior = true
+			}
+		}
+	}
+	if !sawInvInterior {
+		t.Fatalf("expected inverted light interior color %v in CGA DitherMix", wantInvLight)
+	}
+
+	// GameBoy DitherMix flips interior polarity on Invert.
+	gbLight := newMockScreen(sw, sh, 1<<24)
+	gbLightInv := newMockScreen(sw, sh, 1<<24)
+	gbBase := ShadingState{
+		PaletteIdx:  palette.IndexByName("GameBoy"),
+		ColorMode:   palette.ModeTrueColor,
+		DitherMode:  palette.DitherMix,
+		GlyphMode:   palette.GlyphASCII,
+		ColorScale:  1.0,
+		Background:  lightBG,
+		ColorScheme: palette.SchemeLight,
+	}
+	PresentBuffer(gbLight, buf, OverlayState{ShadingState: gbBase})
+	gbBase.Invert = true
+	PresentBuffer(gbLightInv, buf, OverlayState{ShadingState: gbBase})
+	wantLightest := color.NewRGBColor(155, 188, 15)
+	wantDarkest := color.NewRGBColor(15, 56, 15)
+	// Find an in-set cell (cardioid center) and confirm interior flipped.
+	inX, inY := -1, -1
+	for y := range sh {
+		for x := range sw {
+			if buf.Vals[y*buf.W+x] < 0 {
+				inX, inY = x, y
+				break
+			}
+		}
+		if inX >= 0 {
+			break
+		}
+	}
+	if inX < 0 {
+		t.Fatalf("expected at least one in-set cell")
+	}
+	if _, st, _ := gbLight.Get(inX, inY); st.GetBackground() != wantLightest {
+		t.Fatalf("GameBoy light DitherMix interior = %v, want %v", st.GetBackground(), wantLightest)
+	}
+	if _, st, _ := gbLightInv.Get(inX, inY); st.GetBackground() != wantDarkest {
+		t.Fatalf("GameBoy light DitherMix+Invert interior = %v, want %v", st.GetBackground(), wantDarkest)
+	}
+}
+
+func TestIndexedBrailleGameBoyAndInvert(t *testing.T) {
+	const sw, sh = 20, 10
+	vp := fractal.DefaultViewportForSize(sw, sh, fractal.DefaultCharAspect)
+	buf := fractal.NewFrameBufferWithIter(sw*2, sh*4, vp, 100)
+	fractal.RefineBuffer(buf, nil, nil)
+
+	cases := []struct {
+		name string
+		sh   ShadingState
+	}{
+		{
+			name: "Mode16 GameBoy",
+			sh: ShadingState{
+				PaletteIdx:  palette.IndexByName("GameBoy"),
+				ColorMode:   palette.Mode16,
+				DitherMode:  palette.DitherBayer,
+				GlyphMode:   palette.GlyphBraille,
+				ColorScale:  1.0,
+				ColorScheme: palette.SchemeDark,
+			},
+		},
+		{
+			name: "Mode256 Ocean Invert",
+			sh: ShadingState{
+				PaletteIdx:  palette.IndexByName("Ocean"),
+				ColorMode:   palette.Mode256,
+				DitherMode:  palette.DitherBayer,
+				GlyphMode:   palette.GlyphBraille,
+				Invert:      true,
+				ColorScale:  1.0,
+				ColorScheme: palette.SchemeDark,
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			scr := newMockScreen(sw, sh, 256)
+			PresentBuffer(scr, buf, OverlayState{ShadingState: tc.sh})
+			solidFull := string(rune(0x2800 | 0xff))
+			sawBlank, sawPartial := false, false
+			for y := range sh {
+				for x := range sw {
+					ch, st, _ := scr.Get(x, y)
+					if st.GetBackground().IsRGB() || st.GetForeground().IsRGB() {
+						t.Fatalf("cell (%d,%d) leaked 24-bit RGB color in %s: bg=%v fg=%v", x, y, tc.sh.ColorMode, st.GetBackground(), st.GetForeground())
+					}
+					if ch == " " {
+						sawBlank = true
+					} else if ch != solidFull {
+						sawPartial = true
+					}
+				}
+			}
+			if !sawBlank || !sawPartial {
+				t.Fatalf("expected both uniform blank cells and partial Braille dot masks (sawBlank=%v, sawPartial=%v)", sawBlank, sawPartial)
+			}
+		})
 	}
 }
 

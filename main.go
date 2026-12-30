@@ -57,19 +57,13 @@ func main() {
 		return
 	}
 
-	// Ask the terminal for its default foreground/background colors (OSC 10/11)
-	// before tcell takes over the terminal, so edge shading blends toward bg
-	// and UI overlays/palettes adapt to dark/light polarity. --bg overrides bg.
+	// Ask the terminal for its default background color (OSC 11) before tcell
+	// takes over the terminal, so edge shading blends toward bg and UI
+	// overlays/palettes adapt to dark/light polarity. --bg overrides detection.
 	if !opts.HasBackground {
-		if c, ok := termbg.DetectColors(termbg.DefaultTimeout); ok {
-			if c.HasFg {
-				opts.Foreground = c.Fg
-				opts.HasForeground = true
-			}
-			if c.HasBg {
-				opts.Background = c.Bg
-				opts.ColorScheme = palette.SchemeFromRGB(c.Bg)
-			}
+		if bg, ok := termbg.Detect(termbg.DefaultTimeout); ok {
+			opts.Background = bg
+			opts.ColorScheme = palette.SchemeFromRGB(bg)
 		}
 	}
 
@@ -105,16 +99,10 @@ func runPrintMode(opts config.Options, stdoutFD int, stdoutIsTTY bool) error {
 
 	detected := detectPrintColorCaps(stdoutIsTTY)
 	effMode := palette.ParseColorMode(opts.ColorMode, detected).ColorMode
-	if stdoutIsTTY && !opts.HasBackground && effMode == palette.ModeTrueColor {
-		if c, ok := termbg.DetectColors(termbg.DefaultTimeout); ok {
-			if c.HasFg {
-				opts.Foreground = c.Fg
-				opts.HasForeground = true
-			}
-			if c.HasBg {
-				opts.Background = c.Bg
-				opts.ColorScheme = palette.SchemeFromRGB(c.Bg)
-			}
+	if stdoutIsTTY && !opts.HasBackground && effMode != palette.ModeMono {
+		if bg, ok := termbg.Detect(termbg.DefaultTimeout); ok {
+			opts.Background = bg
+			opts.ColorScheme = palette.SchemeFromRGB(bg)
 		}
 	}
 	if stdoutIsTTY && (effMode != palette.ModeMono || opts.AttrMode == palette.AttrOn) {

@@ -100,4 +100,44 @@ func TestDiscreteSchemeAdaptation(t *testing.T) {
 			t.Fatalf("palette %q: discrete palette missing both lightStopsRGB and opaqueInterior", name)
 		}
 	}
+
+	// Non-dithered monotonic mapping distributes all 4 GameBoy stops evenly
+	// across [lo, hi] (so t = 0.75 reaches the top stop instead of starving it).
+	if c := gb.ColorForSmoothMonotonic(15, 1.0, 0, 0, 1, 5, false, ModeTrueColor, SchemeLight); c != wantDarkest {
+		t.Fatalf("GameBoy non-dithered t=0.75 light = %v, want darkest %v", c, wantDarkest)
+	}
+	if c := gb.ColorForSmoothMonotonic(15, 1.0, 0, 0, 1, 5, false, ModeTrueColor, SchemeDark); c != wantLightest {
+		t.Fatalf("GameBoy non-dithered t=0.75 dark = %v, want lightest %v", c, wantLightest)
+	}
+
+	// Reversed discrete palettes have no discontinuity at smooth == 0.
+	cgaRev := cga.WithReversed(true)
+	wantCGAWhite := color.NewRGBColor(255, 255, 255)
+	if c := cgaRev.ColorForSmoothDiscreteScheme(0.0, 1.0, SchemeDark); c != wantCGAWhite {
+		t.Fatalf("CGA reversed smooth=0 dark = %v, want white %v", c, wantCGAWhite)
+	}
+	if c := cgaRev.ColorForSmoothDiscreteScheme(0.001, 1.0, SchemeDark); c != wantCGAWhite {
+		t.Fatalf("CGA reversed smooth=0.001 dark = %v, want white %v", c, wantCGAWhite)
+	}
+	if c := cgaRev.ColorForSmoothBayerScheme(0.0, 1.0, 0, 0, ModeTrueColor, 1.0, RGB{}, SchemeDark); c != wantCGAWhite {
+		t.Fatalf("CGA reversed Bayer smooth=0 dark = %v, want white %v", c, wantCGAWhite)
+	}
+	if c := cgaRev.ColorForSmoothShaded(0.0, 1.0, Mode16, 1.0, RGB{}); c != color.White {
+		t.Fatalf("CGA reversed Mode16 smooth=0 = %v, want White", c)
+	}
+
+	// PairForSmooth honors lightStopsRGB on truecolor light terminals, and
+	// PairForSmoothMonotonic matches GameBoy's monotonic dark/light endpoints.
+	bgL, _, _ := cga.PairForSmooth(0.0, ModeTrueColor, 1.0, SchemeLight)
+	if bgL != wantCGALight {
+		t.Fatalf("CGA PairForSmooth light stop 0 = %v, want %v", bgL, wantCGALight)
+	}
+	gbBgL, _, _ := gb.PairForSmoothMonotonic(1, 1, 5, ModeTrueColor, SchemeLight)
+	if gbBgL != wantLightest {
+		t.Fatalf("GameBoy PairForSmoothMonotonic light outer = %v, want %v", gbBgL, wantLightest)
+	}
+	gbBgD, _, _ := gb.PairForSmoothMonotonic(1, 1, 5, ModeTrueColor, SchemeDark)
+	if gbBgD != wantDarkest {
+		t.Fatalf("GameBoy PairForSmoothMonotonic dark outer = %v, want %v", gbBgD, wantDarkest)
+	}
 }

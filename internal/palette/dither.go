@@ -485,10 +485,14 @@ func BayerThreshold(x, y int) float64 {
 	return bayer8x8[y&7][x&7]
 }
 
-func (p Palette) rampColorAt(idx int, mode ColorMode) color.Color {
+func (p Palette) rampColorAt(idx int, mode ColorMode, scheme ColorScheme) color.Color {
 	if mode == ModeTrueColor && p.discrete {
-		n := len(p.stopsRGB)
-		s := p.stopsRGB[((idx%n)+n)%n]
+		stops := p.stopsRGB
+		if scheme == SchemeLight && len(p.lightStopsRGB) > 0 {
+			stops = p.lightStopsRGB
+		}
+		n := len(stops)
+		s := stops[((idx%n)+n)%n]
 		return color.NewRGBColor(int32(s.r), int32(s.g), int32(s.b))
 	}
 	if mode == Mode256 {
@@ -499,8 +503,11 @@ func (p Palette) rampColorAt(idx int, mode ColorMode) color.Color {
 	return p.ramp16[((idx%n)+n)%n]
 }
 
-func (p Palette) rampLen(mode ColorMode) int {
+func (p Palette) rampLen(mode ColorMode, scheme ColorScheme) int {
 	if mode == ModeTrueColor && p.discrete {
+		if scheme == SchemeLight && len(p.lightStopsRGB) > 0 {
+			return len(p.lightStopsRGB)
+		}
 		return len(p.stopsRGB)
 	}
 	if mode == Mode256 {
@@ -509,10 +516,12 @@ func (p Palette) rampLen(mode ColorMode) int {
 	return len(p.ramp16)
 }
 
-// ColorForSmoothDiscrete returns the floor-quantized exact RGB stop of a
-// discrete retro palette (no dithering, no interpolation).
-func (p Palette) ColorForSmoothDiscrete(smooth float32, colorScale float64) color.Color {
-	return p.ColorForSmoothDiscreteScheme(smooth, colorScale, SchemeUnknown)
+func (p Palette) orderedStopIdx(idx, n int) int {
+	i := ((idx % n) + n) % n
+	if p.reversed {
+		i = n - 1 - i
+	}
+	return i
 }
 
 // monotonicEndpoints reports whether a monotonic/opaque-interior palette
@@ -528,7 +537,7 @@ func (p Palette) monotonicEndpoints(mode ColorMode, scheme ColorScheme) (invert 
 	if !p.opaqueInterior {
 		return invert, color.Default, color.Default
 	}
-	n := p.rampLen(mode)
+	n := p.rampLen(mode, scheme)
 	if n == 0 {
 		return invert, color.Default, color.Default
 	}
@@ -536,7 +545,7 @@ func (p Palette) monotonicEndpoints(mode ColorMode, scheme ColorScheme) (invert 
 	if invert {
 		firstIdx, lastIdx = lastIdx, firstIdx
 	}
-	return invert, p.rampColorAt(firstIdx, mode), p.rampColorAt(lastIdx, mode)
+	return invert, p.rampColorAt(firstIdx, mode, scheme), p.rampColorAt(lastIdx, mode, scheme)
 }
 
 // InteriorColor returns the color for in-set pixels of p in mode under scheme.
@@ -555,7 +564,7 @@ func (p Palette) paletteT(smooth float32, colorScale float64) float64 {
 	if p.reversed {
 		t = 1.0 - t
 		if t >= 1.0 {
-			t = 0
+			t = math.Nextafter(1.0, 0.0)
 		}
 	}
 	return t
@@ -577,14 +586,19 @@ func (p Palette) ColorForSmoothMonotonic(smooth float32, shade float64, x, y int
 		t = (math.Log2(float64(smooth)+1.0) - lo) / (hi - lo)
 		t = min(max(t, 0.0), 1.0)
 	}
-	n := p.rampLen(mode)
+	n := p.rampLen(mode, scheme)
 	if n <= 1 {
-		return p.rampColorAt(0, mode)
+		return p.rampColorAt(0, mode, scheme)
 	}
-	pos := t * float64(n-1)
-	i := int(math.Floor(pos))
-	if dither && i < n-1 && (pos-float64(i)) >= BayerThreshold(x, y) {
-		i++
+	var i int
+	if dither {
+		pos := t * float64(n-1)
+		i = int(math.Floor(pos))
+		if i < n-1 && (pos-float64(i)) >= BayerThreshold(x, y) {
+			i++
+		}
+	} else {
+		i = min(int(math.Floor(t*float64(n))), n-1)
 	}
 	if i >= n {
 		i = n - 1
@@ -592,24 +606,7 @@ func (p Palette) ColorForSmoothMonotonic(smooth float32, shade float64, x, y int
 	if invert {
 		i = n - 1 - i
 	}
-	return p.rampColorAt(i, mode)
-}
-
-func (p Palette) discreteStopAt(idx, n int, scheme ColorScheme) color.Color {
-	i := ((idx % n) + n) % n
-	if scheme == SchemeLight && len(p.lightStopsRGB) > 0 {
-		s := p.lightStopsRGB[i]
-		return color.NewRGBColor(int32(s.r), int32(s.g), int32(s.b))
-	}
-	s := p.stopsRGB[i]
-	return color.NewRGBColor(int32(s.r), int32(s.g), int32(s.b))
-}
-
-func (p Palette) discreteStopLen(scheme ColorScheme) int {
-	if scheme == SchemeLight && len(p.lightStopsRGB) > 0 {
-		return len(p.lightStopsRGB)
-	}
-	return len(p.stopsRGB)
+	return p.rampColorAt(i, mode, scheme)
 }
 
 // ColorForSmoothDiscreteScheme maps a smooth escape value to a discrete RGB
@@ -618,20 +615,13 @@ func (p Palette) ColorForSmoothDiscreteScheme(smooth float32, colorScale float64
 	if smooth < 0 {
 		return p.InteriorColor(ModeTrueColor, scheme)
 	}
-	n := p.discreteStopLen(scheme)
+	n := p.rampLen(ModeTrueColor, scheme)
 	if n == 0 {
 		return color.Default
 	}
-	t := p.paletteT(smooth, colorScale)
-	i := int(math.Floor(t*float64(n))) % n
-	return p.discreteStopAt(i, n, scheme)
-}
-
-// ColorForSmoothBayer maps a smooth escape value to a discrete palette stop
-// using 8x8 Bayer ordered dithering at world-anchored subpixel coordinate (x, y).
-// On non-discrete ModeTrueColor palettes it falls back to ColorForSmoothShaded.
-func (p Palette) ColorForSmoothBayer(smooth float32, shade float64, x, y int, mode ColorMode, colorScale float64, bg RGB) color.Color {
-	return p.ColorForSmoothBayerScheme(smooth, shade, x, y, mode, colorScale, bg, SchemeUnknown)
+	t := smoothToT(smooth, colorScale)
+	i := p.orderedStopIdx(int(math.Floor(t*float64(n))), n)
+	return p.rampColorAt(i, ModeTrueColor, scheme)
 }
 
 // ColorForSmoothBayerScheme maps a smooth escape value to a discrete palette
@@ -649,41 +639,70 @@ func (p Palette) ColorForSmoothBayerScheme(smooth float32, shade float64, x, y i
 		return p.InteriorColor(mode, scheme)
 	}
 	threshold := BayerThreshold(x, y)
-	t := p.paletteT(smooth, colorScale)
-	if mode == ModeTrueColor && p.discrete {
-		n := p.discreteStopLen(scheme)
-		pos := t * float64(n)
-		i := int(math.Floor(pos))
-		frac := pos - float64(i)
-		if frac >= threshold {
-			i++
-		}
-		return p.discreteStopAt(i, n, scheme)
+	t := smoothToT(smooth, colorScale)
+	n := p.rampLen(mode, scheme)
+	if n == 0 {
+		return color.Default
 	}
-	n := p.rampLen(mode)
 	pos := t * float64(n)
 	i := int(math.Floor(pos))
-	frac := pos - float64(i)
-	if frac >= threshold {
+	if pos-float64(i) >= threshold {
 		i++
 	}
-	return p.rampColorAt(i, mode)
+	return p.rampColorAt(p.orderedStopIdx(i, n), mode, scheme)
 }
 
 // PairForSmooth returns the adjacent ramp stop pair (bg, fg) bracketing the
-// continuous palette position for smooth in an indexed color mode (16 or 256),
+// continuous palette position for smooth in an indexed or discrete mode,
 // along with the interpolation fraction frac in [0, 1). In-set values (< 0)
 // return color.Default.
-func (p Palette) PairForSmooth(smooth float32, mode ColorMode, colorScale float64) (bg, fg color.Color, frac float64) {
+func (p Palette) PairForSmooth(smooth float32, mode ColorMode, colorScale float64, scheme ColorScheme) (bg, fg color.Color, frac float64) {
 	if smooth < 0 {
 		return color.Default, color.Default, 0
 	}
-	t := p.paletteT(smooth, colorScale)
-	n := p.rampLen(mode)
+	t := smoothToT(smooth, colorScale)
+	n := p.rampLen(mode, scheme)
+	if n == 0 {
+		return color.Default, color.Default, 0
+	}
 	pos := t * float64(n)
 	i := int(math.Floor(pos))
 	frac = pos - float64(i)
-	return p.rampColorAt(i, mode), p.rampColorAt(i+1, mode), frac
+	return p.rampColorAt(p.orderedStopIdx(i, n), mode, scheme),
+		p.rampColorAt(p.orderedStopIdx(i+1, n), mode, scheme),
+		frac
+}
+
+// PairForSmoothMonotonic returns the adjacent monotonic stop pair (bg, fg) and
+// interpolation fraction frac in [0, 1] for smooth across [lo, hi] without
+// cyclic wrap.
+func (p Palette) PairForSmoothMonotonic(smooth float32, lo, hi float64, mode ColorMode, scheme ColorScheme) (bg, fg color.Color, frac float64) {
+	invert, interior, _ := p.monotonicEndpoints(mode, scheme)
+	if smooth < 0 {
+		return interior, interior, 0
+	}
+	n := p.rampLen(mode, scheme)
+	if n == 0 {
+		return color.Default, color.Default, 0
+	}
+	if n == 1 {
+		c := p.rampColorAt(0, mode, scheme)
+		return c, c, 0
+	}
+	var t float64
+	if hi > lo {
+		t = (math.Log2(float64(smooth)+1.0) - lo) / (hi - lo)
+		t = min(max(t, 0.0), 1.0)
+	}
+	pos := t * float64(n-1)
+	i := min(int(math.Floor(pos)), n-1)
+	next := min(i+1, n-1)
+	frac = pos - float64(i)
+	if invert {
+		i = n - 1 - i
+		next = n - 1 - next
+	}
+	return p.rampColorAt(i, mode, scheme), p.rampColorAt(next, mode, scheme), frac
 }
 
 // QuadrantGlyph returns the Unicode 2x2 block element for a 4-bit corner mask
@@ -853,6 +872,18 @@ func linToSRGB(c float64) int32 {
 // linear-RGB mean, keeps color.Default strictly in the bg slot (SGR 49), and
 // picks the fg/bg orientation that minimizes dot-coverage-weighted cell error.
 func BrailleBlockCellBG(cs [8]color.Color, termBG RGB) (string, color.Color, color.Color) {
+	return brailleBlockCell(cs, termBG, true)
+}
+
+// BrailleBlockCellIndexed packs 8 indexed-palette subpixel colors (16- or
+// 256-color) into a Unicode Braille glyph using only colors already present in
+// cs (never synthesizing 24-bit RGB averages), keeping color.Default anchored
+// in the bg slot (SGR 49).
+func BrailleBlockCellIndexed(cs [8]color.Color, termBG RGB) (string, color.Color, color.Color) {
+	return brailleBlockCell(cs, termBG, false)
+}
+
+func brailleBlockCell(cs [8]color.Color, termBG RGB, blend bool) (string, color.Color, color.Color) {
 	allSame := true
 	for i := 1; i < 8; i++ {
 		if cs[i] != cs[0] {
@@ -931,13 +962,16 @@ func BrailleBlockCellBG(cs [8]color.Color, termBG RGB) (string, color.Color, col
 		}
 	}
 
-	clusterColor := func(sum [3]float64, count int, first color.Color, same bool) (color.Color, [3]float64) {
+	clusterColor := func(sum [3]float64, count int, first, seed color.Color, seedLin [3]float64, same bool) (color.Color, [3]float64) {
 		if count == 0 || same {
 			if first == color.Default {
 				return color.Default, [3]float64{srgbToLin[uint8(termBG.R)], srgbToLin[uint8(termBG.G)], srgbToLin[uint8(termBG.B)]}
 			}
 			r, g, b := colorLinearRGB(first, termBG)
 			return first, [3]float64{r, g, b}
+		}
+		if !blend {
+			return seed, seedLin
 		}
 		inv := 1.0 / float64(count)
 		mr, mg, mb := sum[0]*inv, sum[1]*inv, sum[2]*inv
@@ -946,11 +980,11 @@ func BrailleBlockCellBG(cs [8]color.Color, termBG RGB) (string, color.Color, col
 	}
 
 	if mask == 0 {
-		c, _ := clusterColor(bgSum, bgCount, bgFirst, bgAllSame)
+		c, _ := clusterColor(bgSum, bgCount, bgFirst, bg, bl, bgAllSame)
 		return " ", c, fg
 	}
 	if mask == 0xff {
-		c, _ := clusterColor(fgSum, fgCount, fgFirst, fgAllSame)
+		c, _ := clusterColor(fgSum, fgCount, fgFirst, fg, fl, fgAllSame)
 		return " ", c, bg
 	}
 
@@ -958,6 +992,7 @@ func BrailleBlockCellBG(cs [8]color.Color, termBG RGB) (string, color.Color, col
 	if fg == color.Default {
 		mask = (^mask) & 0xff
 		bg, fg = fg, bg
+		bl, fl = fl, bl
 		bgSum, fgSum = fgSum, bgSum
 		bgCount, fgCount = fgCount, bgCount
 		bgFirst, fgFirst = fgFirst, bgFirst
@@ -969,9 +1004,9 @@ func BrailleBlockCellBG(cs [8]color.Color, termBG RGB) (string, color.Color, col
 	if bg == color.Default {
 		bgMean = color.Default
 	} else {
-		bgMean, bgMeanLin = clusterColor(bgSum, bgCount, bgFirst, bgAllSame)
+		bgMean, bgMeanLin = clusterColor(bgSum, bgCount, bgFirst, bg, bl, bgAllSame)
 	}
-	fgMean, fgMeanLin := clusterColor(fgSum, fgCount, fgFirst, fgAllSame)
+	fgMean, fgMeanLin := clusterColor(fgSum, fgCount, fgFirst, fg, fl, fgAllSame)
 
 	// When neither side is color.Default, choose the fg/bg polarity whose
 	// dot-coverage-weighted perceived color matches the true 8-subpixel mean

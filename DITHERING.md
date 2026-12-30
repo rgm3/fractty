@@ -32,7 +32,7 @@ Both flags default to `auto` and resolve from the active `palette.ColorMode`:
   - `bayer`: 8×8 world-anchored ordered dither (edge-shade dropout is skipped on ramp glyphs so text ramps keep 100% character coverage).
   - `mix`: in-cell glyph-density blend between adjacent ramp stops (available for `ascii`, `ascii-fine`, and custom ramps in 16- and 256-color modes).
 - `--attrs auto|on|off` (keys `a` / `A`) — enables universal SGR text attributes (`dim` SGR 2, `bold` SGR 1) to expand tonal depth on ramps (`ascii`, `ascii-fine`, single-width custom ramps ≥3 chars) and monochrome Bayer `half`/`quad`/`braille`, plus mirrored `bg`/`fg` ramp transitions in `mix` mode. `auto` enables attributes interactively and for color `--print`, while keeping `--color mono --print` pure plain text unless `--attrs on` is specified.
-- `--invert` (keys `i` / `I`) — flips polarity: reverses both interior and exterior density on ramps (`t = 1 - t`), swaps `fg`/`bg` with `1 - frac` (and white interior) in `mix` mode, or flips cell `fg`/`bg` polarity on block glyphs.
+- `--invert` (keys `i` / `I`) — flips polarity: reverses both interior and exterior density on ramps (`t = 1 - t`), flips interior polarity and swaps `fg`/`bg` in `mix` mode, or flips interior and edge-blend polarity (preserving escaped palette hues) on block glyphs.
 
 Bracketed custom ramps (e.g., `--glyphs "[ .:*]"`, `--glyphs "[.oO*0]"`)
 map normalized `log₂(smooth+1)` across the frame's escape range (falling back to
@@ -137,9 +137,7 @@ picks the character from the density ramp according to `frac = pos - i`. When
 `--attrs` is active on single-width ramps (≥3 glyphs), `MixRampCell` mirrors the
 upper half `frac ∈ [0.5, 1]` by swapping `bg`/`fg` and walking back down the
 ramp to `" "`, reaching 100% of the upper stop instead of capping at ~50% glyph
-coverage. In-set pixels (`v < 0`) draw a blank space on `color.Default` (or
-`color.White` when inverted); when inverted, exterior cells swap `bg`/`fg` and
-flip `frac = 1 - frac`.
+coverage. In-set pixels (`v < 0`) draw a blank space on `color.Default` (or the scheme-contrasting inverted interior color when inverted, and the polarity-matched stop on monotonic opaque-interior palettes like `GameBoy`); when inverted, non-monotonic exterior cells swap `bg`/`fg`.
 
 ### 7. Universal SGR Attributes (`--attrs`, `a`/`A`)
 
@@ -186,7 +184,7 @@ In truecolor `pixelColor` always routes `ModeTrueColor` through `bufferPixelColo
 
 | File | Responsibility |
 | --- | --- |
-| `internal/palette/dither.go` | `GlyphMode`, `DitherMode`, defaults per `ColorMode`, `bayer8x8`, `srgbToLin`, `ColorForSmoothBayer`, `QuadrantBlockCell` |
+| `internal/palette/dither.go` | `GlyphMode`, `DitherMode`, defaults per `ColorMode`, `bayer8x8`, `srgbToLin`, `ColorForSmoothBayerScheme`, `QuadrantBlockCellBG`, `BrailleBlockCellBG` |
 | `internal/palette/dither_test.go` | Flag parsing, mode defaults, 8×8 Bayer bounds/wrapping, quadrant fitting tests |
 | `internal/palette/palette.go` | Expanded `ramp16` tables, `ANSI16` palette, `Mode16` default/random selection |
 | `internal/config/config.go` | `--dither` and `--glyphs` flags (default `auto`) |

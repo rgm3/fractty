@@ -43,7 +43,7 @@ Options:
   --dither <mode>      Dithering for mono/16/256-color: auto, none, bayer, mix (default "auto")
   --glyphs <mode>      Glyphs: auto, half, quad, braille, ascii, ascii-fine, or "[...]" (default "auto")
   --attrs <mode>       SGR attributes (dim/bold): auto, on, off (default "auto")
-  --invert             Invert set interior glyph or cell foreground/background
+  --invert             Invert ramp density or set interior/edge polarity
   --palette <name>     Initial color palette (default: random)
                        Ocean, Fire, Twilight, Emerald, Spectrum, Grayscale, Aurora, Sunset, ANSI16,
                        GameBoy, CGA, AmberCRT, GreenCRT, C64, PICO8, Viridis, Inferno, Plasma
@@ -55,7 +55,7 @@ Options:
                        dendrite, feigenbaum, spiral, needle-chasm
   --iter <n>           Fix max iterations (10..100000) instead of auto-tuning
   --aspect <ratio>     Cell width:height ratio (0.25..1.00, default 0.50; 0.60 for line printers)
-  --bg <RRGGBB>        Terminal background for edge blending (default: auto-detect; e.g. --bg 282828)
+  --bg <RRGGBB>        Terminal background for edge blending & dark/light scheme (default: auto-detect; e.g. 282828)
   --print [WxH]        Render one frame and exit, optionally at WxH cells (e.g. 80x23)
   --version            Print version information and exit
   --help, -h           Show this help message and exit

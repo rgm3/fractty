@@ -163,11 +163,7 @@ func pixelColor(buf *fractal.FrameBuffer, i, x, y, offX, offY int, monoLo, monoH
 		}
 		scheme := shading.ColorScheme
 		if invertBlock {
-			if scheme == palette.SchemeLight {
-				scheme = palette.SchemeDark
-			} else {
-				scheme = palette.SchemeLight
-			}
+			scheme = flippedScheme(scheme)
 		}
 		return pal.ColorForSmoothMonotonic(v, shade, x+offX, y+offY, monoLo, monoHi, shading.DitherMode == palette.DitherBayer, shading.ColorMode, scheme)
 	case shading.ColorMode == palette.ModeTrueColor && pal.IsDiscrete():
@@ -199,6 +195,13 @@ func pixelColor(buf *fractal.FrameBuffer, i, x, y, offX, offY int, monoLo, monoH
 		return invertedInteriorColor(shading.ColorMode, shading.ColorScheme, effShading.Background)
 	}
 	return c
+}
+
+func flippedScheme(s palette.ColorScheme) palette.ColorScheme {
+	if s == palette.SchemeLight {
+		return palette.SchemeDark
+	}
+	return palette.SchemeLight
 }
 
 // invertedInteriorColor returns the contrasting interior/edge fill color used
@@ -567,41 +570,23 @@ func renderFractalLayerCellsDirty(s tcell.Screen, layer *fractalLayer, buf *frac
 
 func putBrailleCell(s cellSink, x, row int, cs [8]color.Color, mode palette.ColorMode, termBG palette.RGB) {
 	st := tcell.StyleDefault
-	if mode != palette.ModeTrueColor {
+	if mode == palette.ModeMono {
 		var mask rune
-		fg := color.Default
-		bestCount := 0
 		for k, c := range cs {
-			if mode == palette.ModeMono {
-				if c == color.White {
-					mask |= palette.BrailleDotBits[k]
-				}
-				continue
-			}
-			if c == color.Default {
-				continue
-			}
-			mask |= palette.BrailleDotBits[k]
-			count := 0
-			for _, other := range cs {
-				if other == c {
-					count++
-				}
-			}
-			if count > bestCount {
-				bestCount = count
-				fg = c
+			if c == color.White {
+				mask |= palette.BrailleDotBits[k]
 			}
 		}
-		ch := palette.BrailleGlyph(int(mask))
-		if mode == palette.ModeMono {
-			s.Put(x, row, ch, st)
-			return
-		}
-		s.Put(x, row, ch, st.Background(color.Default).Foreground(fg))
+		s.Put(x, row, palette.BrailleGlyph(int(mask)), st)
 		return
 	}
-	ch, bg, fg := palette.BrailleBlockCellBG(cs, termBG)
+	var ch string
+	var bg, fg color.Color
+	if mode == palette.ModeTrueColor {
+		ch, bg, fg = palette.BrailleBlockCellBG(cs, termBG)
+	} else {
+		ch, bg, fg = palette.BrailleBlockCellIndexed(cs, termBG)
+	}
 	s.Put(x, row, ch, st.Background(bg).Foreground(fg))
 }
 
@@ -848,16 +833,43 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 				isIndexed := shading.ColorMode == palette.Mode256 || shading.ColorMode == palette.Mode16 || (shading.ColorMode == palette.ModeTrueColor && pal.IsDiscrete())
 				if isIndexed && shading.DitherMode == palette.DitherMix {
 					if v < 0 {
-						inBG := pal.InteriorColor(shading.ColorMode, shading.ColorScheme)
-						if inBG == color.Default && shading.Invert {
-							inBG = color.White
+						var inBG color.Color
+						if pal.IsMonotonic() {
+							scheme := shading.ColorScheme
+							if shading.Invert {
+								scheme = flippedScheme(scheme)
+							}
+							inBG = pal.InteriorColor(shading.ColorMode, scheme)
+						} else {
+							inBG = pal.InteriorColor(shading.ColorMode, shading.ColorScheme)
+							if inBG == color.Default && shading.Invert {
+								invBG := palette.RGB{
+									R: 255 - shading.Background.R,
+									G: 255 - shading.Background.G,
+									B: 255 - shading.Background.B,
+								}
+								inBG = invertedInteriorColor(shading.ColorMode, shading.ColorScheme, invBG)
+							}
 						}
 						putRampCell(x, row, " ", st.Background(inBG))
 						continue
 					}
-					bg, fg, frac := pal.PairForSmooth(v, shading.ColorMode, effScale)
+					var bg, fg color.Color
+					var frac float64
+					if pal.IsMonotonic() {
+						scheme := shading.ColorScheme
+						if shading.Invert {
+							scheme = flippedScheme(scheme)
+						}
+						bg, fg, frac = pal.PairForSmoothMonotonic(v, monoLo, monoHi, shading.ColorMode, scheme)
+					} else {
+						bg, fg, frac = pal.PairForSmooth(v, shading.ColorMode, effScale, shading.ColorScheme)
+					}
 					mixCh, swap := palette.MixRampCell(frac, ramp, rampUseAttrs)
-					if swap != shading.Invert {
+					if !pal.IsMonotonic() && shading.Invert {
+						swap = !swap
+					}
+					if swap {
 						bg, fg = fg, bg
 					}
 					putRampCell(x, row, mixCh, st.Background(bg).Foreground(fg))

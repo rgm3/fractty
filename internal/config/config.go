@@ -130,8 +130,6 @@ type Options struct {
 	CharAspect      float64             // --aspect: character cell width:height ratio
 	Background      palette.RGB         // --bg: color edges blend toward (zero = black)
 	HasBackground   bool                // --bg was given; skips terminal background detection
-	Foreground      palette.RGB         // detected terminal foreground (OSC 10)
-	HasForeground   bool                // true when OSC 10 detection returned a foreground color
 	ColorScheme     palette.ColorScheme // detected dark/light terminal color scheme
 	Print           bool                // --print: render one frame and exit
 	HasSize         bool                // true when --print specified WxH dimensions
@@ -227,7 +225,7 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 	ditherFlag := fs.String("dither", "auto", "Dithering mode for mono/16/256-color: auto, none, bayer, or mix (indexed ramps)")
 	glyphsFlag := fs.String("glyphs", "auto", "Glyph mode: auto, half, quad, braille, ascii, ascii-fine, or \"[...]\"")
 	attrsFlag := fs.String("attrs", "auto", "SGR text attributes (dim/bold): auto, on, or off")
-	invertFlag := fs.Bool("invert", false, "Invert set interior glyph or cell foreground/background polarity")
+	invertFlag := fs.Bool("invert", false, "Invert ramp density or set interior/edge polarity")
 	paletteFlag := fs.String("palette", "", "Initial color palette name")
 	centerFlag := fs.String("center", "", "Initial center coordinate as re,im")
 	zoomFlag := fs.Float64("zoom", 0, "Initial zoom magnification (e.g. 1, 1000, 1e6)")
@@ -235,7 +233,7 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 	bookmarkFlag := fs.String("bookmark", "", "Launch at a built-in bookmark")
 	iterFlag := fs.Int("iter", 0, "Fix the iteration limit instead of auto-tuning")
 	aspectFlag := fs.Float64("aspect", 0, "Character cell width:height ratio (e.g. 0.50 for terminals, 0.60 for line printers)")
-	bgFlag := fs.String("bg", "", "Terminal background color as hex RRGGBB for edge blending (default: auto-detect)")
+	bgFlag := fs.String("bg", "", "Terminal background color as hex RRGGBB for edge blending and dark/light scheme (default: auto-detect)")
 	var printOpt optionalPrintFlag
 	fs.Var(&printOpt, "print", "Render one frame and exit, optionally at WxH cells (e.g. --print 80x23)")
 	versionFlag := fs.Bool("version", false, "Print version information and exit")
@@ -248,7 +246,7 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 		fmt.Fprintf(stderr, "  --dither <mode>      Dithering for mono/16/256-color: auto, none, bayer, mix (default \"auto\")\n")
 		fmt.Fprintf(stderr, "  --glyphs <mode>      Glyphs: auto, half, quad, braille, ascii, ascii-fine, or \"[...]\" (default \"auto\")\n")
 		fmt.Fprintf(stderr, "  --attrs <mode>       SGR attributes (dim/bold): auto, on, off (default \"auto\")\n")
-		fmt.Fprintf(stderr, "  --invert             Invert set interior glyph or cell foreground/background\n")
+		fmt.Fprintf(stderr, "  --invert             Invert ramp density or set interior/edge polarity\n")
 		fmt.Fprintf(stderr, "  --palette <name>     Initial color palette (default: random)\n")
 		writeWrappedList(stderr, palette.Names(), "                       ", 100)
 		fmt.Fprintf(stderr, "  --center <re,im>     Center coordinate (e.g. --center -0.088,0.654)\n")
@@ -258,7 +256,7 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 		writeWrappedList(stderr, BookmarkNames(), "                       ", 100)
 		fmt.Fprintf(stderr, "  --iter <n>           Fix max iterations (%d..%d) instead of auto-tuning\n", fractal.MinManualIter, fractal.MaxMaxIter)
 		fmt.Fprintf(stderr, "  --aspect <ratio>     Cell width:height ratio (%.2f..%.2f, default %.2f; 0.60 for line printers)\n", fractal.MinCharAspect, fractal.MaxCharAspect, fractal.DefaultCharAspect)
-		fmt.Fprintf(stderr, "  --bg <RRGGBB>        Terminal background for edge blending (default: auto-detect; e.g. --bg 282828)\n")
+		fmt.Fprintf(stderr, "  --bg <RRGGBB>        Terminal background for edge blending & dark/light scheme (default: auto-detect; e.g. 282828)\n")
 		fmt.Fprintf(stderr, "  --print [WxH]        Render one frame and exit, optionally at WxH cells (e.g. 80x23)\n")
 		fmt.Fprintf(stderr, "  --version            Print version information and exit\n")
 		fmt.Fprintf(stderr, "  --help, -h           Show this help message and exit\n")

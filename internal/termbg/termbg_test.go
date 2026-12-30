@@ -37,53 +37,6 @@ func TestParseReply(t *testing.T) {
 	}
 }
 
-func TestParseColorsReply(t *testing.T) {
-	cases := []struct {
-		name string
-		in   string
-		want Colors
-	}{
-		{
-			name: "solarized light fg and bg",
-			in:   "\x1b]10;rgb:6565/7b7b/8383\x1b\\\x1b]11;rgb:fdfd/f6f6/e3e3\x1b\\\x1b[?62;22c",
-			want: Colors{
-				Fg:    palette.RGB{R: 0x65, G: 0x7b, B: 0x83},
-				HasFg: true,
-				Bg:    palette.RGB{R: 0xfd, G: 0xf6, B: 0xe3},
-				HasBg: true,
-			},
-		},
-		{
-			name: "bg only",
-			in:   "\x1b]11;rgb:2828/2828/2828\a\x1b[?1;2c",
-			want: Colors{
-				Bg:    palette.RGB{R: 0x28, G: 0x28, B: 0x28},
-				HasBg: true,
-			},
-		},
-		{
-			name: "fg only",
-			in:   "\x1b]10;rgb:ee/ee/ee\x1b\\\x1b[?1;2c",
-			want: Colors{
-				Fg:    palette.RGB{R: 0xee, G: 0xee, B: 0xee},
-				HasFg: true,
-			},
-		},
-		{
-			name: "neither",
-			in:   "\x1b[?1;2c",
-			want: Colors{},
-		},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			if got := ParseColorsReply([]byte(c.in)); got != c.want {
-				t.Fatalf("ParseColorsReply(%q) = %+v; want %+v", c.in, got, c.want)
-			}
-		})
-	}
-}
-
 func TestHasDA1Reply(t *testing.T) {
 	for in, want := range map[string]bool{
 		"\x1b[?62;22c":                       true,

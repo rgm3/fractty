@@ -69,7 +69,7 @@ Default:
 .BR auto .
 .TP
 .B \-\-invert
-Invert the set interior glyph or cell foreground/background polarity.
+Invert ramp density or set interior and edge-blend polarity.
 .TP
 .BI \-\-palette " name"
 Initial color palette name:
@@ -119,8 +119,9 @@ use
 for classic 10 CPI x 6 LPI line printers).
 .TP
 .BI \-\-bg " RRGGBB"
-Terminal background color in hex for edge blending (for example,
-.BR 282828 ).
+Terminal background color in hex for edge blending and dark/light theme
+adaptation (for example,
+.BR 282828 " or " fdf6e3 ).
 Default: auto-detected.
 .TP
 .BR \-\-print " [" \fIWxH\fP "]"
@@ -157,6 +158,9 @@ Rotate the plane clockwise or counter-clockwise by 15 degrees around the center.
 .TP
 .BR c " / " C
 Cycle forward or backward through color palettes.
+.TP
+.BR v " / " V
+Reverse the active palette's stop order.
 .TP
 .BR d " / " D
 Cycle dithering modes

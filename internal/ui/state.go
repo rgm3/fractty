@@ -95,7 +95,6 @@ type ShadingState struct {
 	ColorScale     float64
 	AutoColorScale float64
 	Background     palette.RGB         // terminal background (--bg or OSC 11) that edges blend toward in truecolor
-	Foreground     palette.RGB         // terminal foreground (OSC 10) for contrast derivation
 	ColorScheme    palette.ColorScheme // detected terminal dark/light polarity
 	ReversePalette bool                // true when palette stop order is reversed (v/V)
 }
@@ -207,8 +206,6 @@ type State struct {
 	colorScale     float64
 	autoColor      autoColorState
 	background     palette.RGB
-	foreground     palette.RGB
-	hasForeground  bool
 	colorScheme    palette.ColorScheme
 	reversePalette bool
 	iterBonus      int
@@ -417,39 +414,6 @@ func (s *State) resetViewLocked(w, h int) {
 	s.resetIterModeLocked()
 }
 
-// SetColorScheme updates the terminal's color scheme and optional default
-// foreground/background colors (matching tcell's EventColorScheme model).
-// It returns the DirtyFlags invalidated by the change.
-func (s *State) SetColorScheme(scheme palette.ColorScheme, fg, bg palette.RGB, hasFg, hasBg bool) DirtyFlags {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	changed := false
-	if scheme != palette.SchemeUnknown && s.colorScheme != scheme {
-		s.colorScheme = scheme
-		changed = true
-	}
-	if hasFg && (!s.hasForeground || s.foreground != fg) {
-		s.foreground = fg
-		s.hasForeground = true
-		changed = true
-	}
-	if hasBg && s.background != bg {
-		s.background = bg
-		changed = true
-	}
-	if !changed {
-		return DirtyNone
-	}
-	return DirtyShading | DirtyChrome
-}
-
-// ColorScheme returns the active terminal color scheme (dark, light, or unknown).
-func (s *State) ColorScheme() palette.ColorScheme {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.colorScheme
-}
-
 // ApplyStartupOptions configures the initial viewport, palette, and iteration limit
 // from parsed CLI options.
 func (s *State) ApplyStartupOptions(w, h int, opts config.Options) {
@@ -482,8 +446,6 @@ func (s *State) ApplyStartupOptions(w, h int, opts config.Options) {
 		s.setManualMaxIterLocked(fractal.ClampManualMaxIter(opts.IterOverride))
 	}
 	s.background = opts.Background
-	s.foreground = opts.Foreground
-	s.hasForeground = opts.HasForeground
 	s.colorScheme = opts.ColorScheme
 	if opts.HasGlyphMode {
 		s.setGlyphModeLocked(opts.GlyphMode)
@@ -648,7 +610,6 @@ func (s *State) shadingLocked() ShadingState {
 		ColorScale:     s.colorScale,
 		AutoColorScale: s.autoColor.scale,
 		Background:     s.background,
-		Foreground:     s.foreground,
 		ColorScheme:    s.colorScheme,
 		ReversePalette: s.reversePalette,
 	}

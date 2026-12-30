@@ -742,32 +742,27 @@ func ParseHexColor(s string) (RGB, error) {
 // brightness factor shade in [0, 1] (see EdgeShade). Truecolor blends edges
 // toward bg; palette-indexed modes without dithering cannot dim a color, so
 // they keep the palette stop instead of erasing dense deep-zoom filaments to
-// color.Default (see ColorForSmoothBayer for edge-shade dithering). In-set
+// color.Default (see ColorForSmoothBayerScheme for edge-shade dithering). In-set
 // pixels (< 0) always use color.Default so they follow the terminal theme on
 // both dark and light backgrounds.
 func (p Palette) ColorForSmoothShaded(smooth float32, shade float64, mode ColorMode, colorScale float64, bg RGB) color.Color {
 	if smooth < 0 {
 		return color.Default
 	}
-	t := smoothToT(smooth, colorScale)
-	if p.reversed {
-		t = 1.0 - t
-		if t >= 1.0 {
-			t = 0
-		}
-	}
 
 	switch mode {
 	case ModeTrueColor:
-		r, g, b := p.sampleTrueColor(t)
+		r, g, b := p.sampleTrueColor(p.paletteT(smooth, colorScale))
 		r, g, b = dimRGBToward(r, g, b, shade, bg)
 		return color.NewRGBColor(r, g, b)
-	case Mode256:
-		idx := int(t*float64(len(p.ramp256))) % len(p.ramp256)
-		return color.PaletteColor(p.ramp256[idx])
+	case Mode256, Mode16:
+		n := p.rampLen(mode, SchemeUnknown)
+		idx := p.orderedStopIdx(int(smoothToT(smooth, colorScale)*float64(n)), n)
+		return p.rampColorAt(idx, mode, SchemeUnknown)
 	default:
-		idx := int(t*float64(len(p.ramp16))) % len(p.ramp16)
-		return p.ramp16[idx]
+		n := p.rampLen(Mode16, SchemeUnknown)
+		idx := p.orderedStopIdx(int(smoothToT(smooth, colorScale)*float64(n)), n)
+		return p.rampColorAt(idx, Mode16, SchemeUnknown)
 	}
 }
 
@@ -790,14 +785,7 @@ func (p Palette) rgbForSmooth(smooth float32, colorScale float64) (int32, int32,
 	if smooth < 0 {
 		return 0, 0, 0
 	}
-	t := smoothToT(smooth, colorScale)
-	if p.reversed {
-		t = 1.0 - t
-		if t >= 1.0 {
-			t = 0
-		}
-	}
-	return p.sampleTrueColor(t)
+	return p.sampleTrueColor(p.paletteT(smooth, colorScale))
 }
 
 // dimRGBToward blends an RGB color toward bg: shade 1 keeps the color, shade 0

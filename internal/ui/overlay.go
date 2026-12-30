@@ -326,7 +326,11 @@ func selectionCellStyle(ch string, base tcell.Style, mode palette.ColorMode, ter
 		case palette.Mode256:
 			fg = color.PaletteColor(16)
 		default:
-			fg = color.Default
+			if palette.SchemeFromRGB(termBG) == palette.SchemeLight {
+				fg = color.Default
+			} else {
+				fg = color.Black
+			}
 		}
 	}
 	return tcell.StyleDefault.Background(bg).Foreground(fg).Bold(true)
