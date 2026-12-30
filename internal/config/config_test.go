@@ -59,7 +59,7 @@ func TestParseFlags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseFlags failed: %v", err)
 	}
-	if !opts.HasCustomCenter || opts.Zoom != 1e4 || opts.IterOverride != 3500 || opts.ColorMode != "truecolor" {
+	if !opts.HasCustomCenter || opts.Zoom != 5e4 || opts.IterOverride != 3500 || opts.ColorMode != "truecolor" {
 		t.Fatalf("unexpected opts: %+v", opts)
 	}
 	if palette.At(opts.PaletteIndex).Name != "Fire" {

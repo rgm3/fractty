@@ -33,9 +33,9 @@ type Bookmark struct {
 // interactive bookmarks menu (indexed 0..9, with 0 as the full overview).
 var BuiltinBookmarks = []Bookmark{
 	{Name: "overview", Re: fractal.DefaultCenterRe, Im: fractal.DefaultCenterIm, Zoom: 1.0, Desc: "Full Mandelbrot set", IsDefault: true},
-	{Name: "seahorse", Re: -0.7436438870371587, Im: 0.13182590420531197, Zoom: 1e4, Desc: "Seahorse Valley spirals"},
+	{Name: "seahorse", Re: -0.7436438870371587, Im: 0.13182590420531197, Zoom: 5e4, Desc: "Seahorse Valley spirals"},
 	{Name: "elephant", Re: 0.275, Im: 0.006, Zoom: 500, Desc: "Elephant Valley trunks"},
-	{Name: "triple-spiral", Re: -0.088, Im: 0.654, Zoom: 250, Desc: "Triple Spiral Valley"},
+	{Name: "triple-spiral", Re: -0.179962, Im: 0.662901, Zoom: 432, Desc: "Triple Spiral Valley"},
 	{Name: "seahorse-deep", Re: -1.26911050373, Im: -0.180228435089, Zoom: 3.5e10, Desc: "Deep luminous coils"},
 	{Name: "minibrot", Re: -1.768, Im: 0.0, Zoom: 50, Desc: "Period-3 antenna minibrot"},
 	{Name: "dendrite", Re: -0.1011, Im: 0.9563, Zoom: 200, Desc: "Misiurewicz dendrite filaments"},
