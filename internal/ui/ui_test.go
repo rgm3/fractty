@@ -1860,22 +1860,22 @@ func TestSelectionCellStyleTransparencyAndContrast(t *testing.T) {
 			wantFG:  color.Yellow,
 		},
 		{
-			name:    "bright yellow bg keeps bg and flips to black fg",
+			name:    "bright yellow bg keeps bg and flips to true black fg",
 			underCh: "▄",
 			underSt: tcell.StyleDefault.Background(color.NewRGBColor(240, 220, 40)).Foreground(color.Black),
 			mode:    palette.ModeTrueColor,
 			termBG:  darkBG,
 			wantBG:  color.NewRGBColor(240, 220, 40),
-			wantFG:  color.Black,
+			wantFG:  color.NewRGBColor(0, 0, 0),
 		},
 		{
-			name:    "warm orange bg flips to black fg",
+			name:    "warm orange bg flips to true black fg",
 			underCh: "▄",
 			underSt: tcell.StyleDefault.Background(color.NewRGBColor(255, 140, 0)),
 			mode:    palette.ModeTrueColor,
 			termBG:  darkBG,
 			wantBG:  color.NewRGBColor(255, 140, 0),
-			wantFG:  color.Black,
+			wantFG:  color.NewRGBColor(0, 0, 0),
 		},
 		{
 			name:    "default bg on dark theme stays transparent with yellow fg",
@@ -1887,13 +1887,13 @@ func TestSelectionCellStyleTransparencyAndContrast(t *testing.T) {
 			wantFG:  color.Yellow,
 		},
 		{
-			name:    "default bg on light theme stays transparent with black fg",
+			name:    "default bg on light theme stays transparent with true black fg",
 			underCh: " ",
 			underSt: tcell.StyleDefault,
 			mode:    palette.ModeTrueColor,
 			termBG:  lightBG,
 			wantBG:  color.Default,
-			wantFG:  color.Black,
+			wantFG:  color.NewRGBColor(0, 0, 0),
 		},
 		{
 			name:    "mono empty cell is bold non-reversed",
@@ -1949,11 +1949,11 @@ func TestDrawSelectionBoxInheritsUnderlyingBackgrounds(t *testing.T) {
 	if _, st, _ := scr.Get(2, 1); st.GetBackground() != color.NewRGBColor(10, 10, 40) || st.GetForeground() != color.Yellow {
 		t.Fatalf("dark corner (2,1) style = bg:%v fg:%v, want bg:(10,10,40) fg:yellow", st.GetBackground(), st.GetForeground())
 	}
-	if _, st, _ := scr.Get(3, 1); st.GetBackground() != color.NewRGBColor(250, 240, 180) || st.GetForeground() != color.Black {
-		t.Fatalf("bright edge (3,1) style = bg:%v fg:%v, want bg:(250,240,180) fg:black", st.GetBackground(), st.GetForeground())
+	if _, st, _ := scr.Get(3, 1); st.GetBackground() != color.NewRGBColor(250, 240, 180) || st.GetForeground() != color.NewRGBColor(0, 0, 0) {
+		t.Fatalf("bright edge (3,1) style = bg:%v fg:%v, want bg:(250,240,180) fg:rgb(0,0,0)", st.GetBackground(), st.GetForeground())
 	}
-	if _, st, _ := scr.Get(4, 1); st.GetBackground() != color.Default || st.GetForeground() != color.Black {
-		t.Fatalf("light-theme default corner (4,1) style = bg:%v fg:%v, want bg:default fg:black", st.GetBackground(), st.GetForeground())
+	if _, st, _ := scr.Get(4, 1); st.GetBackground() != color.Default || st.GetForeground() != color.NewRGBColor(0, 0, 0) {
+		t.Fatalf("light-theme default corner (4,1) style = bg:%v fg:%v, want bg:default fg:rgb(0,0,0)", st.GetBackground(), st.GetForeground())
 	}
 }
 

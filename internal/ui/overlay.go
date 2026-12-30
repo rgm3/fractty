@@ -314,11 +314,20 @@ func selectionCellStyle(ch string, base tcell.Style, mode palette.ColorMode, ter
 	} else {
 		r, g, b = bg.RGB()
 	}
-	// Switch from yellow to black on warm/bright backgrounds (luma >= 0.45)
+	// Switch from yellow to dark ink on warm/bright backgrounds (luma >= 0.45)
 	// so the marquee stays legible over orange/yellow/white bands and light themes.
+	// Avoid ANSI color.Black on color modes because themes like Solarized Light
+	// remap palette slot 0 to a cream background color.
 	fg := color.Yellow
 	if rgbLuminance(r, g, b) >= 0.45 {
-		fg = color.Black
+		switch mode {
+		case palette.ModeTrueColor:
+			fg = color.NewRGBColor(0, 0, 0)
+		case palette.Mode256:
+			fg = color.PaletteColor(16)
+		default:
+			fg = color.Default
+		}
 	}
 	return tcell.StyleDefault.Background(bg).Foreground(fg).Bold(true)
 }
