@@ -119,21 +119,24 @@ type Options struct {
 	HasGlyphMode    bool   // true when --glyphs specifies an explicit mode (not "auto")
 	AttrMode        palette.AttrMode
 	Invert          bool // --invert: flip ramp/cell polarity (e.g. cardioid as sparse or dense)
-	PaletteIndex    int    // -1 means use terminal default
+	PaletteIndex    int  // -1 means use terminal default
 	HasCustomCenter bool
 	CenterRe        fractal.DD
 	CenterIm        fractal.DD
 	Zoom            float64
 	RotateDeg       float64 // --rotate: initial clockwise rotation in degrees
 	IterOverride    int
-	HasCharAspect   bool        // true when --aspect was provided
-	CharAspect      float64     // --aspect: character cell width:height ratio
-	Background      palette.RGB // --bg: color edges blend toward (zero = black)
-	HasBackground   bool        // --bg was given; skips terminal background detection
-	Print           bool        // --print: render one frame and exit
-	HasSize         bool        // true when --print specified WxH dimensions
-	Width           int         // cell width for --print
-	Height          int         // cell height for --print
+	HasCharAspect   bool                // true when --aspect was provided
+	CharAspect      float64             // --aspect: character cell width:height ratio
+	Background      palette.RGB         // --bg: color edges blend toward (zero = black)
+	HasBackground   bool                // --bg was given; skips terminal background detection
+	Foreground      palette.RGB         // detected terminal foreground (OSC 10)
+	HasForeground   bool                // true when OSC 10 detection returned a foreground color
+	ColorScheme     palette.ColorScheme // detected dark/light terminal color scheme
+	Print           bool                // --print: render one frame and exit
+	HasSize         bool                // true when --print specified WxH dimensions
+	Width           int                 // cell width for --print
+	Height          int                 // cell height for --print
 	ShowVersion     bool
 }
 
@@ -382,6 +385,7 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 		}
 		opts.Background = bg
 		opts.HasBackground = true
+		opts.ColorScheme = palette.SchemeFromRGB(bg)
 	}
 
 	return opts, nil

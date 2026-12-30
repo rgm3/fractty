@@ -1,15 +1,17 @@
 // SPDX-FileCopyrightText: 2022-2026 Roland G. McIntosh
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package termbg queries the terminal's default background color using the
-// xterm OSC 11 control sequence, so edge shading can blend toward the user's
-// actual background instead of pure black.
+// Package termbg queries the terminal's default foreground and background
+// colors using the xterm OSC 10 and OSC 11 control sequences, so edge shading
+// can blend toward the user's actual background and UI themes can detect
+// dark/light polarity at startup.
 //
-// The query is followed by a Primary Device Attributes request (DA1). Nearly
-// every terminal answers DA1, and replies arrive in order, so seeing the DA1
-// reply means the terminal has finished answering: detection returns promptly
-// on terminals that ignore OSC 11 instead of waiting out the full timeout, and
-// both replies are consumed before tcell takes over the input stream.
+// The queries are followed by a Primary Device Attributes request (DA1).
+// Nearly every terminal answers DA1, and replies arrive in order, so seeing
+// the DA1 reply means the terminal has finished answering: detection returns
+// promptly on terminals that ignore OSC 10/11 instead of waiting out the full
+// timeout, and all replies are consumed before tcell takes over the input
+// stream.
 package termbg
 
 import (
@@ -27,20 +29,51 @@ const DefaultTimeout = 300 * time.Millisecond
 // up, avoiding unbounded growth if keys are held down during startup.
 const maxReplyBytes = 4096
 
-// querySeq asks for the default background color (OSC 11, ST-terminated),
-// followed by DA1 as a reply sentinel.
-const querySeq = "\x1b]11;?\x1b\\" + "\x1b[c"
+// Colors holds the terminal default foreground and background colors returned
+// by OSC 10 and OSC 11 queries.
+type Colors struct {
+	Fg    palette.RGB
+	HasFg bool
+	Bg    palette.RGB
+	HasBg bool
+}
+
+// querySeq asks for the default foreground (OSC 10) and background (OSC 11)
+// colors (ST-terminated), followed by DA1 as a reply sentinel.
+const querySeq = "\x1b]10;?\x1b\\" + "\x1b]11;?\x1b\\" + "\x1b[c"
 
 // Detect queries the controlling terminal for its background color. It must be
 // called before the terminal UI library takes over the terminal. It returns
 // false if the terminal is unavailable, does not support the query, or does
 // not reply within timeout.
 func Detect(timeout time.Duration) (palette.RGB, bool) {
-	reply, err := query(timeout)
-	if err != nil && len(reply) == 0 {
+	c, ok := DetectColors(timeout)
+	if !ok || !c.HasBg {
 		return palette.RGB{}, false
 	}
-	return ParseReply(reply)
+	return c.Bg, true
+}
+
+// DetectColors queries the controlling terminal for its default foreground and
+// background colors. It must be called before the terminal UI library takes
+// over the terminal. It returns false if the terminal is unavailable or
+// neither query returned a valid color.
+func DetectColors(timeout time.Duration) (Colors, bool) {
+	reply, err := query(timeout)
+	if err != nil && len(reply) == 0 {
+		return Colors{}, false
+	}
+	c := ParseColorsReply(reply)
+	return c, c.HasFg || c.HasBg
+}
+
+// ParseColorsReply extracts the OSC 10 foreground and OSC 11 background colors
+// from a terminal reply. Surrounding bytes, such as the DA1 reply, are ignored.
+func ParseColorsReply(b []byte) Colors {
+	var c Colors
+	c.Fg, c.HasFg = parseOSCReply(b, []byte("\x1b]10;"))
+	c.Bg, c.HasBg = parseOSCReply(b, []byte("\x1b]11;"))
+	return c
 }
 
 // ParseReply extracts the color from an OSC 11 reply such as
@@ -48,11 +81,15 @@ func Detect(timeout time.Duration) (palette.RGB, bool) {
 // component, "rgb:" or "rgba:" prefix). Surrounding bytes, such as the DA1
 // reply, are ignored.
 func ParseReply(b []byte) (palette.RGB, bool) {
-	start := bytes.Index(b, []byte("\x1b]11;"))
+	return parseOSCReply(b, []byte("\x1b]11;"))
+}
+
+func parseOSCReply(b, prefix []byte) (palette.RGB, bool) {
+	start := bytes.Index(b, prefix)
 	if start < 0 {
 		return palette.RGB{}, false
 	}
-	body := b[start+5:]
+	body := b[start+len(prefix):]
 	end := -1
 	for i := 0; i < len(body); i++ {
 		switch body[i] {
