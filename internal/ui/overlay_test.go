@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gdamore/tcell/v3"
 	"github.com/gdamore/tcell/v3/color"
@@ -86,9 +87,9 @@ func TestOverlayKindTransitions(t *testing.T) {
 		t.Fatalf("after second 'b': dirty=%v quit=%v overlay=%v", dirty, quit, app.ActiveOverlay())
 	}
 
-	// Open Bookmarks, dismiss via mouse click.
+	// Open Bookmarks, dismiss via mouse click outside the dialog.
 	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "b", tcell.ModNone), w, h)
-	if d := app.HandleMouseEvent(tcell.NewEventMouse(5, 5, tcell.ButtonPrimary, tcell.ModNone), w, h); d != DirtyChrome {
+	if d := app.HandleMouseEvent(tcell.NewEventMouse(70, 20, tcell.ButtonPrimary, tcell.ModNone), w, h); d != DirtyChrome {
 		t.Fatalf("expected DirtyChrome on click dismissal, got %v", d)
 	}
 	if app.ActiveOverlay() != OverlayNone {
@@ -535,4 +536,183 @@ func TestAdjustForResizeClampsHelpScroll(t *testing.T) {
 	if got := app.ChromeSnapshot().HelpScroll; got != 0 {
 		t.Fatalf("HelpScroll after resizing taller = %d, want 0", got)
 	}
+}
+
+func TestBookmarksMouseClickSelectsOrDismisses(t *testing.T) {
+	const w, h = 80, 24
+	if len(config.BuiltinBookmarks) < 3 {
+		t.Fatal("expected at least 3 built-in bookmarks")
+	}
+
+	// Open bookmarks; box sits at x0=1, y0=1, top border at y=1, items start at y=2.
+	// Clicking bookmark 2's number (col 4, row 4) selects it and starts flight animation.
+	app := NewState()
+	app.ResetForSize(w, h)
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "b", tcell.ModNone), w, h)
+	dirty := app.HandleMouseEvent(tcell.NewEventMouse(4, 4, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	if dirty != (DirtyView | DirtyChrome) {
+		t.Fatalf("left click on bookmark number: dirty=%v, want DirtyView|DirtyChrome", dirty)
+	}
+	if app.ActiveOverlay() != OverlayNone {
+		t.Fatalf("expected overlay to close after clicking bookmark, got %v", app.ActiveOverlay())
+	}
+	if got := app.ChromeSnapshot().BookmarkIdx; got != 2 {
+		t.Fatalf("BookmarkIdx after clicking row 2 = %d, want 2", got)
+	}
+	if !app.Snapshot().Animating {
+		t.Fatal("expected bookmark click to start animation")
+	}
+
+	// Clicking bookmark 1's name (col 8, row 3) selects it.
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "b", tcell.ModNone), w, h)
+	dirty = app.HandleMouseEvent(tcell.NewEventMouse(8, 3, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	if dirty != (DirtyView | DirtyChrome) {
+		t.Fatalf("left click on bookmark name: dirty=%v, want DirtyView|DirtyChrome", dirty)
+	}
+	if got := app.ChromeSnapshot().BookmarkIdx; got != 1 {
+		t.Fatalf("BookmarkIdx after clicking row 1 = %d, want 1", got)
+	}
+
+	// Right-clicking a bookmark row dismisses instead of selecting.
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "b", tcell.ModNone), w, h)
+	dirty = app.HandleMouseEvent(tcell.NewEventMouse(8, 4, tcell.ButtonSecondary, tcell.ModNone), w, h)
+	if dirty != DirtyChrome || app.ActiveOverlay() != OverlayNone {
+		t.Fatalf("right click in bookmarks: dirty=%v overlay=%v, want DirtyChrome and OverlayNone", dirty, app.ActiveOverlay())
+	}
+	if got := app.ChromeSnapshot().BookmarkIdx; got != 1 {
+		t.Fatalf("right click should not change BookmarkIdx: got %d, want 1", got)
+	}
+
+	// Clicking outside the box dismisses without changing selection.
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "b", tcell.ModNone), w, h)
+	dirty = app.HandleMouseEvent(tcell.NewEventMouse(70, 20, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	if dirty != DirtyChrome || app.ActiveOverlay() != OverlayNone {
+		t.Fatalf("outside click in bookmarks: dirty=%v overlay=%v", dirty, app.ActiveOverlay())
+	}
+	if got := app.ChromeSnapshot().BookmarkIdx; got != 1 {
+		t.Fatalf("outside click should not change BookmarkIdx: got %d, want 1", got)
+	}
+
+	// Clicking on a scrolled compact bookmark list picks the visible item, not the raw row index.
+	const cw, ch = 15, 5
+	compact := NewState()
+	compact.ResetForSize(cw, ch)
+	compact.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "b", tcell.ModNone), cw, ch)
+	// Scroll down to the last bookmark so the window shifts.
+	compact.HandleKeyEvent(tcell.NewEventKey(tcell.KeyEnd, "", tcell.ModNone), cw, ch)
+	lastIdx := len(config.BuiltinBookmarks) - 1
+	layout, ok := computeListModalLayout(cw, ch, bookmarksBoxW, len(config.BuiltinBookmarks), lastIdx)
+	if !ok || layout.start == 0 {
+		t.Fatalf("expected scrolled compact bookmarks layout, got ok=%v start=%d", ok, layout.start)
+	}
+	dirty = compact.HandleMouseEvent(tcell.NewEventMouse(3, 0, tcell.ButtonPrimary, tcell.ModNone), cw, ch)
+	if dirty != (DirtyView | DirtyChrome) {
+		t.Fatalf("compact click: dirty=%v, want DirtyView|DirtyChrome", dirty)
+	}
+	if got := compact.ChromeSnapshot().BookmarkIdx; got != layout.start {
+		t.Fatalf("compact click BookmarkIdx = %d, want %d", got, layout.start)
+	}
+}
+
+func TestOverlayMouseWheelScrollsBookmarksAndHelp(t *testing.T) {
+	// Help overlay on a short terminal (80x10) scrolls down and back up, clamped at both ends.
+	const w, h = 80, 10
+	app := NewState()
+	app.ResetForSize(w, h)
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "?", tcell.ModNone), w, h)
+
+	if d := app.HandleMouseEvent(tcell.NewEventMouse(40, 5, tcell.WheelUp, tcell.ModNone), w, h); d != DirtyNone {
+		t.Fatalf("WheelUp at top of Help: dirty=%v, want DirtyNone", d)
+	}
+	if d := app.HandleMouseEvent(tcell.NewEventMouse(40, 5, tcell.WheelDown, tcell.ModNone), w, h); d != DirtyChrome {
+		t.Fatalf("WheelDown in Help: dirty=%v, want DirtyChrome", d)
+	}
+	if got := app.ChromeSnapshot().HelpScroll; got != 1 {
+		t.Fatalf("HelpScroll after WheelDown = %d, want 1", got)
+	}
+	if d := app.HandleMouseEvent(tcell.NewEventMouse(40, 5, tcell.WheelUp, tcell.ModNone), w, h); d != DirtyChrome {
+		t.Fatalf("WheelUp in Help: dirty=%v, want DirtyChrome", d)
+	}
+	if got := app.ChromeSnapshot().HelpScroll; got != 0 {
+		t.Fatalf("HelpScroll after WheelUp = %d, want 0", got)
+	}
+	// Horizontal wheel does not leak through to rotate the fractal behind the overlay.
+	vpBefore := app.ViewportSnapshot()
+	if d := app.HandleMouseEvent(tcell.NewEventMouse(40, 5, tcell.WheelLeft, tcell.ModNone), w, h); d != DirtyNone {
+		t.Fatalf("WheelLeft in Help: dirty=%v, want DirtyNone", d)
+	}
+	if app.ViewportSnapshot() != vpBefore {
+		t.Fatal("WheelLeft rotated viewport while Help overlay was open")
+	}
+
+	// Bookmarks overlay wheel moves selection and clamps at 0 and len-1.
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "b", tcell.ModNone), w, h)
+	if d := app.HandleMouseEvent(tcell.NewEventMouse(10, 5, tcell.WheelUp, tcell.ModNone), w, h); d != DirtyNone {
+		t.Fatalf("WheelUp at first bookmark: dirty=%v, want DirtyNone", d)
+	}
+	if d := app.HandleMouseEvent(tcell.NewEventMouse(10, 5, tcell.WheelDown, tcell.ModNone), w, h); d != DirtyChrome {
+		t.Fatalf("WheelDown in Bookmarks: dirty=%v, want DirtyChrome", d)
+	}
+	if got := app.ChromeSnapshot().BookmarkIdx; got != 1 {
+		t.Fatalf("BookmarkIdx after WheelDown = %d, want 1", got)
+	}
+	if d := app.HandleMouseEvent(tcell.NewEventMouse(10, 5, tcell.WheelUp, tcell.ModNone), w, h); d != DirtyChrome {
+		t.Fatalf("WheelUp in Bookmarks: dirty=%v, want DirtyChrome", d)
+	}
+	if got := app.ChromeSnapshot().BookmarkIdx; got != 0 {
+		t.Fatalf("BookmarkIdx after WheelUp = %d, want 0", got)
+	}
+	// Clamp at the last bookmark, simulating spaced wheel notches past the coalescing window.
+	lastIdx := len(config.BuiltinBookmarks) - 1
+	for range lastIdx + 3 {
+		app.mu.Lock()
+		app.lastOverlayWheelAt = time.Time{}
+		app.mu.Unlock()
+		app.HandleMouseEvent(tcell.NewEventMouse(10, 5, tcell.WheelDown, tcell.ModNone), w, h)
+	}
+	if got := app.ChromeSnapshot().BookmarkIdx; got != lastIdx {
+		t.Fatalf("BookmarkIdx after repeated WheelDown = %d, want clamped %d", got, lastIdx)
+	}
+	// Confirm viewport did not zoom behind the bookmarks menu.
+	if app.ViewportSnapshot() != vpBefore {
+		t.Fatal("wheel event zoomed viewport while Bookmarks overlay was open")
+	}
+}
+
+func TestOverlayWheelCoalescesBurst(t *testing.T) {
+	const w, h = 80, 10
+	app := NewState()
+	app.ResetForSize(w, h)
+	base := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
+
+	// Simulate a 3-event Windows wheel notch arriving within 2ms in Bookmarks.
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "b", tcell.ModNone), w, h)
+	app.mu.Lock()
+	if !app.allowOverlayWheelLocked(OverlayBookmarks, 1, base) {
+		app.mu.Unlock()
+		t.Fatal("first wheel event in burst should be allowed")
+	}
+	if app.allowOverlayWheelLocked(OverlayBookmarks, 1, base.Add(time.Millisecond)) {
+		app.mu.Unlock()
+		t.Fatal("second wheel event inside coalescing window should be suppressed")
+	}
+	if app.allowOverlayWheelLocked(OverlayBookmarks, 1, base.Add(2*time.Millisecond)) {
+		app.mu.Unlock()
+		t.Fatal("third wheel event inside coalescing window should be suppressed")
+	}
+	// Reversing direction responds immediately.
+	if !app.allowOverlayWheelLocked(OverlayBookmarks, -1, base.Add(3*time.Millisecond)) {
+		app.mu.Unlock()
+		t.Fatal("direction reversal should bypass coalescing window")
+	}
+	// Once the window elapses, the next same-direction event is allowed.
+	if app.allowOverlayWheelLocked(OverlayBookmarks, -1, base.Add(3*time.Millisecond+overlayWheelCoalesceWindow/2)) {
+		app.mu.Unlock()
+		t.Fatal("same-direction event before window expiry should be suppressed")
+	}
+	if !app.allowOverlayWheelLocked(OverlayBookmarks, -1, base.Add(3*time.Millisecond+overlayWheelCoalesceWindow)) {
+		app.mu.Unlock()
+		t.Fatal("same-direction event at window expiry should be allowed")
+	}
+	app.mu.Unlock()
 }

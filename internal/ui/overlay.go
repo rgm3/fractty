@@ -515,6 +515,94 @@ type listModalSpec struct {
 	LabelWidth  int
 }
 
+const (
+	defaultListModalBoxW = 46
+	bookmarksBoxW        = 52
+)
+
+type listModalLayout struct {
+	compact bool
+	x0, y0  int
+	w, h    int
+	itemY0  int
+	start   int
+	end     int
+}
+
+func computeListModalLayout(sw, sh, boxW, count, selectedIdx int) (listModalLayout, bool) {
+	if sw < minCompactOverlayW || sh < minCompactOverlayH || count <= 0 {
+		return listModalLayout{}, false
+	}
+	sel := min(max(selectedIdx, 0), count-1)
+	if isCompactOverlay(sw, sh) {
+		visible := min(sh, count)
+		start, end := centeredScrollWindow(sel, count, visible)
+		return listModalLayout{
+			compact: true,
+			w:       sw,
+			h:       sh,
+			itemY0:  0,
+			start:   start,
+			end:     end,
+		}, true
+	}
+	if boxW <= 0 {
+		boxW = defaultListModalBoxW
+	}
+	boxH := count + 4 // top border + entries + footer + bottom border
+	x0 := 1
+	if sw < boxW+2 {
+		x0 = 0
+	}
+	y0 := 1
+	if sh < boxH+2 {
+		y0 = 0
+	}
+	w := min(sw-x0, boxW)
+	h := min(sh-y0, boxH)
+	if w < 16 || h < 5 {
+		return listModalLayout{}, false
+	}
+	visible := h - 3 // rows between top border (y0) and footer (y0+h-2)
+	start, end := 0, 0
+	if visible > 0 {
+		start, end = centeredScrollWindow(sel, count, visible)
+	}
+	return listModalLayout{
+		compact: false,
+		x0:      x0,
+		y0:      y0,
+		w:       w,
+		h:       h,
+		itemY0:  y0 + 1,
+		start:   start,
+		end:     end,
+	}, true
+}
+
+func (l listModalLayout) itemAt(x, y int) (int, bool) {
+	minX, maxX := l.x0+1, l.x0+l.w-1
+	if l.compact {
+		minX, maxX = 0, l.w
+	}
+	if x < minX || x >= maxX {
+		return 0, false
+	}
+	row := y - l.itemY0
+	if row < 0 || row >= l.end-l.start {
+		return 0, false
+	}
+	return l.start + row, true
+}
+
+func bookmarkAt(sw, sh, selectedIdx, count, x, y int) (int, bool) {
+	layout, ok := computeListModalLayout(sw, sh, bookmarksBoxW, count, selectedIdx)
+	if !ok {
+		return 0, false
+	}
+	return layout.itemAt(x, y)
+}
+
 func drawListModal(s tcell.Screen, spec listModalSpec, cellWidth int, theme overlayTheme) {
 	sw, sh := s.Size()
 	if sw < minCompactOverlayW || sh < minCompactOverlayH {
@@ -525,14 +613,14 @@ func drawListModal(s tcell.Screen, spec listModalSpec, cellWidth int, theme over
 
 	// Compact borderless fallback for tiny panes.
 	if isCompactOverlay(sw, sh) {
-		if n == 0 {
+		layout, ok := computeListModalLayout(sw, sh, spec.BoxW, n, spec.SelectedIdx)
+		if !ok {
 			return
 		}
-		visible := min(sh, n)
 		sel := min(max(spec.SelectedIdx, 0), n-1)
-		start, end := centeredScrollWindow(sel, n, visible)
-		maxX := prepareCompactOverlay(s, sw, sh, cellWidth, start, end, n)
-		for rowIdx, i := 0, start; i < end; rowIdx, i = rowIdx+1, i+1 {
+		visible := layout.end - layout.start
+		maxX := prepareCompactOverlay(s, sw, sh, cellWidth, layout.start, layout.end, n)
+		for rowIdx, i := 0, layout.start; i < layout.end; rowIdx, i = rowIdx+1, i+1 {
 			item := spec.Items[i]
 			ks, ls := theme.itemKey, theme.itemLabel
 			if i == sel {
@@ -550,13 +638,13 @@ func drawListModal(s tcell.Screen, spec listModalSpec, cellWidth int, theme over
 				putClipped(s, x, rowIdx, maxX, item.Label, ls)
 			}
 		}
-		drawScrollIndicators(s, sw-1, 0, visible-1, start, end, n, theme)
+		drawScrollIndicators(s, sw-1, 0, visible-1, layout.start, layout.end, n, theme)
 		return
 	}
 
 	boxW := spec.BoxW
 	if boxW <= 0 {
-		boxW = 46
+		boxW = defaultListModalBoxW
 	}
 	boxH := n + 4 // top border + entries + footer + bottom border
 
@@ -583,8 +671,9 @@ func drawListModal(s tcell.Screen, spec listModalSpec, cellWidth int, theme over
 
 	visible := h - 3 // rows between top border (y0) and footer (y0+h-2)
 	if n > 0 && visible > 0 {
+		layout, _ := computeListModalLayout(sw, sh, spec.BoxW, n, spec.SelectedIdx)
 		sel := min(max(spec.SelectedIdx, 0), n-1)
-		start, end := centeredScrollWindow(sel, n, visible)
+		start, end := layout.start, layout.end
 
 		maxKeyW := 0
 		labelW := spec.LabelWidth
@@ -606,7 +695,7 @@ func drawListModal(s tcell.Screen, spec listModalSpec, cellWidth int, theme over
 
 		for rowIdx, i := 0, start; i < end; rowIdx, i = rowIdx+1, i+1 {
 			item := spec.Items[i]
-			y := y0 + 1 + rowIdx
+			y := layout.itemY0 + rowIdx
 			ks, ls, ds := theme.itemKey, theme.itemLabel, theme.itemDesc
 			prefix := "  "
 			if i == sel {
@@ -657,7 +746,7 @@ func drawBookmarksOverlay(s tcell.Screen, selectedIdx int, cellWidth int, theme 
 		Footer:      footer,
 		Items:       items,
 		SelectedIdx: selectedIdx,
-		BoxW:        52,
+		BoxW:        bookmarksBoxW,
 		LabelWidth:  13,
 	}, cellWidth, theme)
 }

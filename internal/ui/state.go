@@ -51,6 +51,11 @@ const (
 	wheelDensityMaxFactor  = 1.14
 	wheelDensityBurstWin   = 120 * time.Millisecond
 	wheelDensityRampDur    = 450 * time.Millisecond
+
+	// overlayWheelCoalesceWindow collapses rapid same-direction wheel bursts
+	// (such as Windows' default 3-lines-per-notch terminal scroll events) into
+	// one step per window while still letting continuous scrolling advance.
+	overlayWheelCoalesceWindow = 40 * time.Millisecond
 )
 
 // DirtyFlags classifies which tiers of the rendering pipeline are invalidated
@@ -226,6 +231,10 @@ type State struct {
 	lastWheelDensityDir    int
 	lastWheelDensityAt     time.Time
 	wheelDensityBurstStart time.Time
+
+	lastOverlayWheelOverlay OverlayKind
+	lastOverlayWheelDir     int
+	lastOverlayWheelAt      time.Time
 
 	// Automatic iteration tuning (see maxIterLocked / AutoTuneIterations).
 	// manualIter is set once the user picks a limit with i/I or --iter; it
@@ -521,6 +530,7 @@ func (s *State) openOverlayLocked(kind OverlayKind) {
 		s.helpScroll = 0
 	}
 	s.activeOverlay = kind
+	s.lastOverlayWheelAt = time.Time{}
 	if kind != OverlayNone {
 		s.drag = dragSession{}
 	}

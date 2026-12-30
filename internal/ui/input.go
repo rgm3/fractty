@@ -427,11 +427,22 @@ func (s *State) HandleMouseEvent(ev *tcell.EventMouse, w, h int) DirtyFlags {
 	buttons := ev.Buttons()
 	mods := ev.Modifiers()
 
-	// If an overlay is open, clicking dismisses it instead of zooming behind the dialog.
+	// If an overlay is open, wheel events scroll it, left-clicking a bookmark
+	// row selects it, and clicking elsewhere dismisses the dialog.
 	if s.activeOverlay != OverlayNone {
+		if buttons&(tcell.WheelUp|tcell.WheelDown) != 0 {
+			return s.handleOverlayWheelLocked(buttons, ev.When())
+		}
 		if buttons&(tcell.ButtonPrimary|tcell.ButtonSecondary) != 0 {
 			if s.inFocusGraceLocked(ev.When()) {
 				return DirtyNone
+			}
+			if s.activeOverlay == OverlayBookmarks && buttons&tcell.ButtonPrimary != 0 {
+				if idx, ok := bookmarkAt(s.scrW, s.scrH, s.bookmarkIdx, len(config.BuiltinBookmarks), x, y); ok {
+					s.bookmarkIdx = idx
+					s.startBookmarkAnimationLocked(config.BuiltinBookmarks[idx], w, h)
+					return DirtyView | DirtyChrome
+				}
 			}
 			s.openOverlayLocked(OverlayNone)
 			s.drag = dragSession{}
@@ -644,6 +655,64 @@ func (s *State) startDragLocked(mode dragMode, x, y int) DirtyFlags {
 		anchorVP: s.vp,
 	}
 	return dirty
+}
+
+// allowOverlayWheelLocked applies a leading-edge coalescing window to
+// same-direction wheel events inside overlays so OS-multiplied scroll notches
+// (e.g. 3 events per notch on Windows) advance by a single item per window.
+// Suppressed events do not extend the window, so continuous scrolling still
+// advances smoothly and reversing direction responds immediately.
+func (s *State) allowOverlayWheelLocked(overlay OverlayKind, dir int, now time.Time) bool {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if s.lastOverlayWheelOverlay == overlay &&
+		s.lastOverlayWheelDir == dir &&
+		!s.lastOverlayWheelAt.IsZero() &&
+		now.Before(s.lastOverlayWheelAt.Add(overlayWheelCoalesceWindow)) {
+		return false
+	}
+	s.lastOverlayWheelOverlay = overlay
+	s.lastOverlayWheelDir = dir
+	s.lastOverlayWheelAt = now
+	return true
+}
+
+func (s *State) handleOverlayWheelLocked(buttons tcell.ButtonMask, now time.Time) DirtyFlags {
+	delta := 0
+	if buttons&tcell.WheelUp != 0 {
+		delta = -1
+	} else if buttons&tcell.WheelDown != 0 {
+		delta = 1
+	}
+	if delta == 0 {
+		return DirtyNone
+	}
+	if !s.allowOverlayWheelLocked(s.activeOverlay, delta, now) {
+		return DirtyNone
+	}
+	switch s.activeOverlay {
+	case OverlayHelp:
+		next := clampHelpScroll(s.helpScroll+delta, s.scrW, s.scrH)
+		if next == s.helpScroll {
+			return DirtyNone
+		}
+		s.helpScroll = next
+		return DirtyChrome
+	case OverlayBookmarks:
+		n := len(config.BuiltinBookmarks)
+		if n <= 0 {
+			return DirtyNone
+		}
+		next := min(max(s.bookmarkIdx+delta, 0), n-1)
+		if next == s.bookmarkIdx {
+			return DirtyNone
+		}
+		s.bookmarkIdx = next
+		return DirtyChrome
+	default:
+		return DirtyNone
+	}
 }
 
 func (s *State) handleWheelLocked(x, y, w, h int, buttons tcell.ButtonMask, mods tcell.ModMask, now time.Time) DirtyFlags {
