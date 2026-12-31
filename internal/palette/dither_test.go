@@ -492,3 +492,26 @@ func TestMosaicSetFitting(t *testing.T) {
 		t.Fatalf("mono top half = %q, want ▀", m)
 	}
 }
+
+func TestDefaultASCII8x8Set(t *testing.T) {
+	if len(DefaultASCII8x8Set.Symbols) != len(DefaultASCIIFitChars) {
+		t.Fatalf("DefaultASCII8x8Set has %d symbols, want %d", len(DefaultASCII8x8Set.Symbols), len(DefaultASCIIFitChars))
+	}
+	seen := make(map[uint64]string, len(DefaultASCII8x8Set.Symbols))
+	for _, sym := range DefaultASCII8x8Set.Symbols {
+		if len(sym.Ch) != 1 || sym.Ch[0] < 0x20 || sym.Ch[0] > 0x7e {
+			t.Fatalf("non-printable-ASCII symbol %q in DefaultASCII8x8Set", sym.Ch)
+		}
+		if prev, ok := seen[sym.Bits]; ok {
+			t.Fatalf("duplicate 8x8 bitmap between %q and %q", prev, sym.Ch)
+		}
+		seen[sym.Bits] = sym.Ch
+	}
+	// Pure ASCII mode must never emit the full-block Unicode glyph.
+	if m := DefaultASCII8x8Set.FitMosaicMono(^uint64(0)); m != "@" {
+		t.Fatalf("DefaultASCII8x8Set mono full = %q, want @", m)
+	}
+	if m := DefaultASCII8x8Set.FitMosaicMono(0); m != " " {
+		t.Fatalf("DefaultASCII8x8Set mono empty = %q, want space", m)
+	}
+}

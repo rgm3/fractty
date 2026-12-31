@@ -23,7 +23,8 @@ type MosaicSymbol struct {
 // MosaicSet is a compiled collection of 8x8 binary geometric symbols used for
 // fast popcount-shortlisted shape and color cell fitting.
 type MosaicSet struct {
-	Symbols []MosaicSymbol
+	Symbols     []MosaicSymbol
+	NoFullBlock bool // skip '█' fallback in FitMosaicMono (for pure-ASCII sets)
 }
 
 func mosaicBit(px, py int) uint64 {
@@ -366,8 +367,10 @@ func (m *MosaicSet) FitMosaicMono(cellBits uint64) string {
 	}
 	// Check full block (all 64 bits set), which is omitted from MosaicSet in
 	// favor of space+bg in color modes.
-	if hd := bits.OnesCount64(^cellBits); hd < bestHD {
-		return "█"
+	if !m.NoFullBlock {
+		if hd := bits.OnesCount64(^cellBits); hd < bestHD {
+			return "█"
+		}
 	}
 	return bestCh
 }
