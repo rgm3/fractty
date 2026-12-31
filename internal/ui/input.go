@@ -189,15 +189,15 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 		case "f", "F":
 			sh := s.shadingLocked()
 			if !sh.supportsGlow() {
-				s.setStatusLocked("Cell bg glow: n/a")
+				s.setStatusLocked("Background glow: n/a")
 				return DirtyChrome, false
 			}
 			if sh.effectiveGlow(sh.wideRamp()) {
 				s.glowMode = palette.GlowOff
-				s.setStatusLocked("Cell bg glow: off")
+				s.setStatusLocked("Background glow: off")
 			} else {
 				s.glowMode = palette.GlowOn
-				s.setStatusLocked("Cell bg glow: on")
+				s.setStatusLocked("Background glow: on")
 			}
 			return DirtyShading | DirtyChrome, false
 		case "v", "V":

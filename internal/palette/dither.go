@@ -647,6 +647,11 @@ func (p Palette) rampLen(mode ColorMode, scheme ColorScheme) int {
 	return len(p.ramp16)
 }
 
+// StopCount returns the number of discrete color stops in p for mode and scheme.
+func (p Palette) StopCount(mode ColorMode, scheme ColorScheme) int {
+	return p.rampLen(mode, scheme)
+}
+
 func (p Palette) orderedStopIdx(idx, n int) int {
 	i := ((idx % n) + n) % n
 	if p.reversed {

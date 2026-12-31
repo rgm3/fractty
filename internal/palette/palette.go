@@ -566,6 +566,48 @@ func DimmedBGColor(fg color.Color, termBG RGB, alpha float64, mode ColorMode) co
 	}
 }
 
+// PastelBGColor tints a light terminal background toward fg's hue without
+// muddying dark ink colors. When fg is darker than targetLum, it is lifted
+// toward white first so dark stops (e.g. deep GameBoy greens) produce a clean
+// pastel watercolor wash instead of gray-green smudges.
+func PastelBGColor(fg color.Color, termBG RGB, alpha float64, mode ColorMode) color.Color {
+	if fg == color.Default || fg == color.None || !fg.Valid() || alpha <= 0 {
+		return color.Default
+	}
+	r, g, b := fg.RGB()
+	fr, fgC, fb := float64(r), float64(g), float64(b)
+	fgLum := (0.2126*fr + 0.7152*fgC + 0.0722*fb) / 255.0
+	const targetLum = 0.65
+	if fgLum < targetLum {
+		denom := 1.0 - fgLum
+		if denom > 1e-6 {
+			lift := min(max((targetLum-fgLum)/denom, 0.0), 1.0)
+			fr += (255.0 - fr) * lift
+			fgC += (255.0 - fgC) * lift
+			fb += (255.0 - fb) * lift
+		}
+	}
+	br := int32(math.Round(float64(termBG.R) + (fr-float64(termBG.R))*alpha))
+	bg := int32(math.Round(float64(termBG.G) + (fgC-float64(termBG.G))*alpha))
+	bb := int32(math.Round(float64(termBG.B) + (fb-float64(termBG.B))*alpha))
+	switch mode {
+	case ModeTrueColor:
+		c := color.NewRGBColor(br, bg, bb)
+		if c == fg {
+			return color.Default
+		}
+		return c
+	case Mode256:
+		c := color.PaletteColor(nearestXTerm256Index(br, bg, bb))
+		if c == fg {
+			return color.Default
+		}
+		return c
+	default:
+		return color.Default
+	}
+}
+
 // buildRamp256 samples p's truecolor curve across [0, 1) and quantizes each
 // stop to its nearest xterm-256 index, deduplicating consecutive repeats so
 // every adjacent pair produces a distinct transition for Bayer and mix dithering.

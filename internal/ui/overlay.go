@@ -420,7 +420,7 @@ var helpEntries = []helpEntry{
 	{key: "Palette", desc: "c / C (cycle)  v (reverse)  , / . (density)"},
 	{key: "Dither", desc: "d / D (none / bayer)"},
 	{key: "Glyphs", desc: "g / G (half / quad / braille / shade / ascii*)"},
-	{key: "Attrs/Glow", desc: "a / A (dim/bold)  f / F (cell bg glow)"},
+	{key: "Attrs/Glow", desc: "a / A (dim/bold)  f / F (bg glow)"},
 	{key: "Color mode", desc: "m / M (mono / 16 / 256 / truecolor)"},
 	{key: "Invert", desc: "i / I (flip interior or cell polarity)"},
 	{key: "Iterations", desc: "n / N (2x / half; auto on reset)"},

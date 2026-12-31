@@ -141,7 +141,14 @@ func putLineCell(
 
 	// Contour frequency scales directly with user colorScale so adjusting color
 	// density interactively tightens or loosens the topographic rings.
+	// On cyclic discrete palettes (e.g. CGA, C64, PICO8), lock contour rings
+	// directly to stop boundaries so lines sit cleanly on glow band seams.
 	contourFreq := 1.9 * palette.LogColorFreq * max(scale, 0.1)
+	if pal.IsDiscrete() && !pal.IsMonotonic() {
+		if n := pal.StopCount(shading.ColorMode, shading.ColorScheme); n > 0 {
+			contourFreq = float64(n) * palette.LogColorFreq * max(scale, 0.1)
+		}
+	}
 
 	var inGrid [6][4]float64
 	var isoGrid [6][4]float64
@@ -347,7 +354,30 @@ func putLineCell(
 		}
 	}
 
+	lineGlowBG := func(c color.Color) color.Color {
+		if shading.ColorScheme == palette.SchemeLight {
+			return palette.PastelBGColor(c, shading.Background, 0.22, shading.ColorMode)
+		}
+		alpha := fineDimBGForMode(shading.ColorMode, shading.ColorScheme) * 0.65
+		return palette.DimmedBGColor(c, shading.Background, alpha, shading.ColorMode)
+	}
+
 	if edgeBits == 0 {
+		if hasEscaped && shading.effectiveGlow(1) {
+			var gCol color.Color
+			if shading.ColorMode == palette.ModeTrueColor && !pal.IsDiscrete() {
+				gCol = pal.ColorForSmoothShaded(maxEscVal, 1.0, palette.ModeTrueColor, scale, shading.Background)
+			} else {
+				noDither := shading
+				noDither.DitherMode = palette.DitherNone
+				gCol = pixelColor(buf, maxEscIdx, maxEscX, maxEscY, offX, offY, monoLo, monoHi, pal, noDither, scale)
+			}
+			if gCol != color.Default {
+				bg := lineGlowBG(gCol)
+				s.Put(x, row, " ", tcell.StyleDefault.Background(bg))
+				return
+			}
+		}
 		s.Put(x, row, " ", tcell.StyleDefault)
 		return
 	}
@@ -375,7 +405,8 @@ func putLineCell(
 		} else {
 			// Exact isoline-level coloring: every cell along ring bestLevel gets
 			// the exact same solid color, eliminating 16-color flicker.
-			isoVal = float32(math.Exp2(float64(bestLevel)/contourFreq) - 1.0)
+			// The tiny +1e-6 keeps discrete stop boundaries from rounding down.
+			isoVal = float32(math.Exp2((float64(bestLevel)+1e-6)/contourFreq) - 1.0)
 			if isoVal < 0 {
 				isoVal = 0
 			}
@@ -426,8 +457,7 @@ func putLineCell(
 	fg = ensureLineContrast(fg, shading.Background, shading.ColorMode)
 	bg := color.Default
 	if shading.effectiveGlow(1) {
-		alpha := fineDimBGForMode(shading.ColorMode, shading.ColorScheme) * 0.65
-		bg = palette.DimmedBGColor(fg, shading.Background, alpha, shading.ColorMode)
+		bg = lineGlowBG(fg)
 	}
 	st := tcell.StyleDefault.Background(bg).Foreground(fg)
 	if shading.UseAttrs {

@@ -268,7 +268,7 @@ func (s ShadingState) effectiveGlow(cellWidth int) bool {
 		return s.ColorMode == palette.ModeTrueColor &&
 			(s.GlyphMode == palette.GlyphASCIIFine ||
 				s.GlyphMode == palette.GlyphBraille ||
-				s.GlyphMode == palette.GlyphLine ||
+				(s.GlyphMode == palette.GlyphLine && s.ColorScheme != palette.SchemeLight) ||
 				(s.GlyphMode == palette.GlyphCustom && cellWidth > 1))
 	}
 }
