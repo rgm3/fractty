@@ -64,6 +64,7 @@ func glyphChoices() []valueChoice {
 		{Name: "ascii"},
 		{Name: "ascii-fine"},
 		{Name: "ascii-hd"},
+		{Name: "line"},
 	}
 }
 

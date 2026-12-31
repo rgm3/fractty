@@ -87,27 +87,81 @@ and 75% foreground coverage, ordered-dithered across those 4 steps when `bayer`
 is active). In monochrome and smooth truecolor modes, `shade` renders as a
 5-step ` ░▒▓█` density ramp.
 
-### 6. Shape-Matched Glyph Sets (`--glyphs ascii-hd`, `"{...}"`)
+### 6. Mosaic (`--glyphs mosaic`)
 
-Instead of an ordered 1×1 density ramp (`"[...]"`), `ascii-hd` and custom
-braced unordered sets (`"{...}"`) treat the character set as a pool of
-candidates with 2×4 subpixel ink-coverage masks (averaged between Cascadia Mono
-and Source Code Pro for ASCII, exact analytic masks for Unicode blocks,
-sextants, Braille, and geometric symbols, plus a lightweight fallback for other
-single-width Unicode characters). Each terminal cell evaluates candidate
-`(bg, fg)` color pairs (spatial edge endpoints plus adjacent inter-stop pairs in
-indexed/discrete modes) and chooses the `(glyph, bg, fg)` minimizing exact
-linear-RGB error across all 8 subpixels—picking directional strokes (`/`, `\`,
-`(`, `)`, `_`, `^`) along edges and intermediate-coverage characters (`=`, `:`,
-`+`, `#`, `@`) across smooth stop transitions.
+Mosaic mode upsamples each `2×4` subpixel cell (with a 1-pixel neighbor halo)
+to an `8×8` linear-RGB grid and matches against a compiled `uint64` geometric
+symbol table (blocks, eighth-blocks, thin 1/8 bars, quadrants, 60 sextants,
+smooth Unicode 13 wedges, and hourglasses). Hardware popcount
+(`bits.OnesCount64`) shortlists the top 8 shape candidates across both normal
+and inverted polarities:
 
-### 7. Universal SGR Attributes (`--attrs`)
+- **Truecolor:** Replaces Quincunx-supersampled subpixels with their real
+  4×8 corner+center anti-aliased colors and picks exact per-region mean `(bg,
+  fg)` colors minimizing squared linear-RGB error.
+- **Indexed / discrete:** Uses a two-pass strategy — Pass 1 matches clean,
+  un-dithered stops across all unique pairs of the cell's top 4 most frequent
+  stops so Bayer noise never shreds wedges or silhouettes; Pass 2 falls back to
+  ordered-dithered `░▒▓` shade-block blending on featureless cells when `bayer`
+  is active.
+- **Monochrome:** Supports dim/normal/bold Bayer dithering (`bayer`) or a crisp
+  upsampled binary silhouette (`none`).
+
+### 7. Shape-Matched Glyph Sets (`--glyphs ascii-hd`, `"{...}"`)
+
+Unlike ordered `1×1` density ramps (`"[...]"`), `ascii-hd` and custom braced
+unordered sets (`"{...}"`) fit each terminal cell against a pool of character
+shapes:
+
+- **`ascii-hd`:** Uses a compiled 58-glyph `8×8` binary `uint64` bitmap table
+  (`internal/glyph/ascii8x8.go`, rasterized from Consolas) with the same
+  popcount-shortlisting solver as `mosaic` (`NoFullBlock` keeps pure ASCII in
+  monochrome without emitting `█`, and indexed cells omit `░▒▓` shade fill).
+- **Custom `"{...}"`:** Uses `2×4` subpixel ink-coverage masks (averaged
+  between Cascadia Mono and Source Code Pro for ASCII, analytic masks for
+  Unicode blocks/sextants/Braille/geometric symbols, and a category fallback
+  for other single-width Unicode). Truecolor solves clamped per-glyph `(bg, fg)`
+  least squares; indexed/discrete modes evaluate unique pairs from the cell's
+  top 3 most frequent stops plus the adjacent inter-stop pair (`mixPair`).
+
+### 8. Contour Line Art (`--glyphs line`)
+
+Line mode extracts Mandelbrot set boundaries and topographic iso-escape contour
+rings from a `9×9` bilinear field sampled over each cell's `6×4` subpixel
+neighborhood and renders them as foreground box-drawing strokes over the
+transparent terminal background:
+
+- **Analytic `8×8` box-drawing set (`internal/glyph/line.go`):** `DefaultLineSet`
+  compiles light, heavy, rounded, and double box-drawing characters plus
+  diagonals (`╱╲╳`) and filament dots (`·•`), omitting half-cell stubs so outer
+  rings stay cohesive. `FitLine` uses a 1-pixel cardinally dilated overlap score
+  so off-center thin contours still match orientation cleanly.
+- **Exact isoline-level color quantization & contrast guard:** Outer contour
+  cells compute their foreground color from the exact crossed integer contour
+  level (`2^(k/contourFreq) - 1`), keeping rings flicker-free in 16/256-color
+  palettes. `ensureLineContrast` gently shifts foreground strokes away from
+  `shading.Background` when contrast drops too low (e.g., CGA white on light
+  themes or dark Viridis stops on dark themes).
+- **Adaptive steep-cliff octave thinning:** When many contour rings pack into a
+  single cell on deep spirals (`isoSpan >= 2.2 / 5.0 / 10.0`), the contour step
+  automatically widens to powers of two (`2 / 4 / 8`) to keep spiral flow
+  readable instead of collapsing into static.
+- **Sub-contour filament & ridge recovery:** On otherwise-blank cells, a
+  fallback recovers 1-subpixel in-set antennas smoothed below the `0.5` bilinear
+  threshold and runs a discrete Laplacian ridge detector on calm escaped regions
+  (`isoSpan < 1.5`) so dim sub-contour tendrils still appear.
+- **3-tier `--attrs`:** Set boundaries render `Bold`, major contour rings
+  (`k % 3 == 0`) render normal weight, and minor rings / recovered ridges render
+  `Dim`.
+
+### 9. Universal SGR Attributes (`--attrs`)
 
 ECMA-48 `dim` (SGR 2) and `bold` (SGR 1) expand tonal depth on single-width
-density ramps and monochrome Bayer `half`/`quad`/`braille` cells without the
-boxy cell-boundary jumps of `reverse` (SGR 7).
+density ramps, monochrome Bayer `half`/`quad`/`braille`/`mosaic`/`ascii-hd`
+cells, and `line` contour hierarchy without the boxy cell-boundary jumps of
+`reverse` (SGR 7).
 
-### 8. Indexed & Discrete Palettes
+### 10. Indexed & Discrete Palettes
 
 Most palettes auto-generate their 256-color ramps at init time by quantizing
 their truecolor curve to the nearest xterm-256 index in linear RGB and
@@ -139,10 +193,13 @@ authentic retro stop count.
 | File | Responsibility |
 | --- | --- |
 | `internal/palette/dither.go` | Glyph/dither/attr modes, Bayer matrix, linear-RGB helpers, quadrant fitting, monotonic/discrete/mix stop helpers |
-| `internal/palette/glyphbag.go` | Precomputed 2×4 ASCII/block coverage masks and linear-RGB shape+color bag solver |
+| `internal/glyph/mosaic.go` | 8×8 `uint64` geometric symbol table, popcount shortlisting, `FitMosaicMono`/`FitMosaicTrueColor`/`FitMosaicColor` |
+| `internal/glyph/ascii8x8.go` | Compiled 8×8 binary bitmap table for `ascii-hd` |
+| `internal/glyph/line.go` | Analytic 8×8 box-drawing symbol table (`DefaultLineSet`) and dilated overlap fitter (`FitLine`) for `line` |
+| `internal/glyph/glyphbag.go` | Precomputed 2×4 ASCII/block coverage masks and linear-RGB shape+color bag solver for `{...}` |
 | `internal/palette/palette.go` | Built-in palettes, 16/256-color ramps, truecolor LUTs, Quincunx blending |
 | `internal/palette/scheme.go` | Dark/light `ColorScheme` classification from background RGB |
-| `internal/ui/present.go` | World-space Bayer anchoring and cell rendering (`half`, `quad`, `braille`, ramps, `mix`) |
+| `internal/ui/present.go`, `present_mosaic.go`, `present_line.go` | World-space Bayer anchoring, halo precomputation, cell-pair selection, and rendering (`half`, `quad`, `mosaic`, `braille`, ramps, `ascii-hd`, `line`, `{...}`) |
 | `internal/ui/state.go`, `internal/ui/input.go` | Interactive mode state and key bindings |
 
 ## Open Items / Future Ideas

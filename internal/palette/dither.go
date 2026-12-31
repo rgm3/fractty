@@ -27,7 +27,8 @@ const (
 	GlyphShade                      // CP437/ANSI shade blocks ( ░▒▓█): 1x1 per cell
 	GlyphASCII                      // 16-char airy 7-bit density ramp: 1x1 per cell
 	GlyphASCIIFine                  // 55-char isotropic 7-bit density ramp: 1x1 per cell
-	GlyphASCIIHD                    // shape-matched ASCII bag: 2x4 subpixels per cell
+	GlyphASCIIHD                    // shape-matched ASCII bag: 2x4 subpixels upsampled to 8x8
+	GlyphLine                       // box-drawing & line-art: 2x4 subpixels upsampled to 8x8
 	GlyphCustom                     // user-supplied ordered set ("[...]") : 1x1 per cell
 	GlyphCustomBag                  // user-supplied unordered set ("{...}"): 2x4 subpixels per cell
 	glyphModeCount
@@ -105,7 +106,7 @@ func (g GlyphMode) SubpixelScale() (int, int) {
 	switch g {
 	case GlyphQuad:
 		return 2, 2
-	case GlyphMosaic, GlyphBraille, GlyphASCIIHD, GlyphCustomBag:
+	case GlyphMosaic, GlyphBraille, GlyphASCIIHD, GlyphLine, GlyphCustomBag:
 		return 2, 4
 	case GlyphShade, GlyphASCII, GlyphASCIIFine, GlyphCustom:
 		return 1, 1
@@ -136,6 +137,8 @@ func (g GlyphMode) String() string {
 		return "ascii-fine"
 	case GlyphASCIIHD:
 		return "ascii-hd"
+	case GlyphLine:
+		return "line"
 	case GlyphCustom:
 		return "custom"
 	case GlyphCustomBag:
@@ -162,6 +165,8 @@ func (g GlyphMode) Description() string {
 		return "ascii-fine (55-char ramp)"
 	case GlyphASCIIHD:
 		return "ascii-hd (shape-matched)"
+	case GlyphLine:
+		return "line (box drawing)"
 	case GlyphCustom:
 		return "custom (ordered set)"
 	case GlyphCustomBag:
@@ -233,13 +238,24 @@ func ParseGlyphMode(val string) (mode GlyphMode, custom []string, isAuto bool, e
 			unescaped.WriteRune(rs[i])
 		}
 		bagStr := unescaped.String()
-		compiled, err := CompileGlyphBag(bagStr)
-		if err != nil {
-			return GlyphHalf, nil, false, fmt.Errorf("custom --glyphs %q: %w", val, err)
+		seen := make(map[rune]bool)
+		var chars []string
+		for _, r := range bagStr {
+			if seen[r] {
+				continue
+			}
+			if unicode.IsControl(r) || unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) {
+				return GlyphHalf, nil, false, fmt.Errorf("custom --glyphs %q: wide or non-printable character %q is not supported in {...} unordered sets (use [...] for wide/emoji characters)", val, r)
+			}
+			s := string(r)
+			if r > 0x7e && (displaywidth.String(s) != 1 || GlyphWidth(s) != 1) {
+				return GlyphHalf, nil, false, fmt.Errorf("custom --glyphs %q: wide or non-printable character %q is not supported in {...} unordered sets (use [...] for wide/emoji characters)", val, r)
+			}
+			seen[r] = true
+			chars = append(chars, s)
 		}
-		chars := make([]string, len(compiled.Glyphs))
-		for i, g := range compiled.Glyphs {
-			chars[i] = g.Ch
+		if len(chars) < 2 {
+			return GlyphHalf, nil, false, fmt.Errorf("custom --glyphs %q: glyph bag needs at least 2 distinct characters", val)
 		}
 		return GlyphCustomBag, chars, false, nil
 	}
@@ -262,8 +278,10 @@ func ParseGlyphMode(val string) (mode GlyphMode, custom []string, isAuto bool, e
 		return GlyphASCIIFine, nil, false, nil
 	case "ascii-hd", "hd", "ascii-fit", "fit", "art", "ascii-art":
 		return GlyphASCIIHD, nil, false, nil
+	case "line", "lines", "box", "box-drawing", "wire", "wireframe":
+		return GlyphLine, nil, false, nil
 	default:
-		return GlyphHalf, nil, false, fmt.Errorf("unknown --glyphs %q (available: auto, half, quad, mosaic, braille, shade, ascii, ascii-fine, ascii-hd, \"[...]\", or \"{...}\")", val)
+		return GlyphHalf, nil, false, fmt.Errorf("unknown --glyphs %q (available: auto, half, quad, mosaic, braille, shade, ascii, ascii-fine, ascii-hd, line, \"[...]\", or \"{...}\")", val)
 	}
 }
 
@@ -916,4 +934,10 @@ var BrailleDotBits = [8]rune{
 	0x02, 0x10,
 	0x04, 0x20,
 	0x40, 0x80,
+}
+
+// ColorLinearRGB resolves c to linear RGB [0, 1], mapping color.Default to termBG.
+func ColorLinearRGB(c color.Color, termBG RGB) [3]float64 {
+	r, g, b := colorLinearRGB(c, termBG)
+	return [3]float64{r, g, b}
 }

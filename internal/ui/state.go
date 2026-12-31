@@ -194,32 +194,32 @@ type autoColorState struct {
 // State holds thread-safe interactive application state shared between the
 // event loop and the progressive rendering loop.
 type State struct {
-	mu             sync.Mutex
-	vp             fractal.Viewport
-	caps           palette.TerminalCaps
-	maxCaps        palette.TerminalCaps // detected terminal ceiling for runtime mode switching
-	ditherMode     palette.DitherMode
+	mu              sync.Mutex
+	vp              fractal.Viewport
+	caps            palette.TerminalCaps
+	maxCaps         palette.TerminalCaps // detected terminal ceiling for runtime mode switching
+	ditherMode      palette.DitherMode
 	glyphMode       palette.GlyphMode
 	customGlyphs    string
 	customGlyphMode palette.GlyphMode
 	useAttrs        bool
-	glowMode       palette.GlowMode
-	invert         bool
-	paletteIdx     int
-	colorScale     float64
-	autoColor      autoColorState
-	background     palette.RGB
-	colorScheme    palette.ColorScheme
-	reversePalette bool
-	iterBonus      int
-	charAspect     float64
-	scrW, scrH     int // last known terminal size in cells (iteration limits depend on resolution)
-	activeOverlay  OverlayKind
-	bookmarkIdx    int
-	helpScroll     int
-	showHUD        bool
-	unfocused      bool
-	focusGainedAt  time.Time
+	glowMode        palette.GlowMode
+	invert          bool
+	paletteIdx      int
+	colorScale      float64
+	autoColor       autoColorState
+	background      palette.RGB
+	colorScheme     palette.ColorScheme
+	reversePalette  bool
+	iterBonus       int
+	charAspect      float64
+	scrW, scrH      int // last known terminal size in cells (iteration limits depend on resolution)
+	activeOverlay   OverlayKind
+	bookmarkIdx     int
+	helpScroll      int
+	showHUD         bool
+	unfocused       bool
+	focusGainedAt   time.Time
 
 	animActive         bool
 	animToDefault      bool
@@ -383,6 +383,7 @@ func (s *State) availableGlyphModesLocked() []palette.GlyphMode {
 		palette.GlyphASCII,
 		palette.GlyphASCIIFine,
 		palette.GlyphASCIIHD,
+		palette.GlyphLine,
 	}
 	if s.customGlyphs != "" {
 		if s.customGlyphMode == palette.GlyphCustomBag {

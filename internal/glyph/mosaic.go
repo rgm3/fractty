@@ -1,13 +1,14 @@
 // SPDX-FileCopyrightText: 2022-2026 Roland G. McIntosh
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package palette
+package glyph
 
 import (
 	"math"
 	"math/bits"
 
 	"github.com/gdamore/tcell/v3/color"
+	"github.com/rgm3/fractty/internal/palette"
 )
 
 // MosaicSymbol holds a single geometric terminal glyph and its 8x8 binary
@@ -378,7 +379,7 @@ func (m *MosaicSet) FitMosaicMono(cellBits uint64) string {
 // FitMosaicTrueColor chooses the (glyph, bg, fg) combination from m that
 // minimizes squared linear-RGB error against the 64 subpixels using popcount
 // shortlisting and exact per-region mean color extraction.
-func (m *MosaicSet) FitMosaicTrueColor(pixels [64][3]float64, termBG RGB, preserveDefaultBG bool) (string, color.Color, color.Color) {
+func (m *MosaicSet) FitMosaicTrueColor(pixels [64][3]float64, termBG palette.RGB, preserveDefaultBG bool) (string, color.Color, color.Color) {
 	var sumAll [3]float64
 	for i := range 64 {
 		sumAll[0] += pixels[i][0]
@@ -393,7 +394,7 @@ func (m *MosaicSet) FitMosaicTrueColor(pixels [64][3]float64, termBG RGB, preser
 
 	var termBGLin [3]float64
 	if preserveDefaultBG {
-		termBGLin = ColorLinearRGB(color.Default, termBG)
+		termBGLin = palette.ColorLinearRGB(color.Default, termBG)
 	}
 
 	// Score = sum_k ||C_k - P_k||^2 - sum_k ||P_k||^2
@@ -467,7 +468,7 @@ func (m *MosaicSet) FitMosaicTrueColor(pixels [64][3]float64, termBG RGB, preser
 // FitMosaicColor chooses the (glyph, bg, fg) combination from m and pairs
 // (keeping color.Default strictly out of fg) that minimizes squared linear-RGB
 // error against the 64 subpixels using popcount shortlisting.
-func (m *MosaicSet) FitMosaicColor(pixels [64][3]float64, pairs []ColorPair, termBG RGB) (string, color.Color, color.Color) {
+func (m *MosaicSet) FitMosaicColor(pixels [64][3]float64, pairs []ColorPair, termBG palette.RGB) (string, color.Color, color.Color) {
 	var sumAll [3]float64
 	for i := range 64 {
 		sumAll[0] += pixels[i][0]
@@ -534,8 +535,8 @@ func (m *MosaicSet) FitMosaicColor(pixels [64][3]float64, pairs []ColorPair, ter
 	}
 
 	for _, pair := range pairs {
-		bgL := ColorLinearRGB(pair.BG, termBG)
-		fgL := ColorLinearRGB(pair.FG, termBG)
+		bgL := palette.ColorLinearRGB(pair.BG, termBG)
+		fgL := palette.ColorLinearRGB(pair.FG, termBG)
 		if pair.BG == pair.FG {
 			bg2 := bgL[0]*bgL[0] + bgL[1]*bgL[1] + bgL[2]*bgL[2]
 			score := 64.0*bg2 - 2.0*(bgL[0]*sumAll[0]+bgL[1]*sumAll[1]+bgL[2]*sumAll[2])

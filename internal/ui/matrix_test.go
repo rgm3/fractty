@@ -63,6 +63,7 @@ func TestModeMatrix(t *testing.T) {
 		{"ascii", palette.GlyphASCII, ""},
 		{"ascii-fine", palette.GlyphASCIIFine, ""},
 		{"ascii-hd", palette.GlyphASCIIHD, ""},
+		{"line", palette.GlyphLine, ""},
 		{"custom-1col", palette.GlyphCustom, " .:*@"},
 		{"custom-wide", palette.GlyphCustom, "🌑🌒🌓🌔🌕"},
 		{"custom-bag", palette.GlyphCustomBag, " .:-=/\\#@"},
@@ -202,19 +203,23 @@ func TestModeMatrix(t *testing.T) {
 								}
 							}
 
-							// Invert=false vs Invert=true must produce a visible difference.
-							diffs := 0
-							for y := range sh {
-								for x := range sw {
-									ch0, st0, _ := pair[0].Get(x, y)
-									ch1, st1, _ := pair[1].Get(x, y)
-									if ch0 != ch1 || st0 != st1 {
-										diffs++
+							// Invert=false vs Invert=true must produce a visible difference
+							// (except GlyphLine, which renders foreground-only contours over
+							// transparent background and intentionally leaves polarity unchanged).
+							if gc.mode != palette.GlyphLine {
+								diffs := 0
+								for y := range sh {
+									for x := range sw {
+										ch0, st0, _ := pair[0].Get(x, y)
+										ch1, st1, _ := pair[1].Get(x, y)
+										if ch0 != ch1 || st0 != st1 {
+											diffs++
+										}
 									}
 								}
-							}
-							if diffs == 0 {
-								t.Fatalf("Invert=true produced identical output to Invert=false")
+								if diffs == 0 {
+									t.Fatalf("Invert=true produced identical output to Invert=false")
+								}
 							}
 						})
 					}

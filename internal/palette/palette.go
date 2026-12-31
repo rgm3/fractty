@@ -489,6 +489,11 @@ var allPalettes = []Palette{
 // xtermCubeLevels holds the 6 intensity stops of the xterm-256 6x6x6 color cube (indices 16..231).
 var xtermCubeLevels = [6]int32{0, 95, 135, 175, 215, 255}
 
+// NearestXTerm256 maps an 8-bit RGB triple to the closest xterm-256 color.
+func NearestXTerm256(r, g, b uint8) color.Color {
+	return color.PaletteColor(nearestXTerm256Index(int32(r), int32(g), int32(b)))
+}
+
 // nearestXTerm256Index maps an 8-bit RGB triple to the closest xterm-256 palette
 // index in the 6x6x6 color cube (16..231) or 24-step grayscale ramp (232..255),
 // minimizing squared distance in linear RGB.

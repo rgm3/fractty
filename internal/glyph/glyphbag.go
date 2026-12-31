@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2022-2026 Roland G. McIntosh
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package palette
+package glyph
 
 import (
 	"fmt"
@@ -11,6 +11,7 @@ import (
 
 	"github.com/clipperhouse/displaywidth"
 	"github.com/gdamore/tcell/v3/color"
+	"github.com/rgm3/fractty/internal/palette"
 )
 
 // BagGlyph holds a single candidate character in a GlyphBag along with its
@@ -279,7 +280,7 @@ func blockMask2x4(r rune) ([8]uint8, bool) {
 	if r >= 0x2800 && r <= 0x28ff {
 		bits := r - 0x2800
 		var m [8]uint8
-		for k, bit := range BrailleDotBits {
+		for k, bit := range palette.BrailleDotBits {
 			if bits&bit != 0 {
 				m[k] = 84 // ~33% per-dot coverage matching typical monospace Braille
 			}
@@ -330,7 +331,7 @@ func GlyphMask2x4(r rune) ([8]uint8, bool) {
 		return [8]uint8{}, false
 	}
 	s := string(r)
-	if displaywidth.String(s) != 1 || GlyphWidth(s) != 1 {
+	if displaywidth.String(s) != 1 || palette.GlyphWidth(s) != 1 {
 		return [8]uint8{}, false
 	}
 	switch {
@@ -487,7 +488,7 @@ type ColorPair struct {
 // both orientations of each pair while keeping color.Default strictly out of
 // fg) that minimizes exact squared linear-RGB error against the 8 subpixel
 // targets targetLin.
-func (b *GlyphBag) FitColor(targetLin [8][3]float64, pairs []ColorPair, termBG RGB) (string, color.Color, color.Color) {
+func (b *GlyphBag) FitColor(targetLin [8][3]float64, pairs []ColorPair, termBG palette.RGB) (string, color.Color, color.Color) {
 	bestCh := b.Glyphs[0].Ch
 	bestBG := color.Default
 	bestFG := color.Default
@@ -523,10 +524,8 @@ func (b *GlyphBag) FitColor(targetLin [8][3]float64, pairs []ColorPair, termBG R
 	}
 
 	for _, pair := range pairs {
-		bgR, bgG, bgB := colorLinearRGB(pair.BG, termBG)
-		fgR, fgG, fgB := colorLinearRGB(pair.FG, termBG)
-		bgL := [3]float64{bgR, bgG, bgB}
-		fgL := [3]float64{fgR, fgG, fgB}
+		bgL := palette.ColorLinearRGB(pair.BG, termBG)
+		fgL := palette.ColorLinearRGB(pair.FG, termBG)
 		if pair.BG == pair.FG {
 			// Uniform candidate: evaluate zero-ink (" ") or lowest-mask glyph on BG.
 			baseErr := 0.0
@@ -595,7 +594,7 @@ func clampRange(v, lo, hi float64) float64 {
 // If preserveDefaultBG is true and the chosen bg matches termBG (within 1 sRGB
 // step per channel), color.Default is emitted for bg so transparent terminals
 // keep their native background on interior edges.
-func (b *GlyphBag) FitTrueColor(targetLin [8][3]float64, termBG RGB, preserveDefaultBG bool) (string, color.Color, color.Color) {
+func (b *GlyphBag) FitTrueColor(targetLin [8][3]float64, termBG palette.RGB, preserveDefaultBG bool) (string, color.Color, color.Color) {
 	var sumT [3]float64
 	minT := targetLin[0]
 	maxT := targetLin[0]
@@ -624,7 +623,7 @@ func (b *GlyphBag) FitTrueColor(targetLin [8][3]float64, termBG RGB, preserveDef
 	bestScore := math.MaxFloat64
 	var termBGLin [3]float64
 	if preserveDefaultBG {
-		termBGLin = ColorLinearRGB(color.Default, termBG)
+		termBGLin = palette.ColorLinearRGB(color.Default, termBG)
 	}
 	bestBGDist := math.MaxFloat64
 
@@ -705,10 +704,4 @@ func (b *GlyphBag) FitTrueColor(targetLin [8][3]float64, termBG RGB, preserveDef
 	}
 	fgColor := color.NewRGBColor(fr, fg, fb)
 	return bestCh, bgColor, fgColor
-}
-
-// ColorLinearRGB resolves c to linear RGB [0, 1], mapping color.Default to termBG.
-func ColorLinearRGB(c color.Color, termBG RGB) [3]float64 {
-	r, g, b := colorLinearRGB(c, termBG)
-	return [3]float64{r, g, b}
 }

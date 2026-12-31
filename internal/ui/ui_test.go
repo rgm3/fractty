@@ -15,6 +15,7 @@ import (
 
 	"github.com/rgm3/fractty/internal/config"
 	"github.com/rgm3/fractty/internal/fractal"
+	"github.com/rgm3/fractty/internal/glyph"
 	"github.com/rgm3/fractty/internal/palette"
 )
 
@@ -53,12 +54,12 @@ func (m *mockScreen) SetSize(w, h int) {
 	m.locked = make([]bool, w*h)
 }
 
-func (m *mockScreen) SetTitle(string)        {}
-func (m *mockScreen) SetStyle(tcell.Style)   {}
+func (m *mockScreen) SetTitle(string)                 {}
+func (m *mockScreen) SetStyle(tcell.Style)            {}
 func (m *mockScreen) EnableMouse(...tcell.MouseFlags) {}
 func (m *mockScreen) EnableFocus()                    {}
 func (m *mockScreen) EnablePaste()                    {}
-func (m *mockScreen) Sync()                  {}
+func (m *mockScreen) Sync()                           {}
 func (m *mockScreen) Clear() {
 	for i := range m.cells {
 		m.cells[i] = mockCell{str: " ", style: tcell.StyleDefault}
@@ -1333,8 +1334,12 @@ func TestGlyphModes(t *testing.T) {
 		t.Fatalf("after fifth 'g' from ascii-fine: %+v", ov)
 	}
 	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h)
+	if ov := app.OverlaySnapshot(); ov.GlyphMode != palette.GlyphLine {
+		t.Fatalf("after sixth 'g' from ascii-hd: %+v", ov)
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h)
 	if ov := app.OverlaySnapshot(); ov.GlyphMode != palette.GlyphHalf {
-		t.Fatalf("after sixth 'g' from ascii-hd (no custom ramp/bag): %+v", ov)
+		t.Fatalf("after seventh 'g' from line (no custom ramp/bag): %+v", ov)
 	}
 	if app.Generation() != gen {
 		t.Fatalf("toggling glyphs should not bump viewport generation")
@@ -1535,7 +1540,7 @@ func TestPresentBufferCrossResolutionGlyphModes(t *testing.T) {
 	// Test every glyph mode against buffers of every other mode's dimensions
 	// (1x1, 1x2, 2x2, 2x4) to verify full-screen coverage without panics or blank rows.
 	bufDims := [][2]int{{sw, sh}, {sw, sh * 2}, {sw * 2, sh * 2}, {sw * 2, sh * 4}}
-	modes := []palette.GlyphMode{palette.GlyphHalf, palette.GlyphQuad, palette.GlyphMosaic, palette.GlyphBraille, palette.GlyphShade, palette.GlyphASCII, palette.GlyphASCIIFine, palette.GlyphASCIIHD}
+	modes := []palette.GlyphMode{palette.GlyphHalf, palette.GlyphQuad, palette.GlyphMosaic, palette.GlyphBraille, palette.GlyphShade, palette.GlyphASCII, palette.GlyphASCIIFine, palette.GlyphASCIIHD, palette.GlyphLine}
 
 	for _, dim := range bufDims {
 		buf := fractal.NewFrameBuffer(dim[0], dim[1], vp)
@@ -1853,14 +1858,14 @@ func TestSelectionCellStyleTransparencyAndContrast(t *testing.T) {
 	lightBG := palette.RGB{R: 253, G: 246, B: 227}
 
 	tests := []struct {
-		name      string
-		underCh   string
-		underSt   tcell.Style
-		mode      palette.ColorMode
-		termBG    palette.RGB
-		wantBG    color.Color
-		wantFG    color.Color
-		wantRev   bool
+		name    string
+		underCh string
+		underSt tcell.Style
+		mode    palette.ColorMode
+		termBG  palette.RGB
+		wantBG  color.Color
+		wantFG  color.Color
+		wantRev bool
 	}{
 		{
 			name:    "dark rgb bg keeps bg and uses yellow fg",
@@ -1987,7 +1992,6 @@ func TestDrawSelectionBoxInheritsUnderlyingBackgrounds(t *testing.T) {
 	}
 }
 
-
 func TestDirtyFlagsClassification(t *testing.T) {
 	const w, h = 80, 24
 	app := NewState()
@@ -2052,7 +2056,8 @@ func TestDirtyFlagsClassification(t *testing.T) {
 
 	// Leaving truecolor (truecolor -> mono -> 16 -> 256) needs only shading+chrome;
 	// entering truecolor on a non-ramp glyph also triggers DirtyView for SS.
-	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h) // ASCIIHD -> Half
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h) // ASCIIHD -> Line
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h) // Line -> Half
 	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "m", tcell.ModNone), w, h); d != DirtyShading|DirtyChrome {
 		t.Fatalf("TrueColor->Mono 'm' dirty = %v, want DirtyShading|DirtyChrome", d)
 	}
@@ -2245,10 +2250,10 @@ func TestComputeWorkerDragPanPreservesCacheAndAA(t *testing.T) {
 	app := NewState()
 	app.SetCaps(palette.TerminalCaps{Colors: 1 << 24, ColorMode: palette.ModeTrueColor})
 	app.ApplyStartupOptions(sw, sh, config.Options{
-		PaletteIndex:  0,
-		HasGlyphMode:  true,
-		GlyphMode:     palette.GlyphQuad,
-		IterOverride:  200,
+		PaletteIndex: 0,
+		HasGlyphMode: true,
+		GlyphMode:    palette.GlyphQuad,
+		IterOverride: 200,
 	})
 
 	quit := make(chan struct{})
@@ -2871,11 +2876,11 @@ func TestIncrementalDirtyFlushPreservesMonoSelectionHighlight(t *testing.T) {
 	app := NewState()
 	app.SetCaps(palette.TerminalCaps{Colors: 1, ColorMode: palette.ModeMono})
 	app.ApplyStartupOptions(w, h, config.Options{
-		GlyphMode:    palette.GlyphHalf,
-		HasGlyphMode: true,
-		DitherMode:   palette.DitherNone,
+		GlyphMode:     palette.GlyphHalf,
+		HasGlyphMode:  true,
+		DitherMode:    palette.DitherNone,
 		HasDitherMode: true,
-		Invert:       true, // interior/escaped polarity produces solid '█' cells
+		Invert:        true, // interior/escaped polarity produces solid '█' cells
 	})
 
 	snap := app.Snapshot()
@@ -3149,7 +3154,7 @@ func TestRotationControlsKeyboardWheelAndMiddleDrag(t *testing.T) {
 }
 
 func TestCellTopColorPairs(t *testing.T) {
-	var buf [6]palette.ColorPair
+	var buf [6]glyph.ColorPair
 
 	// Uniform cell -> single (c, c) pair.
 	uniform := [8]color.Color{color.Red, color.Red, color.Red, color.Red, color.Red, color.Red, color.Red, color.Red}
@@ -3171,9 +3176,9 @@ func TestCellTopColorPairs(t *testing.T) {
 	if len(got) != 3 {
 		t.Fatalf("five stops capped to 3: got %d pairs (%v), want 3", len(got), got)
 	}
-	if got[0] != (palette.ColorPair{BG: color.Green, FG: color.Red}) ||
-		got[1] != (palette.ColorPair{BG: color.Green, FG: color.Blue}) ||
-		got[2] != (palette.ColorPair{BG: color.Red, FG: color.Blue}) {
+	if got[0] != (glyph.ColorPair{BG: color.Green, FG: color.Red}) ||
+		got[1] != (glyph.ColorPair{BG: color.Green, FG: color.Blue}) ||
+		got[2] != (glyph.ColorPair{BG: color.Red, FG: color.Blue}) {
 		t.Fatalf("five stops capped to 3: unexpected pairs %v", got)
 	}
 
