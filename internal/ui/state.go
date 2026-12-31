@@ -109,16 +109,44 @@ const (
 	OverlayBookmarks
 )
 
+// ActivityPhase identifies the active background compute stage shown in the
+// bottom-right spinner pill. The three active labels are all 9 characters wide
+// so the pill stays constant-width as phases advance.
+type ActivityPhase uint8
+
+const (
+	ActivityIdle ActivityPhase = iota
+	ActivityRendering
+	ActivityDeepening
+	ActivitySmoothing
+)
+
+// Label returns the concise, non-jargon text for p, or "" when idle.
+func (p ActivityPhase) Label() string {
+	switch p {
+	case ActivityRendering:
+		return "Rendering"
+	case ActivityDeepening:
+		return "Deepening"
+	case ActivitySmoothing:
+		return "Smoothing"
+	default:
+		return ""
+	}
+}
+
 // ChromeState holds pure UI overlay state composited on top of fractalLayer.
 // Changing it requires neither Mandelbrot math nor subpixel shading.
 type ChromeState struct {
-	Overlay     OverlayKind
-	BookmarkIdx int
-	HelpScroll  int
-	Status      string
-	HUD         string // pinned coordinate & zoom readout when showHUD is enabled
-	Selection   SelectionBox
-	Rotating    bool // true while actively dragging to rotate around the viewport center
+	Overlay      OverlayKind
+	BookmarkIdx  int
+	HelpScroll   int
+	Status       string
+	HUD          string // pinned coordinate & zoom readout when showHUD is enabled
+	Selection    SelectionBox
+	Rotating     bool          // true while actively dragging to rotate around the viewport center
+	Activity     ActivityPhase // active background compute stage for the bottom-right spinner
+	SpinnerFrame int           // braille spinner animation frame index while Activity != ActivityIdle
 }
 
 // OverlayState combines ShadingState and ChromeState for presentation helpers
@@ -251,6 +279,7 @@ type State struct {
 	autoDepth       float64 // PixelDepth at which autoLevel was last raised
 	statusMsg       string
 	statusUntil     time.Time
+	activity        ActivityPhase
 	userMoved       bool
 	gen             atomic.Uint64
 	subpixelKey     atomic.Uint32
@@ -667,6 +696,7 @@ func (s *State) chromeLocked(now time.Time) ChromeState {
 		HUD:         hud,
 		Selection:   s.drag.selectionBox(),
 		Rotating:    s.drag.mode == dragRotate,
+		Activity:    s.activity,
 	}
 }
 
@@ -872,6 +902,25 @@ func (s *State) adjustMaxIterLocked(dir int) DirtyFlags {
 	return DirtyChrome
 }
 
+// SetActivity updates the active background compute stage shown in the
+// bottom-right spinner pill. Returns true if the phase changed.
+func (s *State) SetActivity(phase ActivityPhase) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.activity == phase {
+		return false
+	}
+	s.activity = phase
+	return true
+}
+
+// Activity returns the current background compute phase.
+func (s *State) Activity() ActivityPhase {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.activity
+}
+
 // AutoTuneIterations inspects a fully refined frame rendered for generation gen
 // and, if it looks under-iterated (see fractal.IterStats.NeedsMoreIterations),
 // doubles the iteration limit and bumps the generation so the frame is refined
@@ -890,7 +939,7 @@ func (s *State) AutoTuneIterations(gen uint64, stats fractal.IterStats) bool {
 	s.autoLevel = s.effectiveAutoLevelLocked() + 1
 	w, subH := s.subpixelSizeLocked()
 	s.autoDepth = fractal.PixelDepth(s.vp, w, subH)
-	s.setStatusLocked(fmt.Sprintf("Auto iterations: %d", s.maxIterLocked()))
+	s.activity = ActivityDeepening
 	s.gen.Add(1)
 	return true
 }
@@ -1027,6 +1076,14 @@ func (s *State) UpdateAutoColorScalePreview(gen uint64, buf *fractal.FrameBuffer
 	return s.updateAutoColorScale(gen, buf, false)
 }
 
+// HasAutoColorSeed reports whether auto color density has been measured for at
+// least one viewport yet.
+func (s *State) HasAutoColorSeed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.autoColor.spanY > 0
+}
+
 func (s *State) updateAutoColorScale(gen uint64, buf *fractal.FrameBuffer, fullRes bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1034,10 +1091,11 @@ func (s *State) updateAutoColorScale(gen uint64, buf *fractal.FrameBuffer, fullR
 		return false
 	}
 	const (
-		panRatioTol    = 0.01
-		smallZoomRatio = 4.0
-		smallZoomBlend = 0.35
-		colorDeadband  = 0.05
+		panRatioTol           = 0.01
+		smallZoomRatio        = 4.0
+		smallZoomBlend        = 0.35
+		colorDeadband         = 0.05
+		previewRefineDeadband = 0.15
 	)
 	sameSpan := s.autoColor.spanY > 0 && math.Abs(buf.VP.SpanY/s.autoColor.spanY-1.0) < panRatioTol
 	if sameSpan && (s.autoColor.fullRes || !fullRes) {
@@ -1062,7 +1120,11 @@ func (s *State) updateAutoColorScale(gen uint64, buf *fractal.FrameBuffer, fullR
 	s.autoColor.spanY = buf.VP.SpanY
 	s.autoColor.fullRes = fullRes
 
-	if !refiningSeed && s.autoColor.scale > 0 && math.Abs(target/s.autoColor.scale-1.0) < colorDeadband {
+	deadband := colorDeadband
+	if sameSpan && !refiningSeed && fullRes {
+		deadband = previewRefineDeadband
+	}
+	if !refiningSeed && s.autoColor.scale > 0 && math.Abs(target/s.autoColor.scale-1.0) < deadband {
 		return false
 	}
 	next := target

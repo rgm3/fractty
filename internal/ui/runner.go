@@ -113,9 +113,13 @@ const (
 	halfResLargeIter     = 500
 	halfResHugePixels    = 100000
 
-	animColorProbeW       = 24
-	animColorProbeH       = 16
-	animColorProbeTimeout = 100 * time.Millisecond
+	animColorProbeW           = 24
+	animColorProbeH           = 16
+	animColorProbeTimeout     = 100 * time.Millisecond
+	animColorProbeDeepTimeout = 250 * time.Millisecond
+
+	activityDelay   = 500 * time.Millisecond
+	spinnerInterval = 100 * time.Millisecond
 
 	// framePaceInterval caps terminal screen flushes during rapid drags,
 	// key-repeat floods, and progressive refinement (~60 Hz). Idle interactions
@@ -375,9 +379,11 @@ type uiPresenter struct {
 	lastChrome   ChromeState
 	hasPresented bool
 	lastPresent  time.Time
-	dirty        DirtyFlags
-	viewPending  bool
-	pasting      bool
+	dirty           DirtyFlags
+	viewPending     bool
+	pasting         bool
+	spinnerFrame    int
+	activityVisible bool
 }
 
 func (u *uiPresenter) run() {
@@ -401,6 +407,48 @@ func (u *uiPresenter) run() {
 		}
 		paceTimer.Reset(d)
 		paceArmed = true
+	}
+
+	activityDelayTimer := time.NewTimer(time.Hour)
+	if !activityDelayTimer.Stop() {
+		<-activityDelayTimer.C
+	}
+	defer activityDelayTimer.Stop()
+	delayArmed := false
+
+	spinnerTimer := time.NewTimer(time.Hour)
+	if !spinnerTimer.Stop() {
+		<-spinnerTimer.C
+	}
+	defer spinnerTimer.Stop()
+	spinnerArmed := false
+
+	syncSpinner := func() {
+		phase := u.app.Activity()
+		if phase == ActivityIdle {
+			if delayArmed {
+				activityDelayTimer.Stop()
+				delayArmed = false
+			}
+			if spinnerArmed {
+				spinnerTimer.Stop()
+				spinnerArmed = false
+			}
+			if u.activityVisible {
+				u.activityVisible = false
+				u.dirty |= DirtyChrome
+			}
+			return
+		}
+		if u.activityVisible {
+			if !spinnerArmed {
+				spinnerTimer.Reset(spinnerInterval)
+				spinnerArmed = true
+			}
+		} else if !delayArmed {
+			activityDelayTimer.Reset(activityDelay)
+			delayArmed = true
+		}
 	}
 
 	var pending tcell.Event
@@ -435,6 +483,18 @@ func (u *uiPresenter) run() {
 				u.dirty |= DirtyShading | DirtyChrome
 			case <-u.statusTick:
 				u.dirty |= DirtyChrome
+			case <-activityDelayTimer.C:
+				delayArmed = false
+				if u.app.Activity() != ActivityIdle && !u.activityVisible {
+					u.activityVisible = true
+					u.dirty |= DirtyChrome
+				}
+			case <-spinnerTimer.C:
+				spinnerArmed = false
+				if u.activityVisible && u.app.Activity() != ActivityIdle {
+					u.spinnerFrame = (u.spinnerFrame + 1) % len(brailleSpinnerFrames)
+					u.dirty |= DirtyChrome
+				}
 			case <-paceTimer.C:
 				paceArmed = false
 				fromTimer = true
@@ -455,12 +515,14 @@ func (u *uiPresenter) run() {
 		default:
 		}
 
+		syncSpinner()
 		if delay, needArm := u.tryPresent(fromTimer); needArm {
 			armPace(delay)
 		} else if paceArmed {
 			paceTimer.Stop()
 			paceArmed = false
 		}
+		syncSpinner()
 	}
 }
 
@@ -574,12 +636,27 @@ func (u *uiPresenter) tryPresent(fromTimer bool) (time.Duration, bool) {
 // visually changed.
 func (u *uiPresenter) present() bool {
 	curOverlay := u.app.OverlaySnapshot()
+	if u.activityVisible && curOverlay.Activity != ActivityIdle {
+		curOverlay.SpinnerFrame = u.spinnerFrame
+	} else {
+		curOverlay.Activity = ActivityIdle
+	}
 	frameVer := u.frames.Version()
 
-	needFractal := !u.layer.valid ||
+	// While dragging a box-zoom marquee, defer progressive canvas flushes so
+	// the selection outline stays on the O(perimeter) fast path and never stalls
+	// behind full-screen shading. The deferred frame paints as soon as the drag
+	// ends or is cancelled.
+	deferForSelection := curOverlay.Selection.Active &&
+		u.hasPresented &&
+		u.layer.valid &&
+		curOverlay.ShadingState == u.lastShading &&
+		curOverlay.Overlay == OverlayNone
+
+	needFractal := !deferForSelection && (!u.layer.valid ||
 		frameVer != u.lastFrame ||
 		!u.hasPresented ||
-		curOverlay.ShadingState != u.lastShading
+		curOverlay.ShadingState != u.lastShading)
 	needChrome := !u.hasPresented || curOverlay.ChromeState != u.lastChrome
 
 	if !needFractal && !needChrome {
@@ -764,6 +841,9 @@ func (c *computeWorker) run() {
 				continue
 			}
 			if c.renderStaticFrame(snap, bufW, subH) {
+				if c.app.SetActivity(ActivityIdle) {
+					c.notifyUI()
+				}
 				break
 			}
 		}
@@ -930,6 +1010,45 @@ func probeAutoColorScale(vp fractal.Viewport, w, subH int, isCancelled func() bo
 	return autoColorScaleFromBuf(probe)
 }
 
+// probeAutoColorScaleDeepBuffer evaluates a tiny coarse grid of a cold
+// deep-zoom startup viewport (boosting MaxIter when needed within a short
+// deadline) so the first published frame starts near its final color density.
+func probeAutoColorScaleDeepBuffer(src *fractal.FrameBuffer, isCancelled func() bool) *fractal.FrameBuffer {
+	if src == nil || src.W <= 0 || src.H <= 0 {
+		return nil
+	}
+	deadline := time.Now().Add(animColorProbeDeepTimeout)
+	probeCancel := func() bool {
+		if isCancelled != nil && isCancelled() {
+			return true
+		}
+		return time.Now().After(deadline)
+	}
+	probe := fractal.NewFrameBufferWithIter(animColorProbeW, animColorProbeH, src.VP, src.MaxIter)
+	probe.AdoptRefOrbit(src)
+	ok, _ := fractal.RefineBuffer(probe, nil, probeCancel)
+	if !ok {
+		return nil
+	}
+	for st := probe.IterStats(); st.Escaped == 0 && st.Unresolved > 0 && probe.MaxIter < fractal.MaxMaxIter; st = probe.IterStats() {
+		nextIter := fractal.ClampMaxIter(probe.MaxIter * 2)
+		if nextIter <= probe.MaxIter {
+			break
+		}
+		boosted := fractal.NewFrameBufferWithIter(animColorProbeW, animColorProbeH, src.VP, nextIter)
+		boosted.AdoptRefOrbit(probe)
+		if ok, _ := fractal.RefineBuffer(boosted, nil, probeCancel); ok {
+			probe = boosted
+		} else {
+			break
+		}
+	}
+	if _, count := probe.LogEscapeSpread(); count < 32 {
+		return nil
+	}
+	return probe
+}
+
 func lerpLogScale(a, b, t float64) float64 {
 	if a <= 0 {
 		a = 1.0
@@ -998,7 +1117,19 @@ func (c *computeWorker) renderStaticFrame(snap RenderSnapshot, w, subH int) bool
 		}
 	}
 
+	if c.app.Activity() == ActivityIdle {
+		if c.app.SetActivity(ActivityRendering) {
+			c.notifyUI()
+		}
+	}
+
 	workers := renderWorkers(c.curBuf.W, c.curBuf.H)
+	if !c.app.HasAutoColorSeed() && shouldHalfResPreview(c.curBuf) && c.curBuf.VP.NeedsDeepPrecisionForSize(c.curBuf.W, c.curBuf.H) {
+		if probe := probeAutoColorScaleDeepBuffer(c.curBuf, isCancelled); probe != nil && !isCancelled() {
+			c.curBuf.AdoptRefOrbit(probe)
+			c.app.UpdateAutoColorScalePreview(snap.Generation, probe)
+		}
+	}
 	if isPreviewBoost || shouldHalfResPreview(c.curBuf) {
 		if ok, coarseComputed := fractal.CoarsePreview(c.curBuf, workers, isCancelled); ok && !isCancelled() {
 			c.curBuf.MarkFullDirty()
@@ -1037,6 +1168,9 @@ func (c *computeWorker) renderStaticFrame(snap RenderSnapshot, w, subH int) bool
 	if completed && !c.curBuf.SSDone && !isCancelled() {
 		sh := c.app.ShadingSnapshot()
 		if usesQuincunxSS(sh.ColorMode, sh.PaletteIdx, sh.GlyphMode) {
+			if c.app.SetActivity(ActivitySmoothing) {
+				c.notifyUI()
+			}
 			isSSCancelled := c.cancelledForSS(snap.Generation, scaleKey)
 			ssProgressivePublish := func() {
 				if !isSSCancelled() {

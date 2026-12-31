@@ -724,8 +724,8 @@ func TestAutoIterations(t *testing.T) {
 		t.Fatalf("expected auto-tune to raise the limit")
 	}
 	snap := app.Snapshot()
-	if snap.MaxIter != 2*fractal.DefaultMaxIter || snap.Generation == gen || !strings.Contains(snap.Overlay.Status, "Auto iterations") {
-		t.Fatalf("after auto-tune: maxIter=%d gen=%d status=%q", snap.MaxIter, snap.Generation, snap.Overlay.Status)
+	if snap.MaxIter != 2*fractal.DefaultMaxIter || snap.Generation == gen || snap.Overlay.Activity != ActivityDeepening {
+		t.Fatalf("after auto-tune: maxIter=%d gen=%d activity=%v", snap.MaxIter, snap.Generation, snap.Overlay.Activity)
 	}
 	app.AutoTuneIterations(app.Generation(), truncated)
 	if got := app.Snapshot().MaxIter; got != 4*fractal.DefaultMaxIter {
@@ -3221,5 +3221,156 @@ func TestBoostASCIITrueColorContrast(t *testing.T) {
 	defBoost := boostASCIITrueColorContrast(color.Default, color.NewRGBColor(0x1a, 0x1a, 0x22), termBG)
 	if defBoost == color.Default {
 		t.Fatalf("expected non-default boosted fg")
+	}
+}
+
+func TestAutoColorPreviewStaysLockedWithinRefineDeadband(t *testing.T) {
+	app := NewState()
+	w, h := 40, 20
+	app.ResetForSize(w, h)
+
+	// Start at an existing deep zoom so baseSpanY > 0 (not a cold startup seed).
+	baseVP := fractal.ViewportFromCenterZoom(-1.26911050373, -0.180228435089, 1e10, w, h, fractal.DefaultCharAspect)
+	app.mu.Lock()
+	app.vp = baseVP
+	app.autoColor = autoColorState{scale: 2.0, spanY: baseVP.SpanY, fullRes: true}
+	app.mu.Unlock()
+
+	// Jump to a deeper zoom (outside smallZoomRatio so target commits directly).
+	deepVP := fractal.ViewportFromCenterZoom(-1.2691100071850505, -0.1802283045908322, 6e12, w, h, fractal.DefaultCharAspect)
+	app.mu.Lock()
+	app.vp = deepVP
+	app.gen.Add(1)
+	app.mu.Unlock()
+
+	preview := fractal.NewFrameBufferWithIter(w/2, h, deepVP, 2000)
+	for i := range preview.Vals {
+		preview.States[i] = fractal.PixelExact
+		preview.Vals[i] = 100 + float32(i%900)
+	}
+	if !app.UpdateAutoColorScalePreview(app.Generation(), preview) {
+		t.Fatal("expected initial preview to seed auto color scale")
+	}
+	previewScale := app.OverlaySnapshot().AutoColorScale
+
+	// A second preview at the same span stays locked (no mid-render flashes).
+	previewBoosted := fractal.NewFrameBufferWithIter(w/2, h, deepVP, 4000)
+	for i := range previewBoosted.Vals {
+		previewBoosted.States[i] = fractal.PixelExact
+		previewBoosted.Vals[i] = 10 + float32(i%500)
+	}
+	if app.UpdateAutoColorScalePreview(app.Generation(), previewBoosted) {
+		t.Fatal("expected same-span preview to stay locked without mid-render shifting")
+	}
+
+	// A full-res refinement whose target is within the 15% preview-refine deadband
+	// (e.g. ~8% narrower 5th-95th spread) must stay locked to avoid popping on completion.
+	spreadBase, _ := preview.LogEscapeSpread()
+	fullSlightlyDifferent := fractal.NewFrameBufferWithIter(w, h*2, deepVP, 2000)
+	for i := range fullSlightlyDifferent.Vals {
+		fullSlightlyDifferent.States[i] = fractal.PixelExact
+		// Divide by 0.90 because LogEscapeSpread() returns the 5th-to-95th percentile span.
+		frac := float64(i%1000) / 999.0
+		fullSlightlyDifferent.Vals[i] = float32(math.Exp2(frac*(spreadBase/0.90)*0.92) - 1.0)
+	}
+	if app.UpdateAutoColorScale(app.Generation(), fullSlightlyDifferent) {
+		t.Fatalf("expected full-res refinement within 15%% deadband to stay locked (preview=%v, got=%v)",
+			previewScale, app.OverlaySnapshot().AutoColorScale)
+	}
+}
+
+func TestFormatActivityLabelAndConstantWidth(t *testing.T) {
+	phases := []ActivityPhase{ActivityRendering, ActivityDeepening, ActivitySmoothing}
+	wantLen := len(ActivityRendering.Label())
+	if wantLen != 9 {
+		t.Fatalf("expected 9-char label, got %q (%d)", ActivityRendering.Label(), wantLen)
+	}
+	for _, p := range phases {
+		if len(p.Label()) != wantLen {
+			t.Fatalf("phase %v label %q length = %d, want %d", p, p.Label(), len(p.Label()), wantLen)
+		}
+		a := formatActivityLabel(p, 0)
+		b := formatActivityLabel(p, 1)
+		if !strings.HasPrefix(a, p.Label()+" ") || a == b {
+			t.Fatalf("unexpected activity labels for %v: %q, %q", p, a, b)
+		}
+		if strings.Contains(a, "…") || strings.Contains(a, "...") {
+			t.Fatalf("activity label should not combine ellipsis with spinner: %q", a)
+		}
+		if formatActivityLabel(p, len(brailleSpinnerFrames)) != a {
+			t.Fatalf("expected spinner to wrap cleanly for %v", p)
+		}
+	}
+	if got := formatActivityLabel(ActivityIdle, 0); got != "" {
+		t.Fatalf("idle activity label = %q, want empty", got)
+	}
+}
+
+func TestEscapeCancelsActiveBoxZoomDragWithoutQuitting(t *testing.T) {
+	app := NewState()
+	const w, h = 80, 24
+	app.ResetForSize(w, h)
+	startVP := app.ViewportSnapshot()
+
+	// Start a right-drag box zoom and move to draw the marquee.
+	app.HandleMouseEvent(tcell.NewEventMouse(10, 4, tcell.ButtonSecondary, tcell.ModNone), w, h)
+	app.HandleMouseEvent(tcell.NewEventMouse(40, 14, tcell.ButtonSecondary, tcell.ModNone), w, h)
+	if !app.OverlaySnapshot().Selection.Active {
+		t.Fatal("expected selection marquee to be active during box drag")
+	}
+
+	// Pressing Esc cancels the drag without quitting.
+	dirty, quit := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone), w, h)
+	if quit {
+		t.Fatal("expected Esc during box drag to cancel drag, not quit")
+	}
+	if !dirty.Has(DirtyChrome) {
+		t.Fatalf("expected DirtyChrome when cancelling box drag, got %v", dirty)
+	}
+	if app.OverlaySnapshot().Selection.Active {
+		t.Fatal("expected Esc to clear active selection marquee")
+	}
+
+	// Releasing the mouse button afterward is swallowed (no zoom or viewport change).
+	if got := app.HandleMouseEvent(tcell.NewEventMouse(40, 14, tcell.ButtonNone, tcell.ModNone), w, h); got != DirtyNone {
+		t.Fatalf("expected swallowed release after Esc cancel to return DirtyNone, got %v", got)
+	}
+	if app.ViewportSnapshot() != startVP || app.Snapshot().Animating {
+		t.Fatal("expected cancelled box drag to leave viewport untouched")
+	}
+
+	// Pressing Esc when idle still quits.
+	if _, quit := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone), w, h); !quit {
+		t.Fatal("expected Esc with no active drag or overlay to quit")
+	}
+}
+
+func TestDeepStartupProbeSeedsAutoColorScale(t *testing.T) {
+	const sw, sh = 40, 20
+	app := NewState()
+	re, _ := fractal.ParseDD("-1.2691100071850505")
+	im, _ := fractal.ParseDD("-0.1802283045908322")
+	app.ApplyStartupOptions(sw, sh, config.Options{
+		HasCustomCenter: true,
+		CenterRe:        re,
+		CenterIm:        im,
+		Zoom:            6e12,
+		GlyphMode:       palette.GlyphLine,
+		HasGlyphMode:    true,
+	})
+	if app.HasAutoColorSeed() {
+		t.Fatal("expected cold startup to have no auto color seed yet")
+	}
+	snap := app.Snapshot()
+	src := fractal.NewFrameBufferWithIter(sw*2, sh*4, snap.VP, snap.MaxIter)
+	probe := probeAutoColorScaleDeepBuffer(src, nil)
+	if probe == nil {
+		t.Fatal("expected deep startup probe to return a populated buffer")
+	}
+	if !app.UpdateAutoColorScalePreview(snap.Generation, probe) {
+		t.Fatal("expected probe buffer to seed auto color scale")
+	}
+	if !app.HasAutoColorSeed() {
+		t.Fatal("expected HasAutoColorSeed to be true after probe seed")
 	}
 }

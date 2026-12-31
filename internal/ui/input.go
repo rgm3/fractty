@@ -48,6 +48,11 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 
 	switch ev.Key() {
 	case tcell.KeyEscape:
+		if s.drag.mode == dragBoxPrimary || s.drag.mode == dragBoxSecondary {
+			s.drag = dragSession{}
+			s.swallowMouseRelease = true
+			return DirtyChrome, false
+		}
 		return DirtyNone, true
 	case tcell.KeyRune:
 		if ev.Modifiers()&tcell.ModCtrl != 0 {

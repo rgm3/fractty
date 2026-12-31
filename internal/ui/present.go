@@ -407,10 +407,15 @@ func presentSelectionDelta(s tcell.Screen, layer *fractalLayer, chrome ChromeSta
 	if chrome.Selection.Active {
 		drawSelectionBox(s, chrome.Selection, layer.wideRamp, layer.colorMode, layer.termBG)
 	}
+	theme := overlayThemeForMode(layer.colorMode, layer.colorScheme)
+	leftEndX := -1
 	if chrome.Status != "" {
-		drawStatusPill(s, chrome.Status, layer.wideRamp, overlayThemeForMode(layer.colorMode, layer.colorScheme))
+		leftEndX = drawStatusPill(s, chrome.Status, layer.wideRamp, theme)
 	} else if chrome.HUD != "" {
-		drawStatusPill(s, chrome.HUD, layer.wideRamp, overlayThemeForMode(layer.colorMode, layer.colorScheme))
+		leftEndX = drawStatusPill(s, chrome.HUD, layer.wideRamp, theme)
+	}
+	if chrome.Activity != ActivityIdle {
+		drawActivityPill(s, formatActivityLabel(chrome.Activity, chrome.SpinnerFrame), leftEndX, layer.wideRamp, theme)
 	}
 	layer.lastSel = chrome.Selection
 	s.Show()
@@ -591,7 +596,8 @@ func renderFractalLayerCellsDirty(s tcell.Screen, layer *fractalLayer, buf *frac
 		return 0
 	}
 	sx, sy := shading.GlyphMode.SubpixelScale()
-	isTrueColor := shading.ColorMode == palette.ModeTrueColor && !palette.At(shading.PaletteIdx).IsDiscrete()
+	pal := palette.At(shading.PaletteIdx)
+	isTrueColor := shading.ColorMode == palette.ModeTrueColor
 	isMono := shading.ColorMode == palette.ModeMono
 	if !layer.valid || layer.w != sw || layer.h != sh ||
 		buf.W != sw*sx || buf.H != sh*sy ||
@@ -600,11 +606,17 @@ func renderFractalLayerCellsDirty(s tcell.Screen, layer *fractalLayer, buf *frac
 		return renderFractalLayerCells(s, layer, buf, shading)
 	}
 	needMonoRange := (isMono && shading.DitherMode == palette.DitherBayer) ||
-		(shading.GlyphMode == palette.GlyphBraille && (isTrueColor || shading.DitherMode == palette.DitherBayer))
+		(shading.GlyphMode == palette.GlyphBraille && ((isTrueColor && !pal.IsDiscrete()) || shading.DitherMode == palette.DitherBayer))
+	needBayerOff := needMonoRange || (isTrueColor && pal.IsDiscrete() && shading.DitherMode == palette.DitherBayer)
 	if needMonoRange {
 		lo, hi, _ := buf.LogEscapeRange()
 		offX, offY := worldBayerOffset(buf.VP, buf.W, buf.H)
 		if lo != layer.monoLo || hi != layer.monoHi || offX != layer.monoOffX || offY != layer.monoOffY {
+			return renderFractalLayerCells(s, layer, buf, shading)
+		}
+	} else if needBayerOff {
+		offX, offY := worldBayerOffset(buf.VP, buf.W, buf.H)
+		if offX != layer.monoOffX || offY != layer.monoOffY {
 			return renderFractalLayerCells(s, layer, buf, shading)
 		}
 	}

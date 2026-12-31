@@ -173,6 +173,20 @@ func isCompactOverlay(sw, sh int) bool {
 	return sw < minFramedOverlayW || sh < minFramedOverlayH
 }
 
+var brailleSpinnerFrames = [...]string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+
+func formatActivityLabel(phase ActivityPhase, frame int) string {
+	label := phase.Label()
+	if label == "" {
+		return ""
+	}
+	idx := frame % len(brailleSpinnerFrames)
+	if idx < 0 {
+		idx += len(brailleSpinnerFrames)
+	}
+	return label + " " + brailleSpinnerFrames[idx]
+}
+
 func drawOverlays(s tcell.Screen, overlay OverlayState, wideRamp int, includeSelection bool) {
 	chrome := overlay.ChromeState
 	theme := overlayThemeForMode(overlay.ColorMode, overlay.ColorScheme)
@@ -182,10 +196,14 @@ func drawOverlays(s tcell.Screen, overlay OverlayState, wideRamp int, includeSel
 	if includeSelection && chrome.Rotating {
 		drawPivotCrosshair(s, wideRamp, overlay.ColorMode, overlay.Background)
 	}
+	leftEndX := -1
 	if chrome.Status != "" {
-		drawStatusPill(s, chrome.Status, wideRamp, theme)
+		leftEndX = drawStatusPill(s, chrome.Status, wideRamp, theme)
 	} else if chrome.HUD != "" {
-		drawStatusPill(s, chrome.HUD, wideRamp, theme)
+		leftEndX = drawStatusPill(s, chrome.HUD, wideRamp, theme)
+	}
+	if chrome.Activity != ActivityIdle {
+		drawActivityPill(s, formatActivityLabel(chrome.Activity, chrome.SpinnerFrame), leftEndX, wideRamp, theme)
 	}
 	switch chrome.Overlay {
 	case OverlayBookmarks:
@@ -396,10 +414,10 @@ func drawPivotCrosshair(s tcell.Screen, cellWidth int, mode palette.ColorMode, t
 	s.Put(cx, cy, string(tcell.RunePlus), selectionCellStyle(underCh, underSt, mode, termBG))
 }
 
-func drawStatusPill(s tcell.Screen, msg string, cellWidth int, theme overlayTheme) {
+func drawStatusPill(s tcell.Screen, msg string, cellWidth int, theme overlayTheme) int {
 	sw, sh := s.Size()
 	if sw < 4 || sh < 1 || msg == "" {
-		return
+		return -1
 	}
 	pill := " " + msg + " "
 	pillW := textCellWidth(pill)
@@ -407,6 +425,25 @@ func drawStatusPill(s tcell.Screen, msg string, cellWidth int, theme overlayThem
 	s.LockRegion(0, sh-1, endX+1, 1, false)
 	clearWideEdges(s, 0, endX, sh-1, sh-1, sw, cellWidth)
 	putClipped(s, 0, sh-1, sw, pill, theme.pill)
+	return endX
+}
+
+// drawActivityPill draws the background compute spinner pill in the bottom-right
+// corner, skipping it when it would collide with the bottom-left status pill.
+func drawActivityPill(s tcell.Screen, msg string, leftEndX, cellWidth int, theme overlayTheme) {
+	sw, sh := s.Size()
+	if sw < 4 || sh < 1 || msg == "" {
+		return
+	}
+	pill := " " + msg + " "
+	pillW := textCellWidth(pill)
+	startX := sw - pillW
+	if startX <= leftEndX+1 || startX < 0 {
+		return
+	}
+	s.LockRegion(startX, sh-1, pillW, 1, false)
+	clearWideEdges(s, startX, sw-1, sh-1, sh-1, sw, cellWidth)
+	putClipped(s, startX, sh-1, sw, pill, theme.pill)
 }
 
 type helpEntry struct {
