@@ -22,6 +22,7 @@ type GlyphMode uint8
 const (
 	GlyphHalf      GlyphMode = iota // lower half-blocks (▄): 1x2 subpixels per cell
 	GlyphQuad                       // 2x2 quadrant blocks: 2x2 subpixels per cell
+	GlyphMosaic                     // blocks, sextants, and smooth wedges: 2x4 subpixels upsampled to 8x8
 	GlyphBraille                    // 2x4 Braille dots (U+2800..U+28FF): 2x4 subpixels per cell
 	GlyphShade                      // CP437/ANSI shade blocks ( ░▒▓█): 1x1 per cell
 	GlyphASCII                      // 16-char airy 7-bit density ramp: 1x1 per cell
@@ -104,7 +105,7 @@ func (g GlyphMode) SubpixelScale() (int, int) {
 	switch g {
 	case GlyphQuad:
 		return 2, 2
-	case GlyphBraille, GlyphASCIIHD, GlyphCustomBag:
+	case GlyphMosaic, GlyphBraille, GlyphASCIIHD, GlyphCustomBag:
 		return 2, 4
 	case GlyphShade, GlyphASCII, GlyphASCIIFine, GlyphCustom:
 		return 1, 1
@@ -123,6 +124,8 @@ func (g GlyphMode) String() string {
 	switch g {
 	case GlyphQuad:
 		return "quad"
+	case GlyphMosaic:
+		return "mosaic"
 	case GlyphBraille:
 		return "braille"
 	case GlyphShade:
@@ -147,6 +150,8 @@ func (g GlyphMode) Description() string {
 	switch g {
 	case GlyphQuad:
 		return "quad (quadrant blocks)"
+	case GlyphMosaic:
+		return "mosaic (blocks & wedges)"
 	case GlyphBraille:
 		return "braille (dots)"
 	case GlyphShade:
@@ -245,6 +250,8 @@ func ParseGlyphMode(val string) (mode GlyphMode, custom []string, isAuto bool, e
 		return GlyphHalf, nil, false, nil
 	case "quad", "quadrant", "quadrants":
 		return GlyphQuad, nil, false, nil
+	case "mosaic", "wedges", "wedge", "sextant", "sextants", "smooth":
+		return GlyphMosaic, nil, false, nil
 	case "braille", "dots":
 		return GlyphBraille, nil, false, nil
 	case "shade", "shades":
@@ -256,7 +263,7 @@ func ParseGlyphMode(val string) (mode GlyphMode, custom []string, isAuto bool, e
 	case "ascii-hd", "hd", "ascii-fit", "fit", "art", "ascii-art":
 		return GlyphASCIIHD, nil, false, nil
 	default:
-		return GlyphHalf, nil, false, fmt.Errorf("unknown --glyphs %q (available: auto, half, quad, braille, shade, ascii, ascii-fine, ascii-hd, \"[...]\", or \"{...}\")", val)
+		return GlyphHalf, nil, false, fmt.Errorf("unknown --glyphs %q (available: auto, half, quad, mosaic, braille, shade, ascii, ascii-fine, ascii-hd, \"[...]\", or \"{...}\")", val)
 	}
 }
 

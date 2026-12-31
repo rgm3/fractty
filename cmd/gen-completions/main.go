@@ -58,6 +58,7 @@ func glyphChoices() []valueChoice {
 		{Name: "auto"},
 		{Name: "half"},
 		{Name: "quad"},
+		{Name: "mosaic"},
 		{Name: "braille"},
 		{Name: "shade"},
 		{Name: "ascii"},

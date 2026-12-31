@@ -112,7 +112,7 @@ func Print(w io.Writer, opts config.Options, cols, rows int, detected palette.Te
 		fractal.RefineBuffer(buf, nil, nil)
 	}
 	app.UpdateAutoColorScale(snap.Generation, buf)
-	if caps.ColorMode == palette.ModeTrueColor && !palette.At(snap.Overlay.PaletteIdx).IsDiscrete() && (snap.Overlay.GlyphMode == palette.GlyphHalf || snap.Overlay.GlyphMode == palette.GlyphQuad) {
+	if usesQuincunxSS(caps.ColorMode, snap.Overlay.PaletteIdx, snap.Overlay.GlyphMode) {
 		fractal.SupersampleEdges(buf, runtime.NumCPU(), nil, nil)
 	}
 

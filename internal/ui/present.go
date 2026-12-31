@@ -22,6 +22,11 @@ func shadedPixelColor(val, distPx float32, state fractal.PixelState, pal palette
 
 // bufferPixelColor colors subpixel (x, y) at linear index i of buf, preferring
 // Quincunx supersampled values on truecolor terminals.
+func usesQuincunxSS(mode palette.ColorMode, palIdx int, gm palette.GlyphMode) bool {
+	return mode == palette.ModeTrueColor && !palette.At(palIdx).IsDiscrete() &&
+		(gm == palette.GlyphHalf || gm == palette.GlyphQuad || gm == palette.GlyphMosaic)
+}
+
 func bufferPixelColor(buf *fractal.FrameBuffer, i, x, y int, pal palette.Palette, shading ShadingState, scale float64) color.Color {
 	if shading.ColorMode == palette.ModeTrueColor && len(buf.HasSS) > 0 && buf.HasSS[i] {
 		cVals, cDists := buf.PixelCorners(x, y)
@@ -778,7 +783,6 @@ func putBagCell(
 
 	var targetLin [8][3]float64
 	var qs [8]color.Color
-	var qLin [8][3]float64
 	var mixPair palette.ColorPair
 	hasMixPair := false
 
@@ -794,9 +798,7 @@ func putBagCell(
 				c = invertedInteriorColor(palette.ModeTrueColor, shading.ColorScheme, invBG)
 			}
 			qs[k] = c
-			lin := palette.ColorLinearRGB(c, shading.Background)
-			qLin[k] = lin
-			targetLin[k] = lin
+			targetLin[k] = palette.ColorLinearRGB(c, shading.Background)
 			continue
 		}
 
@@ -815,9 +817,7 @@ func putBagCell(
 				}
 			}
 			qs[k] = inC
-			lin := palette.ColorLinearRGB(inC, shading.Background)
-			qLin[k] = lin
-			targetLin[k] = lin
+			targetLin[k] = palette.ColorLinearRGB(inC, shading.Background)
 			continue
 		}
 
@@ -864,10 +864,8 @@ func putBagCell(
 		targetLin[k] = tLin
 		if frac >= 0.5 {
 			qs[k] = c1
-			qLin[k] = l1
 		} else {
 			qs[k] = c0
-			qLin[k] = l0
 		}
 	}
 
@@ -896,26 +894,8 @@ func putBagCell(
 		return
 	}
 
-	var pairsBuf [2]palette.ColorPair
-	pairs := pairsBuf[:0]
-	if allSame {
-		pairs = append(pairs, palette.ColorPair{BG: qs[0], FG: qs[0]})
-	} else {
-		bi, fi := 0, 1
-		bestDist := -1.0
-		for i := range 8 {
-			ai := qLin[i]
-			for j := i + 1; j < 8; j++ {
-				bj := qLin[j]
-				dr, dg, db := ai[0]-bj[0], ai[1]-bj[1], ai[2]-bj[2]
-				if d := dr*dr + dg*dg + db*db; d > bestDist {
-					bestDist = d
-					bi, fi = i, j
-				}
-			}
-		}
-		pairs = append(pairs, palette.ColorPair{BG: qs[bi], FG: qs[fi]})
-	}
+	var pairsBuf [4]palette.ColorPair
+	pairs := cellTopColorPairs(qs, 3, pairsBuf[:0])
 	if hasMixPair && mixPair.BG != mixPair.FG {
 		dup := false
 		for _, p := range pairs {
@@ -930,6 +910,393 @@ func putBagCell(
 	}
 
 	ch, bg, fg := bag.FitColor(targetLin, pairs, shading.Background)
+	s.Put(x, row, ch, tcell.StyleDefault.Background(bg).Foreground(fg))
+}
+
+// cellTopColorPairs collects up to maxStops most frequent distinct colors from
+// stops and appends all unique unordered pairs to dst. When all 8 entries are
+// identical, it appends a single (c, c) pair.
+func cellTopColorPairs(stops [8]color.Color, maxStops int, dst []palette.ColorPair) []palette.ColorPair {
+	var uniq [8]color.Color
+	var counts [8]int
+	n := 0
+	for _, c := range stops {
+		found := false
+		for i := range n {
+			if uniq[i] == c {
+				counts[i]++
+				found = true
+				break
+			}
+		}
+		if !found {
+			uniq[n] = c
+			counts[n] = 1
+			n++
+		}
+	}
+	if n == 1 {
+		return append(dst, palette.ColorPair{BG: uniq[0], FG: uniq[0]})
+	}
+	for i := 1; i < n; i++ {
+		c := uniq[i]
+		cnt := counts[i]
+		j := i
+		for j > 0 && cnt > counts[j-1] {
+			uniq[j] = uniq[j-1]
+			counts[j] = counts[j-1]
+			j--
+		}
+		uniq[j] = c
+		counts[j] = cnt
+	}
+	limit := min(n, maxStops)
+	for i := range limit {
+		for j := i + 1; j < limit; j++ {
+			dst = append(dst, palette.ColorPair{BG: uniq[i], FG: uniq[j]})
+		}
+	}
+	return dst
+}
+
+type mosaicTap struct {
+	i0, i1 int
+	w0, w1 float64
+}
+
+var mosaicXTaps = [8]mosaicTap{
+	{0, 1, 0.375, 0.625},
+	{0, 1, 0.125, 0.875},
+	{1, 2, 0.875, 0.125},
+	{1, 2, 0.625, 0.375},
+	{1, 2, 0.375, 0.625},
+	{1, 2, 0.125, 0.875},
+	{2, 3, 0.875, 0.125},
+	{2, 3, 0.625, 0.375},
+}
+
+var mosaicYTaps = [8]mosaicTap{
+	{0, 1, 0.25, 0.75},
+	{1, 2, 0.75, 0.25},
+	{1, 2, 0.25, 0.75},
+	{2, 3, 0.75, 0.25},
+	{2, 3, 0.25, 0.75},
+	{3, 4, 0.75, 0.25},
+	{3, 4, 0.25, 0.75},
+	{4, 5, 0.75, 0.25},
+}
+
+func putMosaicCell(
+	s cellSink, buf *fractal.FrameBuffer,
+	x, row, x0, x1, y0, y1, y2, y3, offX, offY int,
+	mLo, mInv float64,
+	pal palette.Palette, shading ShadingState, scale float64,
+	monoLo, monoHi float64,
+) {
+	gxCoords := [4]int{
+		max(x0-1, 0),
+		x0,
+		x1,
+		min(x1+1, buf.W-1),
+	}
+	gyCoords := [6]int{
+		max(y0-1, 0),
+		y0,
+		y1,
+		y2,
+		y3,
+		min(y3+1, buf.H-1),
+	}
+
+	if shading.ColorMode == palette.ModeMono {
+		if shading.DitherMode == palette.DitherBayer {
+			// Sample the 2x4 subpixels directly without cross-cell bilinear blur
+			// so Bayer dither dots stay crisp and support dim/normal/bold tiers.
+			coords := [8][2]int{
+				{x0, y0}, {x1, y0},
+				{x0, y1}, {x1, y1},
+				{x0, y2}, {x1, y2},
+				{x0, y3}, {x1, y3},
+			}
+			var ts [8]float64
+			sum := 0.0
+			for k, pt := range coords {
+				t := monoSubpixelT(buf, pt[1]*buf.W+pt[0], mLo, mInv, shading.Invert)
+				ts[k] = t
+				sum += t
+			}
+			attr := palette.AttrNone
+			tierScale := 1.0
+			if shading.UseAttrs {
+				attr, tierScale = palette.MonoCellTier(sum * 0.125)
+			}
+			var cellBits uint64
+			for k, pt := range coords {
+				if ts[k]*tierScale > palette.BayerThreshold(pt[0]+offX, pt[1]+offY) {
+					r := k >> 1
+					col := k & 1
+					rowMask := uint8(0xf0)
+					if col == 1 {
+						rowMask = 0x0f
+					}
+					cellBits |= uint64(rowMask) << uint(56-(r*2)*8)
+					cellBits |= uint64(rowMask) << uint(56-(r*2+1)*8)
+				}
+			}
+			ch := palette.DefaultMosaicSet.FitMosaicMono(cellBits)
+			if ch == " " {
+				attr = palette.AttrNone
+			}
+			s.Put(x, row, ch, applyCellAttr(tcell.StyleDefault, attr))
+			return
+		}
+		// Crisp binary silhouette (DitherNone): bilinearly upsample escaped mask
+		// to 8x8 so smooth diagonal wedges trace the set boundary cleanly.
+		var grid [6][4]float64
+		for gy, sy := range gyCoords {
+			rowOff := sy * buf.W
+			for gx, sx := range gxCoords {
+				idx := rowOff + sx
+				on := buf.States[idx] != fractal.PixelEmpty && buf.Vals[idx] >= 0
+				if shading.Invert {
+					on = !on
+				}
+				if on {
+					grid[gy][gx] = 1.0
+				}
+			}
+		}
+		var cellBits uint64
+		for py := range 8 {
+			yt := mosaicYTaps[py]
+			r0 := grid[yt.i0]
+			r1 := grid[yt.i1]
+			for px := range 8 {
+				xt := mosaicXTaps[px]
+				v0 := r0[xt.i0]*xt.w0 + r0[xt.i1]*xt.w1
+				v1 := r1[xt.i0]*xt.w0 + r1[xt.i1]*xt.w1
+				cellBits <<= 1
+				if v0*yt.w0+v1*yt.w1 > 0.5 {
+					cellBits |= 1
+				}
+			}
+		}
+		s.Put(x, row, palette.DefaultMosaicSet.FitMosaicMono(cellBits), tcell.StyleDefault)
+		return
+	}
+
+	invBG := palette.RGB{
+		R: 255 - shading.Background.R,
+		G: 255 - shading.Background.G,
+		B: 255 - shading.Background.B,
+	}
+	effBG := shading.Background
+	if shading.Invert {
+		effBG = invBG
+	}
+	effShading := shading
+	effShading.Background = effBG
+	isSmoothTC := shading.ColorMode == palette.ModeTrueColor && !pal.IsDiscrete()
+	hasSSBuf := isSmoothTC && len(buf.HasSS) > 0
+	noDitherShading := shading
+	noDitherShading.DitherMode = palette.DitherNone
+
+	var grid [6][4][3]float64
+	var innerQ [8]color.Color
+	hasDefault := false
+	anyInnerSS := false
+	firstCol := color.Default
+	allSame := true
+	firstSet := false
+
+	for gy, sy := range gyCoords {
+		rowOff := sy * buf.W
+		for gx, sx := range gxCoords {
+			idx := rowOff + sx
+			isInner := gy >= 1 && gy <= 4 && gx >= 1 && gx <= 2
+			innerIdx := (gy-1)*2 + (gx - 1)
+
+			var qc color.Color
+			if isSmoothTC {
+				qc = bufferPixelColor(buf, idx, sx, sy, pal, effShading, scale)
+				if shading.Invert && qc == color.Default {
+					qc = invertedInteriorColor(palette.ModeTrueColor, shading.ColorScheme, invBG)
+				}
+				if isInner && hasSSBuf && buf.HasSS[idx] {
+					anyInnerSS = true
+				}
+			} else {
+				// Pass 1 (shape): always match clean, un-dithered discrete stops
+				// so Bayer noise never chews up diagonal wedges or bulb silhouettes.
+				qc = pixelColor(buf, idx, sx, sy, offX, offY, monoLo, monoHi, pal, noDitherShading, scale)
+			}
+			qLin := palette.ColorLinearRGB(qc, shading.Background)
+
+			grid[gy][gx] = qLin
+			if !firstSet {
+				firstCol = qc
+				firstSet = true
+			} else if qc != firstCol {
+				allSame = false
+			}
+			if isInner {
+				innerQ[innerIdx] = qc
+				if qc == color.Default {
+					hasDefault = true
+				}
+			}
+		}
+	}
+
+	// Pass 2 helper (fill fallback): on featureless indexed/discrete cells with
+	// DitherBayer enabled, blend adjacent palette stops with ordered-dithered
+	// shade blocks ( ░▒▓) instead of leaving flat posterized bands.
+	putMosaicFill := func(flatColor color.Color) {
+		if isSmoothTC || shading.DitherMode != palette.DitherBayer {
+			s.Put(x, row, " ", tcell.StyleDefault.Background(flatColor).Foreground(flatColor))
+			return
+		}
+		ys := [4]int{y0, y1, y2, y3}
+		xs := [2]int{x0, x1}
+		var sumV float64
+		escaped := 0
+		for _, sy := range ys {
+			rowOff := sy * buf.W
+			for _, sx := range xs {
+				idx := rowOff + sx
+				if buf.States[idx] != fractal.PixelEmpty && buf.Vals[idx] >= 0 {
+					sumV += float64(buf.Vals[idx])
+					escaped++
+				}
+			}
+		}
+		if escaped == 0 {
+			s.Put(x, row, " ", tcell.StyleDefault.Background(flatColor).Foreground(flatColor))
+			return
+		}
+		vMean := float32(sumV / float64(escaped))
+		var bg, fg color.Color
+		var frac float64
+		if pal.IsMonotonic() {
+			scheme := shading.ColorScheme
+			if shading.Invert {
+				scheme = flippedScheme(scheme)
+			}
+			bg, fg, frac = pal.PairForSmoothMonotonic(vMean, monoLo, monoHi, shading.ColorMode, scheme)
+		} else {
+			bg, fg, frac = pal.PairForSmooth(vMean, shading.ColorMode, scale, shading.ColorScheme)
+		}
+		if bg == fg {
+			s.Put(x, row, " ", tcell.StyleDefault.Background(bg).Foreground(bg))
+			return
+		}
+		// Cell-level world-anchored Bayer threshold keeps fill dithering pan-stable.
+		cellThresh := palette.BayerThreshold(x+offX/2, row+offY/4)
+		shadeCh, useUpper := palette.ShadeMixCell(frac, cellThresh, true)
+		if useUpper {
+			s.Put(x, row, " ", tcell.StyleDefault.Background(fg).Foreground(fg))
+			return
+		}
+		if shadeCh == " " {
+			s.Put(x, row, " ", tcell.StyleDefault.Background(bg).Foreground(bg))
+			return
+		}
+		s.Put(x, row, shadeCh, tcell.StyleDefault.Background(bg).Foreground(fg))
+	}
+
+	if allSame && !anyInnerSS {
+		putMosaicFill(firstCol)
+		return
+	}
+
+	var pixels [64][3]float64
+	for py := range 8 {
+		yt := mosaicYTaps[py]
+		r0 := grid[yt.i0]
+		r1 := grid[yt.i1]
+		rowIdx := py * 8
+		for px := range 8 {
+			xt := mosaicXTaps[px]
+			a0, a1 := r0[xt.i0], r0[xt.i1]
+			b0, b1 := r1[xt.i0], r1[xt.i1]
+			pixels[rowIdx+px] = [3]float64{
+				(a0[0]*xt.w0+a1[0]*xt.w1)*yt.w0 + (b0[0]*xt.w0+b1[0]*xt.w1)*yt.w1,
+				(a0[1]*xt.w0+a1[1]*xt.w1)*yt.w0 + (b0[1]*xt.w0+b1[1]*xt.w1)*yt.w1,
+				(a0[2]*xt.w0+a1[2]*xt.w1)*yt.w0 + (b0[2]*xt.w0+b1[2]*xt.w1)*yt.w1,
+			}
+		}
+	}
+
+	if isSmoothTC {
+		if anyInnerSS {
+			// Replace each Quincunx-supersampled subpixel's 4x2 tile with its
+			// real center+corner anti-aliased Mandelbrot samples (true 4x8
+			// sub-cell geometry with zero cross-cell blur on chaotic edges).
+			sampleLin := func(val, dist float32, state fractal.PixelState) [3]float64 {
+				c := shadedPixelColor(val, dist, state, pal, palette.ModeTrueColor, scale, effBG)
+				if shading.Invert && c == color.Default {
+					c = invertedInteriorColor(palette.ModeTrueColor, shading.ColorScheme, invBG)
+				}
+				if c == color.Default {
+					hasDefault = true
+				}
+				return palette.ColorLinearRGB(c, shading.Background)
+			}
+			ys := [4]int{y0, y1, y2, y3}
+			xs := [2]int{x0, x1}
+			for r, sy := range ys {
+				rowOff := sy * buf.W
+				py0 := r * 2
+				py1 := py0 + 1
+				for col, sx := range xs {
+					idx := rowOff + sx
+					if !buf.HasSS[idx] {
+						continue
+					}
+					cLin := sampleLin(buf.Vals[idx], buf.Dists[idx], buf.States[idx])
+					cVals, cDists := buf.PixelCorners(sx, sy)
+					ul := sampleLin(cVals[0], cDists[0], fractal.PixelExact)
+					ur := sampleLin(cVals[1], cDists[1], fractal.PixelExact)
+					ll := sampleLin(cVals[2], cDists[2], fractal.PixelExact)
+					lr := sampleLin(cVals[3], cDists[3], fractal.PixelExact)
+					qUL := [3]float64{0.5 * (cLin[0] + ul[0]), 0.5 * (cLin[1] + ul[1]), 0.5 * (cLin[2] + ul[2])}
+					qUR := [3]float64{0.5 * (cLin[0] + ur[0]), 0.5 * (cLin[1] + ur[1]), 0.5 * (cLin[2] + ur[2])}
+					qLL := [3]float64{0.5 * (cLin[0] + ll[0]), 0.5 * (cLin[1] + ll[1]), 0.5 * (cLin[2] + ll[2])}
+					qLR := [3]float64{0.5 * (cLin[0] + lr[0]), 0.5 * (cLin[1] + lr[1]), 0.5 * (cLin[2] + lr[2])}
+					px0 := col * 4
+					r0Off := py0*8 + px0
+					r1Off := py1*8 + px0
+					pixels[r0Off+0], pixels[r0Off+1] = qUL, qUL
+					pixels[r0Off+2], pixels[r0Off+3] = qUR, qUR
+					pixels[r1Off+0], pixels[r1Off+1] = qLL, qLL
+					pixels[r1Off+2], pixels[r1Off+3] = qLR, qLR
+				}
+			}
+		}
+		ch, bg, fg := palette.DefaultMosaicSet.FitMosaicTrueColor(pixels, shading.Background, hasDefault)
+		s.Put(x, row, ch, tcell.StyleDefault.Background(bg).Foreground(fg))
+		return
+	}
+
+	innerSame := true
+	for k := 1; k < 8; k++ {
+		if innerQ[k] != innerQ[0] {
+			innerSame = false
+			break
+		}
+	}
+	if innerSame {
+		putMosaicFill(innerQ[0])
+		return
+	}
+	var pairsBuf [6]palette.ColorPair
+	pairs := cellTopColorPairs(innerQ, 4, pairsBuf[:0])
+
+	ch, bg, fg := palette.DefaultMosaicSet.FitMosaicColor(pixels, pairs, shading.Background)
+	if ch == " " || bg == fg {
+		putMosaicFill(bg)
+		return
+	}
 	s.Put(x, row, ch, tcell.StyleDefault.Background(bg).Foreground(fg))
 }
 
@@ -1040,6 +1407,14 @@ func renderFractalCellsDirty(s cellSink, buf *fractal.FrameBuffer, shading Shadi
 			cx1 := min((px1-1)/sx, sw-1)
 
 			switch shading.GlyphMode {
+			case palette.GlyphMosaic:
+				for row := cy0; row <= cy1; row++ {
+					y0, y1, y2, y3 := row*4, row*4+1, row*4+2, row*4+3
+					for x := cx0; x <= cx1; x++ {
+						x0, x1 := x*2, x*2+1
+						putMosaicCell(s, buf, x, row, x0, x1, y0, y1, y2, y3, layer.monoOffX, layer.monoOffY, mLo, mInv, pal, shading, effScale, layer.monoLo, layer.monoHi)
+					}
+				}
 			case palette.GlyphASCIIHD, palette.GlyphCustomBag:
 				for row := cy0; row <= cy1; row++ {
 					y0, y1, y2, y3 := row*4, row*4+1, row*4+2, row*4+3
@@ -1257,6 +1632,19 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 					continue
 				}
 				putRampCell(x, row, ch, applyCellAttr(st.Background(bg).Foreground(fg), attr))
+			}
+		}
+	case shading.GlyphMode == palette.GlyphMosaic:
+		subW, subH := sw*2, sh*4
+		for row := range sh {
+			y0 := ((row*4 + 0) * buf.H) / subH
+			y1 := ((row*4 + 1) * buf.H) / subH
+			y2 := ((row*4 + 2) * buf.H) / subH
+			y3 := ((row*4 + 3) * buf.H) / subH
+			for x := range sw {
+				x0 := ((x*2 + 0) * buf.W) / subW
+				x1 := ((x*2 + 1) * buf.W) / subW
+				putMosaicCell(s, buf, x, row, x0, x1, y0, y1, y2, y3, offX, offY, mLo, mInv, pal, shading, effScale, monoLo, monoHi)
 			}
 		}
 	case shading.GlyphMode.IsBag():

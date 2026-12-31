@@ -1036,7 +1036,7 @@ func (c *computeWorker) renderStaticFrame(snap RenderSnapshot, w, subH int) bool
 	}
 	if completed && !c.curBuf.SSDone && !isCancelled() {
 		sh := c.app.ShadingSnapshot()
-		if sh.ColorMode == palette.ModeTrueColor && !palette.At(sh.PaletteIdx).IsDiscrete() && (sh.GlyphMode == palette.GlyphHalf || sh.GlyphMode == palette.GlyphQuad) {
+		if usesQuincunxSS(sh.ColorMode, sh.PaletteIdx, sh.GlyphMode) {
 			isSSCancelled := c.cancelledForSS(snap.Generation, scaleKey)
 			ssProgressivePublish := func() {
 				if !isSSCancelled() {

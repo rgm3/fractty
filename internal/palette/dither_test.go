@@ -439,3 +439,56 @@ func TestGlyphBagFitTrueColor(t *testing.T) {
 		t.Fatalf("uniform cell ch = %q, want space", fch)
 	}
 }
+
+func TestMosaicSetFitting(t *testing.T) {
+	if len(DefaultMosaicSet.Symbols) < 120 {
+		t.Fatalf("DefaultMosaicSet has %d symbols, expected >= 120", len(DefaultMosaicSet.Symbols))
+	}
+
+	// 1. Diagonal wedge: lower-left triangle filled bright, upper-right dark.
+	// Must select a smooth diagonal wedge (U+1FB3C..U+1FB6F), not a boxy quadrant.
+	var diag [64][3]float64
+	termBG := RGB{0x12, 0x12, 0x18}
+	bgLin := ColorLinearRGB(color.Default, termBG)
+	fgLin := [3]float64{0.9, 0.5, 0.1}
+	for py := range 8 {
+		y := (float64(py) + 0.5) / 8.0
+		for px := range 8 {
+			x := (float64(px) + 0.5) / 8.0
+			if y >= 1.0/3.0+(2.0/3.0)*x {
+				diag[py*8+px] = fgLin
+			} else {
+				diag[py*8+px] = bgLin
+			}
+		}
+	}
+	ch, bg, fg := DefaultMosaicSet.FitMosaicTrueColor(diag, termBG, true)
+	r := []rune(ch)[0]
+	if r < 0x1fb3c || r > 0x1fb6f {
+		t.Fatalf("diagonal wedge FitMosaicTrueColor = %q (U+%04X), want smooth wedge U+1FB3C..U+1FB6F", ch, r)
+	}
+	if bg != color.Default {
+		t.Fatalf("diagonal wedge bg = %v, want color.Default", bg)
+	}
+	if fg == color.Default {
+		t.Fatalf("diagonal wedge fg must never be color.Default")
+	}
+
+	// 2. Indexed FitMosaicColor keeps color.Default strictly out of fg.
+	pairs := []ColorPair{{BG: color.Default, FG: color.PaletteColor(208)}}
+	ich, ibg, ifg := DefaultMosaicSet.FitMosaicColor(diag, pairs, termBG)
+	if ich == " " || ibg != color.Default || ifg != color.PaletteColor(208) {
+		t.Fatalf("indexed FitMosaicColor = (%q, bg=%v, fg=%v), want wedge with (Default, 208)", ich, ibg, ifg)
+	}
+
+	// 3. Monochrome FitMosaicMono matches exact bitmaps (empty, full, top half).
+	if m := DefaultMosaicSet.FitMosaicMono(0); m != " " {
+		t.Fatalf("mono empty = %q, want space", m)
+	}
+	if m := DefaultMosaicSet.FitMosaicMono(^uint64(0)); m != "█" {
+		t.Fatalf("mono full = %q, want █", m)
+	}
+	if m := DefaultMosaicSet.FitMosaicMono(0xffffffff00000000); m != "▀" {
+		t.Fatalf("mono top half = %q, want ▀", m)
+	}
+}

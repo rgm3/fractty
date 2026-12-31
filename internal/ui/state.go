@@ -377,6 +377,7 @@ func (s *State) availableGlyphModesLocked() []palette.GlyphMode {
 	modes := []palette.GlyphMode{
 		palette.GlyphHalf,
 		palette.GlyphQuad,
+		palette.GlyphMosaic,
 		palette.GlyphBraille,
 		palette.GlyphShade,
 		palette.GlyphASCII,

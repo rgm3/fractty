@@ -104,7 +104,7 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 					s.ditherMode = palette.DitherBayer
 				} else {
 					s.ditherMode = palette.DitherNone
-					if wasDiscrete && (s.glyphMode == palette.GlyphHalf || s.glyphMode == palette.GlyphQuad) {
+					if wasDiscrete && usesQuincunxSS(s.caps.ColorMode, s.paletteIdx, s.glyphMode) {
 						dirty |= DirtyView
 					}
 				}
@@ -126,6 +126,7 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 			return DirtyShading | DirtyChrome, false
 		case "g", "G":
 			oldScaleKey := s.subpixelKey.Load()
+			hadSS := usesQuincunxSS(s.caps.ColorMode, s.paletteIdx, s.glyphMode)
 			modes := s.availableGlyphModesLocked()
 			curIdx := 0
 			for i, gm := range modes {
@@ -142,7 +143,7 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 			s.setGlyphModeLocked(modes[curIdx])
 			s.setStatusLocked(fmt.Sprintf("Glyphs: %s", s.glyphMode.Description()))
 			dirty := DirtyShading | DirtyChrome
-			if s.subpixelKey.Load() != oldScaleKey {
+			if s.subpixelKey.Load() != oldScaleKey || (!hadSS && usesQuincunxSS(s.caps.ColorMode, s.paletteIdx, s.glyphMode)) {
 				dirty |= DirtyView
 			}
 			return dirty, false
@@ -173,7 +174,7 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 			}
 			s.setStatusLocked(fmt.Sprintf("Color mode: %s", next))
 			dirty := DirtyShading | DirtyChrome
-			if next == palette.ModeTrueColor && !palette.At(s.paletteIdx).IsDiscrete() && (s.glyphMode == palette.GlyphHalf || s.glyphMode == palette.GlyphQuad) {
+			if usesQuincunxSS(next, s.paletteIdx, s.glyphMode) {
 				dirty |= DirtyView
 			}
 			return dirty, false

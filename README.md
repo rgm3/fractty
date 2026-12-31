@@ -41,7 +41,7 @@ Usage: fractty [options]
 Options:
   --color <mode>       Color mode: auto, mono, 16, 256, or truecolor (default "auto")
   --dither <mode>      Dithering for mono/16/256-color: auto, none, bayer (default "auto")
-  --glyphs <mode>      Glyphs: auto, half, quad, braille, shade, ascii, ascii-fine, ascii-hd,
+  --glyphs <mode>      Glyphs: auto, half, quad, mosaic, braille, shade, ascii, ascii-fine, ascii-hd,
                        "[...]" (ordered set), or "{...}" (unordered set) (default "auto")
   --attrs <mode>       SGR attributes (dim/bold): auto, on, off (default "auto")
   --glow <mode>        Tinted cell backgrounds (ramps/braille): auto, on, off (default "auto")

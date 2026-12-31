@@ -57,6 +57,7 @@ func TestModeMatrix(t *testing.T) {
 	}{
 		{"half", palette.GlyphHalf, ""},
 		{"quad", palette.GlyphQuad, ""},
+		{"mosaic", palette.GlyphMosaic, ""},
 		{"braille", palette.GlyphBraille, ""},
 		{"shade", palette.GlyphShade, ""},
 		{"ascii", palette.GlyphASCII, ""},

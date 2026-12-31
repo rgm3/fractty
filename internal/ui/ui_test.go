@@ -1309,8 +1309,12 @@ func TestGlyphModes(t *testing.T) {
 
 	gen := app.Generation()
 	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h)
-	if ov := app.OverlaySnapshot(); ov.GlyphMode != palette.GlyphBraille || !strings.Contains(ov.Status, "Glyphs:") {
+	if ov := app.OverlaySnapshot(); ov.GlyphMode != palette.GlyphMosaic || !strings.Contains(ov.Status, "Glyphs:") {
 		t.Fatalf("after first 'g' from quad: %+v", ov)
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h)
+	if ov := app.OverlaySnapshot(); ov.GlyphMode != palette.GlyphBraille {
+		t.Fatalf("after second 'g' from mosaic: %+v", ov)
 	}
 	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h)
 	if ov := app.OverlaySnapshot(); ov.GlyphMode != palette.GlyphShade {
@@ -1531,7 +1535,7 @@ func TestPresentBufferCrossResolutionGlyphModes(t *testing.T) {
 	// Test every glyph mode against buffers of every other mode's dimensions
 	// (1x1, 1x2, 2x2, 2x4) to verify full-screen coverage without panics or blank rows.
 	bufDims := [][2]int{{sw, sh}, {sw, sh * 2}, {sw * 2, sh * 2}, {sw * 2, sh * 4}}
-	modes := []palette.GlyphMode{palette.GlyphHalf, palette.GlyphQuad, palette.GlyphBraille, palette.GlyphShade, palette.GlyphASCII, palette.GlyphASCIIFine, palette.GlyphASCIIHD}
+	modes := []palette.GlyphMode{palette.GlyphHalf, palette.GlyphQuad, palette.GlyphMosaic, palette.GlyphBraille, palette.GlyphShade, palette.GlyphASCII, palette.GlyphASCIIFine, palette.GlyphASCIIHD}
 
 	for _, dim := range bufDims {
 		buf := fractal.NewFrameBuffer(dim[0], dim[1], vp)
@@ -2023,9 +2027,13 @@ func TestDirtyFlagsClassification(t *testing.T) {
 		t.Fatalf("'.' dirty = %v, want DirtyShading|DirtyChrome", d)
 	}
 
-	// Glyph switch changing subpixel scale (Quad 2x2 -> Braille 2x4 -> Shade 1x1) requires DirtyView.
+	// Glyph switch changing subpixel scale (Quad 2x2 -> Mosaic 2x4) requires DirtyView;
+	// Mosaic (2x4) -> Braille (2x4) keeps the same scale (no compute); Braille (2x4) -> Shade (1x1) requires DirtyView.
 	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h); d != DirtyView|DirtyShading|DirtyChrome {
-		t.Fatalf("Quad->Braille 'g' dirty = %v, want DirtyView|DirtyShading|DirtyChrome", d)
+		t.Fatalf("Quad->Mosaic 'g' dirty = %v, want DirtyView|DirtyShading|DirtyChrome", d)
+	}
+	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h); d != DirtyShading|DirtyChrome {
+		t.Fatalf("Mosaic->Braille 'g' dirty = %v, want DirtyShading|DirtyChrome", d)
 	}
 	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h); d != DirtyView|DirtyShading|DirtyChrome {
 		t.Fatalf("Braille->Shade 'g' dirty = %v, want DirtyView|DirtyShading|DirtyChrome", d)
@@ -3137,5 +3145,41 @@ func TestRotationControlsKeyboardWheelAndMiddleDrag(t *testing.T) {
 	app.AdjustForResize(100, 30)
 	if got := app.ViewportSnapshot().FormatAngle(); got != "45°" {
 		t.Fatalf("after AdjustForResize: angle = %q, want 45°", got)
+	}
+}
+
+func TestCellTopColorPairs(t *testing.T) {
+	var buf [6]palette.ColorPair
+
+	// Uniform cell -> single (c, c) pair.
+	uniform := [8]color.Color{color.Red, color.Red, color.Red, color.Red, color.Red, color.Red, color.Red, color.Red}
+	got := cellTopColorPairs(uniform, 4, buf[:0])
+	if len(got) != 1 || got[0].BG != color.Red || got[0].FG != color.Red {
+		t.Fatalf("uniform: got %v, want single (Red, Red)", got)
+	}
+
+	// Two stops -> 1 pair.
+	two := [8]color.Color{color.Red, color.Red, color.Blue, color.Red, color.Blue, color.Red, color.Red, color.Blue}
+	got = cellTopColorPairs(two, 4, buf[:0])
+	if len(got) != 1 || got[0].BG != color.Red || got[0].FG != color.Blue {
+		t.Fatalf("two stops: got %v, want [(Red, Blue)]", got)
+	}
+
+	// Five distinct stops capped to top 3 by frequency -> 3 pairs (drops least frequent).
+	five := [8]color.Color{color.Green, color.Green, color.Green, color.Red, color.Red, color.Blue, color.Yellow, color.White}
+	got = cellTopColorPairs(five, 3, buf[:0])
+	if len(got) != 3 {
+		t.Fatalf("five stops capped to 3: got %d pairs (%v), want 3", len(got), got)
+	}
+	if got[0] != (palette.ColorPair{BG: color.Green, FG: color.Red}) ||
+		got[1] != (palette.ColorPair{BG: color.Green, FG: color.Blue}) ||
+		got[2] != (palette.ColorPair{BG: color.Red, FG: color.Blue}) {
+		t.Fatalf("five stops capped to 3: unexpected pairs %v", got)
+	}
+
+	// Same five distinct stops capped to top 4 -> 6 pairs.
+	got = cellTopColorPairs(five, 4, buf[:0])
+	if len(got) != 6 {
+		t.Fatalf("five stops capped to 4: got %d pairs (%v), want 6", len(got), got)
 	}
 }
