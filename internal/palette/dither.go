@@ -478,6 +478,30 @@ func ShadeMixCell(frac, threshold float64, dither bool) (ch string, useUpper boo
 	return shadeMixGlyphs[step], false
 }
 
+// DefaultASCIIFillRamp is the 18-character sparse-to-dense pure printable ASCII
+// ramp used by ascii-hd to dither between adjacent discrete palette stops on
+// flat cells. Every character is drawn from the 58-glyph ascii-hd bag.
+var DefaultASCIIFillRamp = []string{" ", ".", ",", ":", "-", "~", "=", "+", "*", "a", "c", "e", "n", "o", "O", "#", "%", "@"}
+
+// ASCIIFillCell selects a pure printable ASCII glyph from DefaultASCIIFillRamp
+// for blending between adjacent palette stops (bg -> fg) at interpolation
+// fraction frac in [0, 1]. When dither is true, frac is ordered-dithered across
+// len(DefaultASCIIFillRamp)+1 levels using threshold in (0, 1); rounding up to
+// the top level sets useUpper=true so the caller emits a solid space on fg.
+func ASCIIFillCell(frac, threshold float64, dither bool) (ch string, useUpper bool) {
+	frac = min(max(frac, 0.0), 1.0)
+	n := len(DefaultASCIIFillRamp)
+	pos := frac * float64(n)
+	step := int(math.Floor(pos))
+	if dither && step < n && (pos-float64(step)) >= threshold {
+		step++
+	}
+	if step >= n {
+		return " ", true
+	}
+	return DefaultASCIIFillRamp[step], false
+}
+
 // MonoCellTier selects the SGR weight tier (Dim / Normal / Bold) and subpixel
 // fill scaling for a monochrome Bayer block/braille cell with mean normalized
 // brightness tAvg in [0, 1].

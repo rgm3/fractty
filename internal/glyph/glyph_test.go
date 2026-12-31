@@ -174,6 +174,30 @@ func TestMosaicSetFitting(t *testing.T) {
 		t.Fatalf("indexed FitMosaicColor = (%q, bg=%v, fg=%v), want wedge with (Default, 208)", ich, ibg, ifg)
 	}
 
+	// 2b. FitMosaicColorPolarity keeps darker stop in bg when bgPolarity < 0
+	// and lighter stop in bg when bgPolarity > 0.
+	darkStop := color.NewRGBColor(15, 56, 15)
+	brightStop := color.NewRGBColor(155, 188, 15)
+	gbPairs := []ColorPair{{BG: brightStop, FG: darkStop}}
+	var mostlyBright [64][3]float64
+	brightL := palette.ColorLinearRGB(brightStop, termBG)
+	darkL := palette.ColorLinearRGB(darkStop, termBG)
+	for i := range 64 {
+		if i < 52 {
+			mostlyBright[i] = brightL
+		} else {
+			mostlyBright[i] = darkL
+		}
+	}
+	_, pbg, pfg := DefaultASCII8x8Set.FitMosaicColorPolarity(mostlyBright, gbPairs, termBG, -1)
+	if pbg != darkStop || pfg != brightStop {
+		t.Fatalf("bgPolarity=-1: got bg=%v fg=%v, want dark bg / bright fg", pbg, pfg)
+	}
+	_, lbg, lfg := DefaultASCII8x8Set.FitMosaicColorPolarity(mostlyBright, gbPairs, termBG, 1)
+	if lbg != brightStop || lfg != darkStop {
+		t.Fatalf("bgPolarity=+1: got bg=%v fg=%v, want bright bg / dark fg", lbg, lfg)
+	}
+
 	// 3. Monochrome FitMosaicMono matches exact bitmaps (empty, full, top half).
 	if m := DefaultMosaicSet.FitMosaicMono(0); m != " " {
 		t.Fatalf("mono empty = %q, want space", m)

@@ -3188,3 +3188,38 @@ func TestCellTopColorPairs(t *testing.T) {
 		t.Fatalf("five stops capped to 4: got %d pairs (%v), want 6", len(got), got)
 	}
 }
+
+func TestBoostASCIITrueColorContrast(t *testing.T) {
+	termBG := palette.RGB{R: 0x18, G: 0x18, B: 0x20}
+
+	// Already high-contrast pair is returned unchanged.
+	dark := color.NewRGBColor(10, 20, 40)
+	bright := color.NewRGBColor(220, 230, 250)
+	if got := boostASCIITrueColorContrast(dark, bright, termBG); got != bright {
+		t.Fatalf("high-contrast pair changed: got %v, want %v", got, bright)
+	}
+
+	// Low-contrast dark pair is lifted brighter.
+	lowFG := color.NewRGBColor(22, 62, 122)
+	lowBG := color.NewRGBColor(20, 60, 120)
+	lifted := boostASCIITrueColorContrast(lowBG, lowFG, termBG)
+	lr, lg, lb := lifted.RGB()
+	if lr <= 22 && lg <= 62 && lb <= 122 {
+		t.Fatalf("expected dark low-contrast fg to be lightened, got (%d,%d,%d)", lr, lg, lb)
+	}
+
+	// Low-contrast near-white pair is darkened so it doesn't clip to white.
+	hiBG := color.NewRGBColor(245, 245, 248)
+	hiFG := color.NewRGBColor(240, 240, 244)
+	darkened := boostASCIITrueColorContrast(hiBG, hiFG, termBG)
+	dr, dg, db := darkened.RGB()
+	if dr >= 240 && dg >= 240 && db >= 240 {
+		t.Fatalf("expected bright low-contrast fg to be darkened, got (%d,%d,%d)", dr, dg, db)
+	}
+
+	// color.Default bg uses termBG instead of failing.
+	defBoost := boostASCIITrueColorContrast(color.Default, color.NewRGBColor(0x1a, 0x1a, 0x22), termBG)
+	if defBoost == color.Default {
+		t.Fatalf("expected non-default boosted fg")
+	}
+}

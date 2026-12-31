@@ -205,6 +205,26 @@ func TestAttrModeAndRampCellRange(t *testing.T) {
 	if ch, useUpper := ShadeMixCell(0.90, 0.4, true); ch != " " || !useUpper {
 		t.Fatalf("ShadeMixCell(0.90, 0.4, dither=true) = (%q, %v), want (' ', true)", ch, useUpper)
 	}
+	if ch, useUpper := ASCIIFillCell(0.0, 0.5, false); ch != " " || useUpper {
+		t.Fatalf("ASCIIFillCell(0.0) = (%q, %v), want (' ', false)", ch, useUpper)
+	}
+	if ch, useUpper := ASCIIFillCell(0.50, 0.5, false); ch != "a" || useUpper {
+		t.Fatalf("ASCIIFillCell(0.50) = (%q, %v), want ('a', false)", ch, useUpper)
+	}
+	if ch, useUpper := ASCIIFillCell(0.95, 0.5, false); ch != "@" || useUpper {
+		t.Fatalf("ASCIIFillCell(0.95) = (%q, %v), want ('@', false)", ch, useUpper)
+	}
+	if ch, useUpper := ASCIIFillCell(0.98, 0.4, true); ch != " " || !useUpper {
+		t.Fatalf("ASCIIFillCell(0.98, 0.4, dither=true) = (%q, %v), want (' ', true)", ch, useUpper)
+	}
+	if len(DefaultASCIIFillRamp) < 16 {
+		t.Fatalf("len(DefaultASCIIFillRamp) = %d, want >= 16", len(DefaultASCIIFillRamp))
+	}
+	for _, ch := range DefaultASCIIFillRamp {
+		if len(ch) != 1 || ch[0] < 0x20 || ch[0] > 0x7e {
+			t.Fatalf("non-printable-ASCII glyph %q in DefaultASCIIFillRamp", ch)
+		}
+	}
 	for _, tc := range []struct {
 		t    float64
 		want CellAttr

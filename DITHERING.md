@@ -116,7 +116,10 @@ shapes:
 - **`ascii-hd`:** Uses a compiled 58-glyph `8×8` binary `uint64` bitmap table
   (`internal/glyph/ascii8x8.go`, rasterized from Consolas) with the same
   popcount-shortlisting solver as `mosaic` (`NoFullBlock` keeps pure ASCII in
-  monochrome without emitting `█`, and indexed cells omit `░▒▓` shade fill).
+  monochrome without emitting `█`). On featureless indexed/discrete cells with
+  `bayer` active, it blends adjacent palette stops with an ordered-dithered
+  18-char printable ASCII ramp (` .,:-~=+*acenoO#%@`) instead of Unicode `░▒▓`
+  shade blocks.
 - **Custom `"{...}"`:** Uses `2×4` subpixel ink-coverage masks (averaged
   between Cascadia Mono and Source Code Pro for ASCII, analytic masks for
   Unicode blocks/sextants/Braille/geometric symbols, and a category fallback

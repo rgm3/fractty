@@ -469,6 +469,15 @@ func (m *MosaicSet) FitMosaicTrueColor(pixels [64][3]float64, termBG palette.RGB
 // (keeping color.Default strictly out of fg) that minimizes squared linear-RGB
 // error against the 64 subpixels using popcount shortlisting.
 func (m *MosaicSet) FitMosaicColor(pixels [64][3]float64, pairs []ColorPair, termBG palette.RGB) (string, color.Color, color.Color) {
+	return m.FitMosaicColorPolarity(pixels, pairs, termBG, 0)
+}
+
+// FitMosaicColorPolarity is like FitMosaicColor, with an optional bgPolarity
+// constraint: -1 keeps the darker color of each pair in bg (for dark-scheme
+// ascii-hd so bright halo bricks don't break up silhouettes), +1 keeps the
+// lighter color in bg (for light-scheme ascii-hd), and 0 evaluates both
+// orientations. color.Default is always kept strictly out of fg.
+func (m *MosaicSet) FitMosaicColorPolarity(pixels [64][3]float64, pairs []ColorPair, termBG palette.RGB, bgPolarity int) (string, color.Color, color.Color) {
 	var sumAll [3]float64
 	for i := range 64 {
 		sumAll[0] += pixels[i][0]
@@ -534,6 +543,10 @@ func (m *MosaicSet) FitMosaicColor(pixels [64][3]float64, pairs []ColorPair, ter
 		}
 	}
 
+	linLum := func(c [3]float64) float64 {
+		return 0.2126*c[0] + 0.7152*c[1] + 0.0722*c[2]
+	}
+
 	for _, pair := range pairs {
 		bgL := palette.ColorLinearRGB(pair.BG, termBG)
 		fgL := palette.ColorLinearRGB(pair.FG, termBG)
@@ -548,8 +561,26 @@ func (m *MosaicSet) FitMosaicColor(pixels [64][3]float64, pairs []ColorPair, ter
 			}
 			continue
 		}
-		evalOriented(pair.BG, pair.FG, bgL, fgL)
-		evalOriented(pair.FG, pair.BG, fgL, bgL)
+		if bgPolarity == 0 {
+			evalOriented(pair.BG, pair.FG, bgL, fgL)
+			evalOriented(pair.FG, pair.BG, fgL, bgL)
+			continue
+		}
+		lBG := linLum(bgL)
+		lFG := linLum(fgL)
+		if bgPolarity < 0 {
+			if (lBG <= lFG && pair.FG != color.Default) || pair.BG == color.Default {
+				evalOriented(pair.BG, pair.FG, bgL, fgL)
+			} else {
+				evalOriented(pair.FG, pair.BG, fgL, bgL)
+			}
+		} else {
+			if (lBG >= lFG && pair.FG != color.Default) || pair.BG == color.Default {
+				evalOriented(pair.BG, pair.FG, bgL, fgL)
+			} else {
+				evalOriented(pair.FG, pair.BG, fgL, bgL)
+			}
+		}
 	}
 	return bestCh, bestBG, bestFG
 }

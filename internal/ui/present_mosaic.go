@@ -300,13 +300,21 @@ func precomputeMosaicFrame(
 	return preQ, preLin
 }
 
+type mosaicFillMode uint8
+
+const (
+	mosaicFillNone  mosaicFillMode = iota // emit solid background space
+	mosaicFillShade                       // Unicode ░▒▓ ordered-dithered blend (mosaic)
+	mosaicFillASCII                       // pure ASCII ordered-dithered blend (ascii-hd)
+)
+
 func putMosaicCell(
 	s cellSink, buf *fractal.FrameBuffer,
 	x, row, x0, x1, y0, y1, y2, y3, offX, offY int,
 	mLo, mInv float64,
 	pal palette.Palette, shading ShadingState, scale float64,
 	monoLo, monoHi float64,
-	set *glyph.MosaicSet, allowShadeFill bool,
+	set *glyph.MosaicSet, fillMode mosaicFillMode,
 	preQ []color.Color, preLin [][3]float64,
 ) {
 	gxCoords := [4]int{
@@ -345,6 +353,37 @@ func putMosaicCell(
 			tierScale := 1.0
 			if shading.UseAttrs {
 				attr, tierScale = palette.MonoCellTier(sum * 0.125)
+			}
+			if fillMode == mosaicFillASCII {
+				// Use normalized 2x4 coverage fitting on edges/features instead
+				// of coarse 2x4 Bayer blocks against unnormalized 8x8 Hamming
+				// distance (which collapses midtones to ',', 'N', '%', '@').
+				// On smooth uniform cells, fall back to Bayer-dithered
+				// DefaultASCIIFillRamp so flat bands don't collapse to '|', 'I'.
+				minT, maxT := ts[0], ts[0]
+				for k := 1; k < 8; k++ {
+					if ts[k] < minT {
+						minT = ts[k]
+					}
+					if ts[k] > maxT {
+						maxT = ts[k]
+					}
+				}
+				var ch string
+				if maxT-minT < 0.15 {
+					var useUpper bool
+					ch, useUpper = palette.ASCIIFillCell(sum*0.125, palette.BayerThreshold(x+offX/2, row+offY/4), true)
+					if useUpper {
+						ch = "@"
+					}
+				} else {
+					ch = glyph.DefaultASCIIFitBag.FitMono(ts)
+				}
+				if ch == " " {
+					attr = palette.AttrNone
+				}
+				s.Put(x, row, ch, applyCellAttr(tcell.StyleDefault, attr))
+				return
 			}
 			var cellBits uint64
 			for k, pt := range coords {
@@ -475,9 +514,10 @@ func putMosaicCell(
 
 	// Pass 2 helper (fill fallback): on featureless indexed/discrete cells with
 	// DitherBayer enabled, blend adjacent palette stops with ordered-dithered
-	// shade blocks ( ░▒▓) instead of leaving flat posterized bands.
+	// shade blocks (mosaic) or printable ASCII glyphs (ascii-hd) instead of
+	// leaving flat posterized bands.
 	putMosaicFill := func(flatColor color.Color) {
-		if !allowShadeFill || isSmoothTC || shading.DitherMode != palette.DitherBayer {
+		if fillMode == mosaicFillNone || isSmoothTC || shading.DitherMode != palette.DitherBayer {
 			s.Put(x, row, " ", tcell.StyleDefault.Background(flatColor).Foreground(flatColor))
 			return
 		}
@@ -517,16 +557,26 @@ func putMosaicCell(
 		}
 		// Cell-level world-anchored Bayer threshold keeps fill dithering pan-stable.
 		cellThresh := palette.BayerThreshold(x+offX/2, row+offY/4)
-		shadeCh, useUpper := palette.ShadeMixCell(frac, cellThresh, true)
+		var fillCh string
+		var useUpper bool
+		if fillMode == mosaicFillASCII {
+			fillCh, useUpper = palette.ASCIIFillCell(frac, cellThresh, true)
+		} else {
+			fillCh, useUpper = palette.ShadeMixCell(frac, cellThresh, true)
+		}
 		if useUpper {
+			if fillMode == mosaicFillASCII {
+				s.Put(x, row, "@", tcell.StyleDefault.Background(bg).Foreground(fg))
+				return
+			}
 			s.Put(x, row, " ", tcell.StyleDefault.Background(fg).Foreground(fg))
 			return
 		}
-		if shadeCh == " " {
+		if fillCh == " " {
 			s.Put(x, row, " ", tcell.StyleDefault.Background(bg).Foreground(bg))
 			return
 		}
-		s.Put(x, row, shadeCh, tcell.StyleDefault.Background(bg).Foreground(fg))
+		s.Put(x, row, fillCh, tcell.StyleDefault.Background(bg).Foreground(fg))
 	}
 
 	if allSame && !anyInnerSS {
@@ -599,6 +649,9 @@ func putMosaicCell(
 			}
 		}
 		ch, bg, fg := set.FitMosaicTrueColor(pixels, shading.Background, hasDefault)
+		if fillMode == mosaicFillASCII && ch != " " {
+			fg = boostASCIITrueColorContrast(bg, fg, shading.Background)
+		}
 		s.Put(x, row, ch, tcell.StyleDefault.Background(bg).Foreground(fg))
 		return
 	}
@@ -617,7 +670,17 @@ func putMosaicCell(
 	var pairsBuf [6]glyph.ColorPair
 	pairs := cellTopColorPairs(innerQ, 4, pairsBuf[:0])
 
-	ch, bg, fg := set.FitMosaicColor(pixels, pairs, shading.Background)
+	bgPolarity := 0
+	if fillMode == mosaicFillASCII {
+		bgPolarity = -1
+		if shading.ColorScheme == palette.SchemeLight {
+			bgPolarity = 1
+		}
+		if shading.Invert {
+			bgPolarity = -bgPolarity
+		}
+	}
+	ch, bg, fg := set.FitMosaicColorPolarity(pixels, pairs, shading.Background, bgPolarity)
 	if ch == " " || bg == fg {
 		putMosaicFill(bg)
 		return
@@ -630,4 +693,58 @@ func (s ShadingState) activeGlyphBag() *glyph.GlyphBag {
 		return glyph.CachedGlyphBag(s.CustomGlyphs)
 	}
 	return glyph.DefaultASCIIFitBag
+}
+
+// boostASCIITrueColorContrast nudges fg away from bg in perceived luminance
+// when the pair's contrast is too subtle to read ASCII glyphs over smooth
+// truecolor gradients, while preserving hue and leaving high-contrast edges
+// untouched.
+func boostASCIITrueColorContrast(bg, fg color.Color, termBG palette.RGB) color.Color {
+	const minContrast = 0.20
+	var br, bgC, bb int32
+	if bg == color.Default {
+		br, bgC, bb = termBG.R, termBG.G, termBG.B
+	} else {
+		br, bgC, bb = bg.RGB()
+	}
+	fr, fgC, fb := fg.RGB()
+	lum := func(r, g, b int32) float64 {
+		return (0.2126*float64(r) + 0.7152*float64(g) + 0.0722*float64(b)) / 255.0
+	}
+	lBG := lum(br, bgC, bb)
+	lFG := lum(fr, fgC, fb)
+	if lFG-lBG >= minContrast || lBG-lFG >= minContrast {
+		return fg
+	}
+	// Choose the direction with more headroom, matching the existing polarity
+	// when both sides have room.
+	lighten := lFG >= lBG
+	if lighten && lBG > 1.0-minContrast {
+		lighten = false
+	} else if !lighten && lBG < minContrast {
+		lighten = true
+	}
+	if lighten {
+		target := lBG + minContrast
+		denom := 1.0 - lFG
+		if denom <= 1e-6 {
+			return fg
+		}
+		t := min(max((target-lFG)/denom, 0.0), 1.0)
+		return color.NewRGBColor(
+			int32(float64(fr)+(255.0-float64(fr))*t+0.5),
+			int32(float64(fgC)+(255.0-float64(fgC))*t+0.5),
+			int32(float64(fb)+(255.0-float64(fb))*t+0.5),
+		)
+	}
+	target := lBG - minContrast
+	if lFG <= 1e-6 {
+		return fg
+	}
+	t := min(max((lFG-target)/lFG, 0.0), 1.0)
+	return color.NewRGBColor(
+		int32(float64(fr)*(1.0-t)+0.5),
+		int32(float64(fgC)*(1.0-t)+0.5),
+		int32(float64(fb)*(1.0-t)+0.5),
+	)
 }

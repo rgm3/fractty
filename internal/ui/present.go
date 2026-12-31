@@ -241,8 +241,9 @@ func (s ShadingState) wideRamp() int {
 }
 
 // supportsGlow reports whether the active color and glyph mode support subtle
-// tinted cell backgrounds (256-color and truecolor ramps and Braille, excluding
-// indexed/discrete shade blocks which already fill bg with palette stops).
+// tinted cell backgrounds (256-color and truecolor ramps, Braille, and line,
+// excluding indexed/discrete shade blocks which already fill bg with palette
+// stops).
 func (s ShadingState) supportsGlow() bool {
 	if s.ColorMode != palette.Mode256 && s.ColorMode != palette.ModeTrueColor {
 		return false
@@ -250,7 +251,7 @@ func (s ShadingState) supportsGlow() bool {
 	if s.GlyphMode == palette.GlyphShade && (s.ColorMode == palette.Mode256 || palette.At(s.PaletteIdx).IsDiscrete()) {
 		return false
 	}
-	return s.GlyphMode == palette.GlyphBraille || s.GlyphMode.IsRamp()
+	return s.GlyphMode == palette.GlyphBraille || s.GlyphMode == palette.GlyphLine || s.GlyphMode.IsRamp()
 }
 
 // effectiveGlow resolves GlowAuto/GlowOn/GlowOff for the active mode.
@@ -267,6 +268,7 @@ func (s ShadingState) effectiveGlow(cellWidth int) bool {
 		return s.ColorMode == palette.ModeTrueColor &&
 			(s.GlyphMode == palette.GlyphASCIIFine ||
 				s.GlyphMode == palette.GlyphBraille ||
+				s.GlyphMode == palette.GlyphLine ||
 				(s.GlyphMode == palette.GlyphCustom && cellWidth > 1))
 	}
 }
@@ -843,7 +845,7 @@ func renderFractalCellsDirty(s cellSink, buf *fractal.FrameBuffer, shading Shadi
 					y0, y1, y2, y3 := row*4, row*4+1, row*4+2, row*4+3
 					for x := cx0; x <= cx1; x++ {
 						x0, x1 := x*2, x*2+1
-						putMosaicCell(s, buf, x, row, x0, x1, y0, y1, y2, y3, layer.monoOffX, layer.monoOffY, mLo, mInv, pal, shading, effScale, layer.monoLo, layer.monoHi, glyph.DefaultMosaicSet, true, nil, nil)
+						putMosaicCell(s, buf, x, row, x0, x1, y0, y1, y2, y3, layer.monoOffX, layer.monoOffY, mLo, mInv, pal, shading, effScale, layer.monoLo, layer.monoHi, glyph.DefaultMosaicSet, mosaicFillShade, nil, nil)
 					}
 				}
 			case palette.GlyphASCIIHD:
@@ -851,7 +853,7 @@ func renderFractalCellsDirty(s cellSink, buf *fractal.FrameBuffer, shading Shadi
 					y0, y1, y2, y3 := row*4, row*4+1, row*4+2, row*4+3
 					for x := cx0; x <= cx1; x++ {
 						x0, x1 := x*2, x*2+1
-						putMosaicCell(s, buf, x, row, x0, x1, y0, y1, y2, y3, layer.monoOffX, layer.monoOffY, mLo, mInv, pal, shading, effScale, layer.monoLo, layer.monoHi, glyph.DefaultASCII8x8Set, false, nil, nil)
+						putMosaicCell(s, buf, x, row, x0, x1, y0, y1, y2, y3, layer.monoOffX, layer.monoOffY, mLo, mInv, pal, shading, effScale, layer.monoLo, layer.monoHi, glyph.DefaultASCII8x8Set, mosaicFillASCII, nil, nil)
 					}
 				}
 			case palette.GlyphLine:
@@ -1096,7 +1098,7 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 			for x := range sw {
 				x0 := ((x*2 + 0) * buf.W) / subW
 				x1 := ((x*2 + 1) * buf.W) / subW
-				putMosaicCell(s, buf, x, row, x0, x1, y0, y1, y2, y3, offX, offY, mLo, mInv, pal, shading, effScale, monoLo, monoHi, glyph.DefaultMosaicSet, true, preQ, preLin)
+				putMosaicCell(s, buf, x, row, x0, x1, y0, y1, y2, y3, offX, offY, mLo, mInv, pal, shading, effScale, monoLo, monoHi, glyph.DefaultMosaicSet, mosaicFillShade, preQ, preLin)
 			}
 		}
 	case shading.GlyphMode == palette.GlyphASCIIHD:
@@ -1114,7 +1116,7 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 			for x := range sw {
 				x0 := ((x*2 + 0) * buf.W) / subW
 				x1 := ((x*2 + 1) * buf.W) / subW
-				putMosaicCell(s, buf, x, row, x0, x1, y0, y1, y2, y3, offX, offY, mLo, mInv, pal, shading, effScale, monoLo, monoHi, glyph.DefaultASCII8x8Set, false, preQ, preLin)
+				putMosaicCell(s, buf, x, row, x0, x1, y0, y1, y2, y3, offX, offY, mLo, mInv, pal, shading, effScale, monoLo, monoHi, glyph.DefaultASCII8x8Set, mosaicFillASCII, preQ, preLin)
 			}
 		}
 	case shading.GlyphMode == palette.GlyphLine:

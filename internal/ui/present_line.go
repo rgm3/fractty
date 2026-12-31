@@ -424,7 +424,12 @@ func putLineCell(
 		})
 	}
 	fg = ensureLineContrast(fg, shading.Background, shading.ColorMode)
-	st := tcell.StyleDefault.Foreground(fg)
+	bg := color.Default
+	if shading.effectiveGlow(1) {
+		alpha := fineDimBGForMode(shading.ColorMode, shading.ColorScheme) * 0.65
+		bg = palette.DimmedBGColor(fg, shading.Background, alpha, shading.ColorMode)
+	}
+	st := tcell.StyleDefault.Background(bg).Foreground(fg)
 	if shading.UseAttrs {
 		if hasBoundary {
 			st = st.Bold(true)
