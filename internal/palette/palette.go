@@ -531,6 +531,36 @@ func nearestXTerm256Index(r, g, b int32) int {
 	return bestIdx
 }
 
+// DimmedBGColor blends fg toward termBG by alpha in [0, 1] and returns a
+// terminal background color for mode (24-bit RGB for ModeTrueColor, nearest
+// xterm-256 index for Mode256). Returns color.Default when mode does not
+// support subtle dimming or when the quantized background would match fg.
+func DimmedBGColor(fg color.Color, termBG RGB, alpha float64, mode ColorMode) color.Color {
+	if fg == color.Default || fg == color.None || !fg.Valid() || alpha <= 0 {
+		return color.Default
+	}
+	r, g, b := fg.RGB()
+	br := int32(math.Round(float64(termBG.R) + float64(r-termBG.R)*alpha))
+	bg := int32(math.Round(float64(termBG.G) + float64(g-termBG.G)*alpha))
+	bb := int32(math.Round(float64(termBG.B) + float64(b-termBG.B)*alpha))
+	switch mode {
+	case ModeTrueColor:
+		c := color.NewRGBColor(br, bg, bb)
+		if c == fg {
+			return color.Default
+		}
+		return c
+	case Mode256:
+		c := color.PaletteColor(nearestXTerm256Index(br, bg, bb))
+		if c == fg {
+			return color.Default
+		}
+		return c
+	default:
+		return color.Default
+	}
+}
+
 // buildRamp256 samples p's truecolor curve across [0, 1) and quantizes each
 // stop to its nearest xterm-256 index, deduplicating consecutive repeats so
 // every adjacent pair produces a distinct transition for Bayer and mix dithering.

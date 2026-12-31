@@ -142,13 +142,14 @@ func pixelColor(buf *fractal.FrameBuffer, i, x, y, offX, offY int, monoLo, monoH
 		return color.Black
 	}
 	invertBlock := shading.Invert && !shading.GlyphMode.IsRamp()
+	invBG := palette.RGB{
+		R: 255 - shading.Background.R,
+		G: 255 - shading.Background.G,
+		B: 255 - shading.Background.B,
+	}
 	effShading := shading
-	if invertBlock {
-		effShading.Background = palette.RGB{
-			R: 255 - shading.Background.R,
-			G: 255 - shading.Background.G,
-			B: 255 - shading.Background.B,
-		}
+	if invertBlock && shading.GlyphMode != palette.GlyphBraille {
+		effShading.Background = invBG
 	}
 	noEdgeDropout := shading.GlyphMode.IsRamp() || shading.GlyphMode == palette.GlyphBraille
 	var c color.Color
@@ -193,7 +194,7 @@ func pixelColor(buf *fractal.FrameBuffer, i, x, y, offX, offY int, monoLo, monoH
 		c = shadedPixelColor(buf.Vals[i], buf.Dists[i], buf.States[i], pal, shading.ColorMode, scale, effShading.Background)
 	}
 	if invertBlock && c == color.Default {
-		return invertedInteriorColor(shading.ColorMode, shading.ColorScheme, effShading.Background)
+		return invertedInteriorColor(shading.ColorMode, shading.ColorScheme, invBG)
 	}
 	return c
 }
@@ -231,6 +232,37 @@ func (s ShadingState) wideRamp() int {
 		return wideRamp
 	}
 	return 1
+}
+
+// supportsGlow reports whether the active color and glyph mode support subtle
+// tinted cell backgrounds (256-color and truecolor ramps and Braille, excluding
+// indexed/discrete shade blocks which already fill bg with palette stops).
+func (s ShadingState) supportsGlow() bool {
+	if s.ColorMode != palette.Mode256 && s.ColorMode != palette.ModeTrueColor {
+		return false
+	}
+	if s.GlyphMode == palette.GlyphShade && (s.ColorMode == palette.Mode256 || palette.At(s.PaletteIdx).IsDiscrete()) {
+		return false
+	}
+	return s.GlyphMode == palette.GlyphBraille || s.GlyphMode.IsRamp()
+}
+
+// effectiveGlow resolves GlowAuto/GlowOn/GlowOff for the active mode.
+func (s ShadingState) effectiveGlow(cellWidth int) bool {
+	if !s.supportsGlow() {
+		return false
+	}
+	switch s.GlowMode {
+	case palette.GlowOn:
+		return true
+	case palette.GlowOff:
+		return false
+	default:
+		return s.ColorMode == palette.ModeTrueColor &&
+			(s.GlyphMode == palette.GlyphASCIIFine ||
+				s.GlyphMode == palette.GlyphBraille ||
+				(s.GlyphMode == palette.GlyphCustom && cellWidth > 1))
+	}
 }
 
 type cachedCell struct {
@@ -571,7 +603,16 @@ func renderFractalLayerCellsDirty(s tcell.Screen, layer *fractalLayer, buf *frac
 	return renderFractalCellsDirty(captureSink{s: s, layer: layer}, buf, shading, layer, dirtyBlocks, dirtyW, dirtyH)
 }
 
-func fineDimBGForScheme(scheme palette.ColorScheme) float64 {
+func fineDimBGForMode(mode palette.ColorMode, scheme palette.ColorScheme) float64 {
+	if mode == palette.Mode256 {
+		// The xterm-256 6x6x6 color cube's first non-zero stop is 95 (~37%),
+		// so a slightly stronger blend reaches colored dark/light cube entries
+		// instead of collapsing to neutral grayscale.
+		if scheme == palette.SchemeLight {
+			return 0.20
+		}
+		return 0.35
+	}
 	if scheme == palette.SchemeLight {
 		// A 20% sRGB step down from a light background is much larger
 		// perceptually (gamma ~2.2) than 20% up from black; use a softer
@@ -594,11 +635,12 @@ func putBrailleCell(
 		{x0, y2}, {x1, y2},
 		{x0, y3}, {x1, y3},
 	}
-	useBayer := shading.ColorMode == palette.ModeTrueColor || shading.DitherMode == palette.DitherBayer
+	useBayer := shading.ColorMode != palette.ModeMono || shading.DitherMode == palette.DitherBayer
 	var mask rune
 	var litColors [8]color.Color
 	litCount := 0
-	anyEscaped := false
+	escapedCount := 0
+	var esr, esg, esb int32
 	for k, pt := range coords {
 		idx := pt[1]*buf.W + pt[0]
 		var on bool
@@ -618,11 +660,18 @@ func putBrailleCell(
 			litCount++
 			continue
 		}
-		if buf.States[idx] != fractal.PixelEmpty && buf.Vals[idx] >= 0 {
-			anyEscaped = true
-		}
-		litColors[litCount] = pixelColor(buf, idx, pt[0], pt[1], offX, offY, monoLo, monoHi, pal, shading, scale)
+		c := pixelColor(buf, idx, pt[0], pt[1], offX, offY, monoLo, monoHi, pal, shading, scale)
+		litColors[litCount] = c
 		litCount++
+		if buf.States[idx] != fractal.PixelEmpty && buf.Vals[idx] >= 0 {
+			escapedCount++
+			if shading.ColorMode == palette.ModeTrueColor {
+				r, g, b := c.RGB()
+				esr += r
+				esg += g
+				esb += b
+			}
+		}
 	}
 	if litCount == 0 {
 		s.Put(x, row, " ", tcell.StyleDefault)
@@ -635,6 +684,7 @@ func putBrailleCell(
 	}
 	var fg color.Color
 	bg := color.Default
+	useGlow := shading.effectiveGlow(1)
 	if shading.ColorMode == palette.ModeTrueColor {
 		var sr, sg, sb int32
 		for i := range litCount {
@@ -646,16 +696,14 @@ func putBrailleCell(
 		n := int32(litCount)
 		fr, fgC, fb := (sr+n/2)/n, (sg+n/2)/n, (sb+n/2)/n
 		fg = color.NewRGBColor(fr, fgC, fb)
-		if anyEscaped {
-			// Scale the subtle background glow by dot coverage so sparse 1-2 dot
-			// cells stay razor-sharp without a 1x1 box while dense regions glow
-			// like ascii-fine.
-			alpha := fineDimBG * (float64(litCount) / 8.0)
-			bg = color.NewRGBColor(
-				int32(math.Round(float64(shading.Background.R)+float64(fr-shading.Background.R)*alpha)),
-				int32(math.Round(float64(shading.Background.G)+float64(fgC-shading.Background.G)*alpha)),
-				int32(math.Round(float64(shading.Background.B)+float64(fb-shading.Background.B)*alpha)),
-			)
+		if useGlow && escapedCount > 0 {
+			en := int32(escapedCount)
+			er, eg, eb := (esr+en/2)/en, (esg+en/2)/en, (esb+en/2)/en
+			// Scale the subtle background glow by escaped dot coverage so
+			// sparse 1-2 dot cells and inverted boundary cells stay sharp
+			// without a 1x1 box while dense escaped regions glow softly.
+			alpha := fineDimBG * (float64(escapedCount) / 8.0)
+			bg = palette.DimmedBGColor(color.NewRGBColor(er, eg, eb), shading.Background, alpha, palette.ModeTrueColor)
 		}
 	} else {
 		fg = litColors[0]
@@ -676,8 +724,220 @@ func putBrailleCell(
 				fg = c
 			}
 		}
+		if useGlow && escapedCount > 0 {
+			alpha := fineDimBG * (float64(escapedCount) / 8.0)
+			bg = palette.DimmedBGColor(fg, shading.Background, alpha, shading.ColorMode)
+		}
 	}
 	s.Put(x, row, ch, tcell.StyleDefault.Background(bg).Foreground(fg))
+}
+
+func putBagCell(
+	s cellSink, buf *fractal.FrameBuffer,
+	x, row, x0, x1, y0, y1, y2, y3 int,
+	mLo, mInv float64,
+	pal palette.Palette, shading ShadingState, scale float64,
+	monoLo, monoHi float64, bag *palette.GlyphBag,
+) {
+	coords := [8][2]int{
+		{x0, y0}, {x1, y0},
+		{x0, y1}, {x1, y1},
+		{x0, y2}, {x1, y2},
+		{x0, y3}, {x1, y3},
+	}
+	if shading.ColorMode == palette.ModeMono {
+		var ts [8]float64
+		for k, pt := range coords {
+			idx := pt[1]*buf.W + pt[0]
+			if shading.DitherMode == palette.DitherBayer {
+				ts[k] = monoSubpixelT(buf, idx, mLo, mInv, shading.Invert)
+			} else {
+				on := buf.States[idx] != fractal.PixelEmpty && buf.Vals[idx] >= 0
+				if shading.Invert {
+					on = !on
+				}
+				if on {
+					ts[k] = 1.0
+				}
+			}
+		}
+		s.Put(x, row, bag.FitMono(ts), tcell.StyleDefault)
+		return
+	}
+
+	invBG := palette.RGB{
+		R: 255 - shading.Background.R,
+		G: 255 - shading.Background.G,
+		B: 255 - shading.Background.B,
+	}
+	effBG := shading.Background
+	if shading.Invert {
+		effBG = invBG
+	}
+	isSmoothTC := shading.ColorMode == palette.ModeTrueColor && !pal.IsDiscrete()
+
+	var targetLin [8][3]float64
+	var qs [8]color.Color
+	var qLin [8][3]float64
+	var mixPair palette.ColorPair
+	hasMixPair := false
+
+	for k, pt := range coords {
+		idx := pt[1]*buf.W + pt[0]
+		v := buf.Vals[idx]
+		if buf.States[idx] == fractal.PixelEmpty {
+			v = -1
+		}
+		if isSmoothTC {
+			c := shadedPixelColor(v, buf.Dists[idx], buf.States[idx], pal, palette.ModeTrueColor, scale, effBG)
+			if shading.Invert && c == color.Default {
+				c = invertedInteriorColor(palette.ModeTrueColor, shading.ColorScheme, invBG)
+			}
+			qs[k] = c
+			lin := palette.ColorLinearRGB(c, shading.Background)
+			qLin[k] = lin
+			targetLin[k] = lin
+			continue
+		}
+
+		if v < 0 {
+			var inC color.Color
+			if pal.IsMonotonic() {
+				scheme := shading.ColorScheme
+				if shading.Invert {
+					scheme = flippedScheme(scheme)
+				}
+				inC = pal.InteriorColor(shading.ColorMode, scheme)
+			} else {
+				inC = pal.InteriorColor(shading.ColorMode, shading.ColorScheme)
+				if inC == color.Default && shading.Invert {
+					inC = invertedInteriorColor(shading.ColorMode, shading.ColorScheme, invBG)
+				}
+			}
+			qs[k] = inC
+			lin := palette.ColorLinearRGB(inC, shading.Background)
+			qLin[k] = lin
+			targetLin[k] = lin
+			continue
+		}
+
+		var c0, c1 color.Color
+		var frac float64
+		if pal.IsMonotonic() {
+			scheme := shading.ColorScheme
+			if shading.Invert {
+				scheme = flippedScheme(scheme)
+			}
+			c0, c1, frac = pal.PairForSmoothMonotonic(v, monoLo, monoHi, shading.ColorMode, scheme)
+		} else {
+			c0, c1, frac = pal.PairForSmooth(v, shading.ColorMode, scale, shading.ColorScheme)
+		}
+		if !hasMixPair {
+			mixPair = palette.ColorPair{BG: c0, FG: c1}
+			hasMixPair = true
+		}
+		l0 := palette.ColorLinearRGB(c0, shading.Background)
+		l1 := palette.ColorLinearRGB(c1, shading.Background)
+		tLin := [3]float64{
+			l0[0] + (l1[0]-l0[0])*frac,
+			l0[1] + (l1[1]-l0[1])*frac,
+			l0[2] + (l1[2]-l0[2])*frac,
+		}
+		if shade := palette.EdgeShade(buf.Dists[idx]); shade < 1.0 {
+			var edgeC color.Color
+			if pal.IsMonotonic() {
+				scheme := shading.ColorScheme
+				if shading.Invert {
+					scheme = flippedScheme(scheme)
+				}
+				edgeC = pal.InteriorColor(shading.ColorMode, scheme)
+			} else if shading.Invert {
+				edgeC = invertedInteriorColor(shading.ColorMode, shading.ColorScheme, invBG)
+			} else {
+				edgeC = color.Default
+			}
+			eLin := palette.ColorLinearRGB(edgeC, shading.Background)
+			tLin[0] = eLin[0] + (tLin[0]-eLin[0])*shade
+			tLin[1] = eLin[1] + (tLin[1]-eLin[1])*shade
+			tLin[2] = eLin[2] + (tLin[2]-eLin[2])*shade
+		}
+		targetLin[k] = tLin
+		if frac >= 0.5 {
+			qs[k] = c1
+			qLin[k] = l1
+		} else {
+			qs[k] = c0
+			qLin[k] = l0
+		}
+	}
+
+	allSame := true
+	for k := 1; k < 8; k++ {
+		if qs[k] != qs[0] {
+			allSame = false
+			break
+		}
+	}
+	if allSame && (!hasMixPair || mixPair.BG == mixPair.FG) {
+		s.Put(x, row, " ", tcell.StyleDefault.Background(qs[0]).Foreground(qs[0]))
+		return
+	}
+
+	if isSmoothTC {
+		hasDefault := false
+		for k := range 8 {
+			if qs[k] == color.Default {
+				hasDefault = true
+				break
+			}
+		}
+		ch, bg, fg := bag.FitTrueColor(targetLin, shading.Background, hasDefault)
+		s.Put(x, row, ch, tcell.StyleDefault.Background(bg).Foreground(fg))
+		return
+	}
+
+	var pairsBuf [2]palette.ColorPair
+	pairs := pairsBuf[:0]
+	if allSame {
+		pairs = append(pairs, palette.ColorPair{BG: qs[0], FG: qs[0]})
+	} else {
+		bi, fi := 0, 1
+		bestDist := -1.0
+		for i := range 8 {
+			ai := qLin[i]
+			for j := i + 1; j < 8; j++ {
+				bj := qLin[j]
+				dr, dg, db := ai[0]-bj[0], ai[1]-bj[1], ai[2]-bj[2]
+				if d := dr*dr + dg*dg + db*db; d > bestDist {
+					bestDist = d
+					bi, fi = i, j
+				}
+			}
+		}
+		pairs = append(pairs, palette.ColorPair{BG: qs[bi], FG: qs[fi]})
+	}
+	if hasMixPair && mixPair.BG != mixPair.FG {
+		dup := false
+		for _, p := range pairs {
+			if (p.BG == mixPair.BG && p.FG == mixPair.FG) || (p.BG == mixPair.FG && p.FG == mixPair.BG) {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			pairs = append(pairs, mixPair)
+		}
+	}
+
+	ch, bg, fg := bag.FitColor(targetLin, pairs, shading.Background)
+	s.Put(x, row, ch, tcell.StyleDefault.Background(bg).Foreground(fg))
+}
+
+func (s ShadingState) activeGlyphBag() *palette.GlyphBag {
+	if s.GlyphMode == palette.GlyphCustomBag {
+		return palette.CachedGlyphBag(s.CustomGlyphs)
+	}
+	return palette.DefaultASCIIFitBag
 }
 
 func putQuadCell(s cellSink, x, row int, ul, ur, ll, lr color.Color, mode palette.ColorMode, termBG palette.RGB) {
@@ -750,13 +1010,18 @@ func renderFractalCellsDirty(s cellSink, buf *fractal.FrameBuffer, shading Shadi
 
 	var mLo, mInv float64
 	if (shading.ColorMode == palette.ModeMono && shading.DitherMode == palette.DitherBayer) ||
-		(shading.GlyphMode == palette.GlyphBraille && (shading.ColorMode == palette.ModeTrueColor || shading.DitherMode == palette.DitherBayer)) {
+		(shading.GlyphMode == palette.GlyphBraille && (shading.ColorMode != palette.ModeMono || shading.DitherMode == palette.DitherBayer)) {
 		mLo, mInv = monoRangeScale(buf, layer.monoLo, layer.monoHi)
 	}
-	fineDimBG := fineDimBGForScheme(shading.ColorScheme)
+	fineDimBG := fineDimBGForMode(shading.ColorMode, shading.ColorScheme)
 	monoAttrBayer := shading.ColorMode == palette.ModeMono && shading.DitherMode == palette.DitherBayer && shading.UseAttrs
 	sampleAt := func(bx, by int) color.Color {
 		return pixelColor(buf, by*buf.W+bx, bx, by, layer.monoOffX, layer.monoOffY, layer.monoLo, layer.monoHi, pal, shading, effScale)
+	}
+
+	var bag *palette.GlyphBag
+	if shading.GlyphMode.IsBag() {
+		bag = shading.activeGlyphBag()
 	}
 
 	for by := range dirtyH {
@@ -775,6 +1040,14 @@ func renderFractalCellsDirty(s cellSink, buf *fractal.FrameBuffer, shading Shadi
 			cx1 := min((px1-1)/sx, sw-1)
 
 			switch shading.GlyphMode {
+			case palette.GlyphASCIIHD, palette.GlyphCustomBag:
+				for row := cy0; row <= cy1; row++ {
+					y0, y1, y2, y3 := row*4, row*4+1, row*4+2, row*4+3
+					for x := cx0; x <= cx1; x++ {
+						x0, x1 := x*2, x*2+1
+						putBagCell(s, buf, x, row, x0, x1, y0, y1, y2, y3, mLo, mInv, pal, shading, effScale, layer.monoLo, layer.monoHi, bag)
+					}
+				}
 			case palette.GlyphBraille:
 				for row := cy0; row <= cy1; row++ {
 					y0, y1, y2, y3 := row*4, row*4+1, row*4+2, row*4+3
@@ -839,17 +1112,17 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 
 	var offX, offY int
 	if ((shading.ColorMode != palette.ModeTrueColor || pal.IsDiscrete()) && shading.DitherMode == palette.DitherBayer) ||
-		(shading.GlyphMode == palette.GlyphBraille && (shading.ColorMode == palette.ModeTrueColor || shading.DitherMode == palette.DitherBayer)) {
+		(shading.GlyphMode == palette.GlyphBraille && (shading.ColorMode != palette.ModeMono || shading.DitherMode == palette.DitherBayer)) {
 		offX, offY = worldBayerOffset(buf.VP, buf.W, buf.H)
 	}
 	var monoLo, monoHi, mLo, mInv float64
 	if (shading.ColorMode == palette.ModeMono && !shading.GlyphMode.IsRamp() && shading.DitherMode == palette.DitherBayer) ||
 		pal.IsMonotonic() ||
-		(shading.GlyphMode == palette.GlyphBraille && (shading.ColorMode == palette.ModeTrueColor || shading.DitherMode == palette.DitherBayer)) {
+		(shading.GlyphMode == palette.GlyphBraille && (shading.ColorMode != palette.ModeMono || shading.DitherMode == palette.DitherBayer)) {
 		monoLo, monoHi, _ = buf.LogEscapeRange()
 		mLo, mInv = monoRangeScale(buf, monoLo, monoHi)
 	}
-	fineDimBG := fineDimBGForScheme(shading.ColorScheme)
+	fineDimBG := fineDimBGForMode(shading.ColorMode, shading.ColorScheme)
 
 	sampleAt := func(bx, by int) color.Color {
 		return pixelColor(buf, by*buf.W+bx, bx, by, offX, offY, monoLo, monoHi, pal, shading, effScale)
@@ -861,6 +1134,8 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 		ramp := palette.DefaultASCIIRamp
 		cellWidth := 1
 		switch shading.GlyphMode {
+		case palette.GlyphShade:
+			ramp = palette.DefaultShadeRamp
 		case palette.GlyphASCIIFine:
 			ramp = palette.DefaultASCIIFineRamp
 		case palette.GlyphCustom:
@@ -914,7 +1189,7 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 					continue
 				}
 				isIndexed := shading.ColorMode == palette.Mode256 || shading.ColorMode == palette.Mode16 || (shading.ColorMode == palette.ModeTrueColor && pal.IsDiscrete())
-				if isIndexed && shading.DitherMode == palette.DitherMix {
+				if isIndexed && shading.GlyphMode == palette.GlyphShade {
 					if v < 0 {
 						var inBG color.Color
 						if pal.IsMonotonic() {
@@ -948,18 +1223,15 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 					} else {
 						bg, fg, frac = pal.PairForSmooth(v, shading.ColorMode, effScale, shading.ColorScheme)
 					}
-					mixCh, swap := palette.MixRampCell(frac, ramp, rampUseAttrs)
-					if !pal.IsMonotonic() && shading.Invert {
-						swap = !swap
+					shadeCh, useUpper := palette.ShadeMixCell(frac, palette.BayerThreshold(sx+offX, sy+offY), shading.DitherMode == palette.DitherBayer)
+					if useUpper {
+						putRampCell(x, row, shadeCh, st.Background(fg))
+					} else {
+						putRampCell(x, row, shadeCh, st.Background(bg).Foreground(fg))
 					}
-					if swap {
-						bg, fg = fg, bg
-					}
-					putRampCell(x, row, mixCh, st.Background(bg).Foreground(fg))
 					continue
 				}
-				isFineTrueColor := shading.GlyphMode == palette.GlyphASCIIFine && isTrueColor
-				isDimBG := isFineTrueColor || (shading.GlyphMode == palette.GlyphCustom && cellWidth > 1 && isTrueColor)
+				isDimBG := shading.effectiveGlow(cellWidth)
 				if ch == " " && !isDimBG {
 					putRampCell(x, row, ch, st)
 					continue
@@ -978,18 +1250,27 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 					putRampCell(x, row, " ", st)
 					continue
 				} else if isDimBG {
-					r, g, b := fg.RGB()
-					bg = color.NewRGBColor(
-						int32(math.Round(float64(shading.Background.R)+float64(r-shading.Background.R)*fineDimBG)),
-						int32(math.Round(float64(shading.Background.G)+float64(g-shading.Background.G)*fineDimBG)),
-						int32(math.Round(float64(shading.Background.B)+float64(b-shading.Background.B)*fineDimBG)),
-					)
+					bg = palette.DimmedBGColor(fg, shading.Background, fineDimBG, shading.ColorMode)
 				}
 				if ch == " " {
 					putRampCell(x, row, ch, st.Background(bg))
 					continue
 				}
 				putRampCell(x, row, ch, applyCellAttr(st.Background(bg).Foreground(fg), attr))
+			}
+		}
+	case shading.GlyphMode.IsBag():
+		bag := shading.activeGlyphBag()
+		subW, subH := sw*2, sh*4
+		for row := range sh {
+			y0 := ((row*4 + 0) * buf.H) / subH
+			y1 := ((row*4 + 1) * buf.H) / subH
+			y2 := ((row*4 + 2) * buf.H) / subH
+			y3 := ((row*4 + 3) * buf.H) / subH
+			for x := range sw {
+				x0 := ((x*2 + 0) * buf.W) / subW
+				x1 := ((x*2 + 1) * buf.W) / subW
+				putBagCell(s, buf, x, row, x0, x1, y0, y1, y2, y3, mLo, mInv, pal, shading, effScale, monoLo, monoHi, bag)
 			}
 		}
 	case shading.GlyphMode == palette.GlyphBraille:

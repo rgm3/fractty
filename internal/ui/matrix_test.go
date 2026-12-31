@@ -58,15 +58,17 @@ func TestModeMatrix(t *testing.T) {
 		{"half", palette.GlyphHalf, ""},
 		{"quad", palette.GlyphQuad, ""},
 		{"braille", palette.GlyphBraille, ""},
+		{"shade", palette.GlyphShade, ""},
 		{"ascii", palette.GlyphASCII, ""},
 		{"ascii-fine", palette.GlyphASCIIFine, ""},
+		{"ascii-hd", palette.GlyphASCIIHD, ""},
 		{"custom-1col", palette.GlyphCustom, " .:*@"},
 		{"custom-wide", palette.GlyphCustom, "🌑🌒🌓🌔🌕"},
+		{"custom-bag", palette.GlyphCustomBag, " .:-=/\\#@"},
 	}
 	ditherModes := []palette.DitherMode{
 		palette.DitherNone,
 		palette.DitherBayer,
-		palette.DitherMix,
 	}
 	palCases := []struct {
 		name string
@@ -86,9 +88,6 @@ func TestModeMatrix(t *testing.T) {
 				for _, useAttrs := range []bool{false, true} {
 					var smoothTrueColorNone [2]*mockScreen
 					for _, dm := range ditherModes {
-						if dm == palette.DitherMix && (cm == palette.ModeMono || !gc.mode.IsRamp()) {
-							continue
-						}
 						base := ShadingState{
 							PaletteIdx:   pc.idx,
 							ColorMode:    cm,
@@ -135,8 +134,9 @@ func TestModeMatrix(t *testing.T) {
 										if cm != palette.ModeMono && !gc.mode.IsRamp() && ch != " " && fg == color.Default {
 											t.Fatalf("invert=%v cell (%d,%d) glyph %q has color.Default in fg", inv, x, y, ch)
 										}
-										// Ramp spaces outside dim-bg, DitherMix, and locked wide-glyph continuations must stay uniform StyleDefault.
-										if gc.mode.IsRamp() && !isDimBG && dm != palette.DitherMix && ch == " " && !scr.locked[y*sw+x] && st != tcell.StyleDefault {
+										// Ramp spaces outside dim-bg, indexed/discrete shade blocks, and locked wide-glyph continuations must stay uniform StyleDefault.
+										isShadeMix := gc.mode == palette.GlyphShade && (cm == palette.Mode16 || cm == palette.Mode256 || (cm == palette.ModeTrueColor && pc.name == "discrete"))
+										if gc.mode.IsRamp() && !isDimBG && !isShadeMix && ch == " " && !scr.locked[y*sw+x] && st != tcell.StyleDefault {
 											t.Fatalf("invert=%v ramp space (%d,%d) had style %v, want StyleDefault", inv, x, y, st)
 										}
 									}

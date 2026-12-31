@@ -614,6 +614,47 @@ func TestBookmarksMouseClickSelectsOrDismisses(t *testing.T) {
 	}
 }
 
+func TestOverlayClickSwallowsDragAndRelease(t *testing.T) {
+	const w, h = 80, 24
+	app := NewState()
+	app.ResetForSize(w, h)
+
+	// Open bookmarks and click bookmark 2, then jitter 1 cell while still
+	// holding primary button before releasing. Flight must stay active.
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "b", tcell.ModNone), w, h)
+	if d := app.HandleMouseEvent(tcell.NewEventMouse(4, 4, tcell.ButtonPrimary, tcell.ModNone), w, h); d != (DirtyView | DirtyChrome) {
+		t.Fatalf("bookmark click dirty = %v, want DirtyView|DirtyChrome", d)
+	}
+	animID := app.Snapshot().AnimID
+	if d := app.HandleMouseEvent(tcell.NewEventMouse(5, 4, tcell.ButtonPrimary, tcell.ModNone), w, h); d != DirtyNone {
+		t.Fatalf("held-button jitter after bookmark click dirty = %v, want DirtyNone", d)
+	}
+	if d := app.HandleMouseEvent(tcell.NewEventMouse(5, 4, tcell.ButtonNone, tcell.ModNone), w, h); d != DirtyNone {
+		t.Fatalf("button release after bookmark click dirty = %v, want DirtyNone", d)
+	}
+	snap := app.Snapshot()
+	if !snap.Animating || snap.AnimID != animID {
+		t.Fatalf("bookmark flight was interrupted by post-click jitter/release: animating=%v animID=%d want %d", snap.Animating, snap.AnimID, animID)
+	}
+
+	// Open help, dismiss with an outside click + jitter + release; viewport must not change.
+	app.ResetForSize(w, h)
+	vpBefore := app.ViewportSnapshot()
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "?", tcell.ModNone), w, h)
+	app.HandleMouseEvent(tcell.NewEventMouse(70, 20, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	app.HandleMouseEvent(tcell.NewEventMouse(71, 20, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	app.HandleMouseEvent(tcell.NewEventMouse(71, 20, tcell.ButtonNone, tcell.ModNone), w, h)
+	if app.ViewportSnapshot() != vpBefore || app.Snapshot().Animating {
+		t.Fatalf("dismissing Help with jittery click leaked into viewport pan/zoom")
+	}
+
+	// A subsequent fresh click after release works normally.
+	app.HandleMouseEvent(tcell.NewEventMouse(40, 12, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	if d := app.HandleMouseEvent(tcell.NewEventMouse(40, 12, tcell.ButtonNone, tcell.ModNone), w, h); !d.Has(DirtyView) {
+		t.Fatalf("fresh click after release should zoom, got dirty=%v", d)
+	}
+}
+
 func TestOverlayMouseWheelScrollsBookmarksAndHelp(t *testing.T) {
 	// Help overlay on a short terminal (80x10) scrolls down and back up, clamped at both ends.
 	const w, h = 80, 10

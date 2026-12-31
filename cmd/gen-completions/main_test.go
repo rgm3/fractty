@@ -75,8 +75,8 @@ func TestGeneratedCompletionsMatchCLI(t *testing.T) {
 	)
 	requiredValues = append(requiredValues,
 		"auto", "mono", "16", "256", "truecolor",
-		"none", "bayer", "mix",
-		"half", "quad", "braille", "ascii", "ascii-fine",
+		"none", "bayer",
+		"half", "quad", "braille", "shade", "ascii", "ascii-fine", "ascii-hd",
 		"on", "off",
 	)
 

@@ -118,6 +118,7 @@ type Options struct {
 	CustomGlyphs    string // raw unescaped characters for GlyphCustom (e.g. " .:*")
 	HasGlyphMode    bool   // true when --glyphs specifies an explicit mode (not "auto")
 	AttrMode        palette.AttrMode
+	GlowMode        palette.GlowMode
 	Invert          bool // --invert: flip ramp/cell polarity (e.g. cardioid as sparse or dense)
 	PaletteIndex    int  // -1 means use terminal default
 	HasCustomCenter bool
@@ -222,9 +223,10 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 	var colorVal string
 	fs.StringVar(&colorVal, "color", "auto", "Color mode override: auto, mono, 16, 256, or truecolor")
 	fs.StringVar(&colorVal, "colors", "auto", "Alias for --color")
-	ditherFlag := fs.String("dither", "auto", "Dithering mode for mono/16/256-color: auto, none, bayer, or mix (indexed ramps)")
-	glyphsFlag := fs.String("glyphs", "auto", "Glyph mode: auto, half, quad, braille, ascii, ascii-fine, or \"[...]\"")
+	ditherFlag := fs.String("dither", "auto", "Dithering mode for mono/16/256-color (and discrete palettes): auto, none, or bayer")
+	glyphsFlag := fs.String("glyphs", "auto", "Glyph mode: auto, half, quad, braille, shade, ascii, ascii-fine, ascii-hd, \"[...]\", or \"{...}\"")
 	attrsFlag := fs.String("attrs", "auto", "SGR text attributes (dim/bold): auto, on, or off")
+	glowFlag := fs.String("glow", "auto", "Subtle tinted cell backgrounds on ramps and Braille: auto, on, or off")
 	invertFlag := fs.Bool("invert", false, "Invert ramp density or set interior/edge polarity")
 	paletteFlag := fs.String("palette", "", "Initial color palette name")
 	centerFlag := fs.String("center", "", "Initial center coordinate as re,im")
@@ -243,9 +245,11 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 		fmt.Fprintf(stderr, "Usage: fractty [options]\n\n")
 		fmt.Fprintf(stderr, "Options:\n")
 		fmt.Fprintf(stderr, "  --color <mode>       Color mode: auto, mono, 16, 256, or truecolor (default \"auto\")\n")
-		fmt.Fprintf(stderr, "  --dither <mode>      Dithering for mono/16/256-color: auto, none, bayer, mix (default \"auto\")\n")
-		fmt.Fprintf(stderr, "  --glyphs <mode>      Glyphs: auto, half, quad, braille, ascii, ascii-fine, or \"[...]\" (default \"auto\")\n")
+		fmt.Fprintf(stderr, "  --dither <mode>      Dithering for mono/16/256-color: auto, none, bayer (default \"auto\")\n")
+		fmt.Fprintf(stderr, "  --glyphs <mode>      Glyphs: auto, half, quad, braille, shade, ascii, ascii-fine, ascii-hd,\n")
+		fmt.Fprintf(stderr, "                       \"[...]\" (ordered set), or \"{...}\" (unordered set) (default \"auto\")\n")
 		fmt.Fprintf(stderr, "  --attrs <mode>       SGR attributes (dim/bold): auto, on, off (default \"auto\")\n")
+		fmt.Fprintf(stderr, "  --glow <mode>        Tinted cell backgrounds (ramps/braille): auto, on, off (default \"auto\")\n")
 		fmt.Fprintf(stderr, "  --invert             Invert ramp density or set interior/edge polarity\n")
 		fmt.Fprintf(stderr, "  --palette <name>     Initial color palette (default: random)\n")
 		writeWrappedList(stderr, palette.Names(), "                       ", 100)
@@ -316,6 +320,11 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 		return Options{}, err
 	}
 	opts.AttrMode = attrMode
+	glowMode, err := palette.ParseGlowMode(*glowFlag)
+	if err != nil {
+		return Options{}, err
+	}
+	opts.GlowMode = glowMode
 	opts.Invert = *invertFlag
 	opts.Print = printOpt.set
 	if printOpt.hasSize {

@@ -1313,16 +1313,24 @@ func TestGlyphModes(t *testing.T) {
 		t.Fatalf("after first 'g' from quad: %+v", ov)
 	}
 	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h)
-	if ov := app.OverlaySnapshot(); ov.GlyphMode != palette.GlyphASCII {
+	if ov := app.OverlaySnapshot(); ov.GlyphMode != palette.GlyphShade {
 		t.Fatalf("after second 'g' from braille: %+v", ov)
 	}
 	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h)
+	if ov := app.OverlaySnapshot(); ov.GlyphMode != palette.GlyphASCII {
+		t.Fatalf("after third 'g' from shade: %+v", ov)
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h)
 	if ov := app.OverlaySnapshot(); ov.GlyphMode != palette.GlyphASCIIFine {
-		t.Fatalf("after third 'g' from ascii: %+v", ov)
+		t.Fatalf("after fourth 'g' from ascii: %+v", ov)
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h)
+	if ov := app.OverlaySnapshot(); ov.GlyphMode != palette.GlyphASCIIHD {
+		t.Fatalf("after fifth 'g' from ascii-fine: %+v", ov)
 	}
 	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h)
 	if ov := app.OverlaySnapshot(); ov.GlyphMode != palette.GlyphHalf {
-		t.Fatalf("after fourth 'g' from ascii-fine (no custom ramp): %+v", ov)
+		t.Fatalf("after sixth 'g' from ascii-hd (no custom ramp/bag): %+v", ov)
 	}
 	if app.Generation() != gen {
 		t.Fatalf("toggling glyphs should not bump viewport generation")
@@ -1523,7 +1531,7 @@ func TestPresentBufferCrossResolutionGlyphModes(t *testing.T) {
 	// Test every glyph mode against buffers of every other mode's dimensions
 	// (1x1, 1x2, 2x2, 2x4) to verify full-screen coverage without panics or blank rows.
 	bufDims := [][2]int{{sw, sh}, {sw, sh * 2}, {sw * 2, sh * 2}, {sw * 2, sh * 4}}
-	modes := []palette.GlyphMode{palette.GlyphHalf, palette.GlyphQuad, palette.GlyphBraille, palette.GlyphASCII, palette.GlyphASCIIFine}
+	modes := []palette.GlyphMode{palette.GlyphHalf, palette.GlyphQuad, palette.GlyphBraille, palette.GlyphShade, palette.GlyphASCII, palette.GlyphASCIIFine, palette.GlyphASCIIHD}
 
 	for _, dim := range bufDims {
 		buf := fractal.NewFrameBuffer(dim[0], dim[1], vp)
@@ -2015,21 +2023,28 @@ func TestDirtyFlagsClassification(t *testing.T) {
 		t.Fatalf("'.' dirty = %v, want DirtyShading|DirtyChrome", d)
 	}
 
-	// Glyph switch changing subpixel scale (Quad 2x2 -> Braille 2x4 -> ASCII 1x1) requires DirtyView.
+	// Glyph switch changing subpixel scale (Quad 2x2 -> Braille 2x4 -> Shade 1x1) requires DirtyView.
 	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h); d != DirtyView|DirtyShading|DirtyChrome {
 		t.Fatalf("Quad->Braille 'g' dirty = %v, want DirtyView|DirtyShading|DirtyChrome", d)
 	}
 	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h); d != DirtyView|DirtyShading|DirtyChrome {
-		t.Fatalf("Braille->ASCII 'g' dirty = %v, want DirtyView|DirtyShading|DirtyChrome", d)
+		t.Fatalf("Braille->Shade 'g' dirty = %v, want DirtyView|DirtyShading|DirtyChrome", d)
 	}
-	// Same subpixel scale (ASCII 1x1 -> ASCIIFine 1x1) needs only DirtyShading|DirtyChrome (no compute).
+	// Same subpixel scale (Shade 1x1 -> ASCII 1x1 -> ASCIIFine 1x1) needs only DirtyShading|DirtyChrome (no compute).
+	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h); d != DirtyShading|DirtyChrome {
+		t.Fatalf("Shade->ASCII 'g' dirty = %v, want DirtyShading|DirtyChrome", d)
+	}
 	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h); d != DirtyShading|DirtyChrome {
 		t.Fatalf("ASCII->ASCIIFine 'g' dirty = %v, want DirtyShading|DirtyChrome", d)
+	}
+	// ASCIIFine (1x1) -> ASCIIHD (2x4) requires DirtyView.
+	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h); d != DirtyView|DirtyShading|DirtyChrome {
+		t.Fatalf("ASCIIFine->ASCIIHD 'g' dirty = %v, want DirtyView|DirtyShading|DirtyChrome", d)
 	}
 
 	// Leaving truecolor (truecolor -> mono -> 16 -> 256) needs only shading+chrome;
 	// entering truecolor on a non-ramp glyph also triggers DirtyView for SS.
-	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h) // ASCIIFine -> Half
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h) // ASCIIHD -> Half
 	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "m", tcell.ModNone), w, h); d != DirtyShading|DirtyChrome {
 		t.Fatalf("TrueColor->Mono 'm' dirty = %v, want DirtyShading|DirtyChrome", d)
 	}
@@ -2640,6 +2655,7 @@ func TestFocusEventsSuppressClickToFocus(t *testing.T) {
 	app.focusGainedAt = time.Now().Add(-focusClickGrace - time.Millisecond)
 	app.mu.Unlock()
 	app.HandleMouseEvent(tcell.NewEventMouse(20, 6, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	app.HandleMouseEvent(tcell.NewEventMouse(20, 6, tcell.ButtonNone, tcell.ModNone), w, h)
 	if app.ActiveOverlay() == OverlayHelp {
 		t.Fatalf("expected overlay click after focus grace window to dismiss help")
 	}

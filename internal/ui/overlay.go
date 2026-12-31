@@ -418,9 +418,9 @@ var helpEntries = []helpEntry{
 	{key: "Pan", desc: "Arrows (Shift: faster)"},
 	{key: "Zoom/Rotate", desc: "+ / - (zoom)  r / R (rotate 15°)"},
 	{key: "Palette", desc: "c / C (cycle)  v (reverse)  , / . (density)"},
-	{key: "Dither", desc: "d / D (none / bayer / mix on ramps)"},
-	{key: "Glyphs", desc: "g / G (half / quad / braille / ascii*)"},
-	{key: "SGR attrs", desc: "a / A (toggle dim / bold)"},
+	{key: "Dither", desc: "d / D (none / bayer)"},
+	{key: "Glyphs", desc: "g / G (half / quad / braille / shade / ascii*)"},
+	{key: "Attrs/Glow", desc: "a / A (dim/bold)  f / F (cell bg glow)"},
 	{key: "Color mode", desc: "m / M (mono / 16 / 256 / truecolor)"},
 	{key: "Invert", desc: "i / I (flip interior or cell polarity)"},
 	{key: "Iterations", desc: "n / N (2x / half; auto on reset)"},
@@ -696,20 +696,17 @@ func bookmarkAt(sw, sh, selectedIdx, count, x, y int) (int, bool) {
 
 func drawListModal(s tcell.Screen, spec listModalSpec, cellWidth int, theme overlayTheme) {
 	sw, sh := s.Size()
-	if sw < minCompactOverlayW || sh < minCompactOverlayH {
+	n := len(spec.Items)
+	layout, ok := computeListModalLayout(sw, sh, spec.BoxW, n, spec.SelectedIdx)
+	if !ok {
 		return
 	}
 
-	n := len(spec.Items)
+	sel := min(max(spec.SelectedIdx, 0), n-1)
+	visible := layout.end - layout.start
 
 	// Compact borderless fallback for tiny panes.
-	if isCompactOverlay(sw, sh) {
-		layout, ok := computeListModalLayout(sw, sh, spec.BoxW, n, spec.SelectedIdx)
-		if !ok {
-			return
-		}
-		sel := min(max(spec.SelectedIdx, 0), n-1)
-		visible := layout.end - layout.start
+	if layout.compact {
 		maxX := prepareCompactOverlay(s, sw, sh, cellWidth, layout.start, layout.end, n)
 		for rowIdx, i := 0, layout.start; i < layout.end; rowIdx, i = rowIdx+1, i+1 {
 			item := spec.Items[i]
@@ -733,26 +730,7 @@ func drawListModal(s tcell.Screen, spec listModalSpec, cellWidth int, theme over
 		return
 	}
 
-	boxW := spec.BoxW
-	if boxW <= 0 {
-		boxW = defaultListModalBoxW
-	}
-	boxH := n + 4 // top border + entries + footer + bottom border
-
-	x0 := 1
-	if sw < boxW+2 {
-		x0 = 0
-	}
-	y0 := 1
-	if sh < boxH+2 {
-		y0 = 0
-	}
-	w := min(sw-x0, boxW)
-	h := min(sh-y0, boxH)
-	if w < 16 || h < 5 {
-		return
-	}
-
+	x0, y0, w, h := layout.x0, layout.y0, layout.w, layout.h
 	clearWideEdges(s, x0, x0+w-1, y0, y0+h-1, sw, cellWidth)
 	drawBox(s, x0, y0, w, h, theme.border, theme.itemDesc)
 
@@ -760,10 +738,7 @@ func drawListModal(s tcell.Screen, spec listModalSpec, cellWidth int, theme over
 		putClipped(s, x0+2, y0, x0+w-1, spec.Title, theme.title)
 	}
 
-	visible := h - 3 // rows between top border (y0) and footer (y0+h-2)
-	if n > 0 && visible > 0 {
-		layout, _ := computeListModalLayout(sw, sh, spec.BoxW, n, spec.SelectedIdx)
-		sel := min(max(spec.SelectedIdx, 0), n-1)
+	if visible > 0 {
 		start, end := layout.start, layout.end
 
 		maxKeyW := 0

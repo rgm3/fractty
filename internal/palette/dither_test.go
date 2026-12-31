@@ -23,7 +23,6 @@ func TestParseDitherAndGlyphModes(t *testing.T) {
 		{"off", DitherNone, false},
 		{"bayer", DitherBayer, false},
 		{"ordered", DitherBayer, false},
-		{"mix", DitherMix, false},
 	}
 	for _, tc := range ditherCases {
 		got, isAuto, err := ParseDitherMode(tc.in)
@@ -31,7 +30,7 @@ func TestParseDitherAndGlyphModes(t *testing.T) {
 			t.Fatalf("ParseDitherMode(%q) = (%v, auto=%v, %v), want (%v, auto=%v, nil)", tc.in, got, isAuto, err, tc.want, tc.isAuto)
 		}
 	}
-	for _, bad := range []string{"bogus", "shade", "quad", "quad-bayer", "fs", "atkinson"} {
+	for _, bad := range []string{"bogus", "mix", "shade", "quad", "quad-bayer", "fs", "atkinson"} {
 		if _, _, err := ParseDitherMode(bad); err == nil {
 			t.Fatalf("ParseDitherMode(%q) expected error", bad)
 		}
@@ -52,14 +51,28 @@ func TestParseDitherAndGlyphModes(t *testing.T) {
 		{"quadrants", GlyphQuad, "", false},
 		{"braille", GlyphBraille, "", false},
 		{"dots", GlyphBraille, "", false},
+		{"shade", GlyphShade, "", false},
+		{"shades", GlyphShade, "", false},
 		{"ascii", GlyphASCII, "", false},
 		{"tty", GlyphASCII, "", false},
 		{"ascii-fine", GlyphASCIIFine, "", false},
 		{"fine", GlyphASCIIFine, "", false},
+		{"ascii-hd", GlyphASCIIHD, "", false},
+		{"hd", GlyphASCIIHD, "", false},
+		{"ascii-fit", GlyphASCIIHD, "", false},
+		{"fit", GlyphASCIIHD, "", false},
+		{"art", GlyphASCIIHD, "", false},
 		{"[ .:*]", GlyphCustom, " .:*", false},
 		{`[.oO*\]0+]`, GlyphCustom, ".oO*]0+", false},
 		{"[🌑🌒🌓🌔🌕]", GlyphCustom, "🌑🌒🌓🌔🌕", false},
 		{"[ ❤️👨‍👩‍👧]", GlyphCustom, " ❤️👨‍👩‍👧", false},
+		{"{ .=#}", GlyphCustomBag, " .=#", false},
+		{`{ /\\\}#}`, GlyphCustomBag, ` /\}#`, false},
+		{"{ ░▒▓}", GlyphCustomBag, " ░▒▓", false},
+		{"{ ▁▂▃▄▅▆▇█}", GlyphCustomBag, " ▁▂▃▄▅▆▇█", false},
+		{"{ ─│┌┐└┘┼╱╲}", GlyphCustomBag, " ─│┌┐└┘┼╱╲", false},
+		{"{ ·•○●▲▼}", GlyphCustomBag, " ·•○●▲▼", false},
+		{"{ αβγΩé}", GlyphCustomBag, " αβγΩé", false},
 	}
 	for _, tc := range glyphCases {
 		got, custom, isAuto, err := ParseGlyphMode(tc.in)
@@ -72,7 +85,7 @@ func TestParseDitherAndGlyphModes(t *testing.T) {
 	if err != nil || len(emojiRamp) != 3 || emojiRamp[1] != "❤️" || emojiRamp[2] != "👨‍👩‍👧" {
 		t.Fatalf("ParseGlyphMode multi-rune emoji = (%q, %v), want 3 intact grapheme clusters", emojiRamp, err)
 	}
-	for _, bad := range []string{"bogus", "shade", "[]", "[a]", "[❤️]", `[abc\]`, "[ \n]", "[ \t]", "[ \x1b]"} {
+	for _, bad := range []string{"bogus", "mix", "[]", "[a]", "[❤️]", `[abc\]`, "[ \n]", "[ \t]", "[ \x1b]", "{}", "{a}", "{aa}", "{🌑🌒}", `{abc\}`} {
 		if _, _, _, err := ParseGlyphMode(bad); err == nil {
 			t.Fatalf("ParseGlyphMode(%q) expected error", bad)
 		}
@@ -134,6 +147,80 @@ func TestAttrModeAndRampCellRange(t *testing.T) {
 		t.Fatal("ParseAttrMode(\"bogus\") expected error")
 	}
 
+	for _, tc := range []struct {
+		in   string
+		want GlowMode
+	}{{"", GlowAuto}, {"auto", GlowAuto}, {"on", GlowOn}, {"off", GlowOff}} {
+		if got, err := ParseGlowMode(tc.in); err != nil || got != tc.want {
+			t.Fatalf("ParseGlowMode(%q) = (%v, %v), want (%v, nil)", tc.in, got, err, tc.want)
+		}
+	}
+	if _, err := ParseGlowMode("bogus"); err == nil {
+		t.Fatal("ParseGlowMode(\"bogus\") expected error")
+	}
+
+	// DimmedBGColor produces RGB in truecolor, non-RGB xterm-256 index in Mode256,
+	// and Default in Mode16/ModeMono or when quantized bg matches fg.
+	cyan256 := color.PaletteColor(45)
+	if bg := DimmedBGColor(cyan256, RGB{}, 0.35, Mode256); bg == color.Default || bg == cyan256 || bg.IsRGB() {
+		t.Fatalf("DimmedBGColor Mode256 = %v, want distinct indexed 256 color", bg)
+	}
+	if bg := DimmedBGColor(color.NewRGBColor(24, 118, 196), RGB{}, 0.20, ModeTrueColor); !bg.IsRGB() {
+		t.Fatalf("DimmedBGColor ModeTrueColor = %v, want RGB color", bg)
+	}
+	if bg := DimmedBGColor(color.Aqua, RGB{}, 0.35, Mode16); bg != color.Default {
+		t.Fatalf("DimmedBGColor Mode16 = %v, want Default", bg)
+	}
+
+	// GlyphBag FitMono picks rising diagonal '/' over '\' for a rising edge.
+	diagBag, err := CompileGlyphBag(` /\`)
+	if err != nil {
+		t.Fatalf("CompileGlyphBag: %v", err)
+	}
+	rising := [8]float64{
+		0, 1,
+		0, 1,
+		1, 0,
+		1, 0,
+	}
+	if ch := diagBag.FitMono(rising); ch != "/" {
+		t.Fatalf("FitMono rising diagonal = %q, want '/'", ch)
+	}
+
+	// GlyphBag FitColor bridges a smooth intermediate color between red and yellow
+	// using a mid-density glyph rather than solid red or solid yellow, and never
+	// places color.Default in fg.
+	mixBag, err := CompileGlyphBag(" .:=#@")
+	if err != nil {
+		t.Fatalf("CompileGlyphBag mixBag: %v", err)
+	}
+	redL := ColorLinearRGB(color.Red, RGB{})
+	yelL := ColorLinearRGB(color.Yellow, RGB{})
+	var midTarget [8][3]float64
+	for k := range 8 {
+		midTarget[k] = [3]float64{
+			redL[0] + (yelL[0]-redL[0])*0.22,
+			redL[1] + (yelL[1]-redL[1])*0.22,
+			redL[2] + (yelL[2]-redL[2])*0.22,
+		}
+	}
+	ch, bg, fg := mixBag.FitColor(midTarget, []ColorPair{{BG: color.Red, FG: color.Yellow}}, RGB{})
+	if ch == " " || bg != color.Red || fg != color.Yellow {
+		t.Fatalf("FitColor smooth red->yellow 22%% = (%q, bg=%v, fg=%v), want non-space fg=Yellow on bg=Red", ch, bg, fg)
+	}
+	// Never put color.Default in fg.
+	var edgeTarget [8][3]float64
+	for k := range 4 {
+		edgeTarget[k] = ColorLinearRGB(color.Default, RGB{})
+	}
+	for k := 4; k < 8; k++ {
+		edgeTarget[k] = yelL
+	}
+	_, _, edgeFG := mixBag.FitColor(edgeTarget, []ColorPair{{BG: color.Yellow, FG: color.Default}}, RGB{})
+	if edgeFG == color.Default {
+		t.Fatalf("FitColor placed color.Default in fg")
+	}
+
 	valForT := func(t float64) float32 { return float32(math.Exp2(t*10.0) - 1.0) }
 	for _, tc := range []struct {
 		val       float32
@@ -152,11 +239,20 @@ func TestAttrModeAndRampCellRange(t *testing.T) {
 		}
 	}
 
-	if ch, swap := MixRampCell(0.499, DefaultASCIIRamp, true); ch != "@" || swap {
-		t.Fatalf("MixRampCell(0.499) = (%q, %v), want ('@', false)", ch, swap)
+	if ch, useUpper := ShadeMixCell(0.0, 0.5, false); ch != " " || useUpper {
+		t.Fatalf("ShadeMixCell(0.0) = (%q, %v), want (' ', false)", ch, useUpper)
 	}
-	if ch, swap := MixRampCell(1.0, DefaultASCIIRamp, true); ch != " " || !swap {
-		t.Fatalf("MixRampCell(1.0) = (%q, %v), want (' ', true)", ch, swap)
+	if ch, useUpper := ShadeMixCell(0.30, 0.5, false); ch != "░" || useUpper {
+		t.Fatalf("ShadeMixCell(0.30) = (%q, %v), want ('░', false)", ch, useUpper)
+	}
+	if ch, useUpper := ShadeMixCell(0.60, 0.5, false); ch != "▒" || useUpper {
+		t.Fatalf("ShadeMixCell(0.60) = (%q, %v), want ('▒', false)", ch, useUpper)
+	}
+	if ch, useUpper := ShadeMixCell(0.80, 0.5, false); ch != "▓" || useUpper {
+		t.Fatalf("ShadeMixCell(0.80) = (%q, %v), want ('▓', false)", ch, useUpper)
+	}
+	if ch, useUpper := ShadeMixCell(0.90, 0.4, true); ch != " " || !useUpper {
+		t.Fatalf("ShadeMixCell(0.90, 0.4, dither=true) = (%q, %v), want (' ', true)", ch, useUpper)
 	}
 	for _, tc := range []struct {
 		t    float64
@@ -269,5 +365,77 @@ func TestQuadrantBlockCell(t *testing.T) {
 	ch, bg, fg = QuadrantBlockCellBG(color.Default, nearLight, darkBlue, darkBlue, lightBG)
 	if bg != color.Default || fg != darkBlue || ch != "▄" {
 		t.Fatalf("light-bg quadrant = (%q, bg=%v, fg=%v), want (▄, Default, darkBlue)", ch, bg, fg)
+	}
+}
+
+func TestGlyphBagFitTrueColor(t *testing.T) {
+	// 1. Binary half-block bag: FitTrueColor must recover exact per-region mean
+	// colors rather than picking the two most distant outlier subpixels.
+	halfBag, err := CompileGlyphBag(" ▀▄")
+	if err != nil {
+		t.Fatalf("CompileGlyphBag: %v", err)
+	}
+	// Top 4 subpixels average to 0.25 linear; bottom 4 average to 0.75 linear.
+	var target [8][3]float64
+	topVals := [4]float64{0.10, 0.40, 0.20, 0.30}
+	botVals := [4]float64{0.60, 0.90, 0.70, 0.80}
+	for k := range 4 {
+		target[k] = [3]float64{topVals[k], topVals[k], topVals[k]}
+		target[4+k] = [3]float64{botVals[k], botVals[k], botVals[k]}
+	}
+	ch, bg, fg := halfBag.FitTrueColor(target, RGB{}, false)
+	if ch != "▀" && ch != "▄" {
+		t.Fatalf("half-block FitTrueColor ch = %q, want ▀ or ▄", ch)
+	}
+	wantTop := linToSRGB(0.25)
+	wantBot := linToSRGB(0.75)
+	br, _, _ := bg.RGB()
+	fr, _, _ := fg.RGB()
+	if ch == "▀" {
+		if fr != wantTop || br != wantBot {
+			t.Fatalf("▀ colors: fg=%d bg=%d, want fg=%d bg=%d", fr, br, wantTop, wantBot)
+		}
+	} else {
+		if fr != wantBot || br != wantTop {
+			t.Fatalf("▄ colors: fg=%d bg=%d, want fg=%d bg=%d", fr, br, wantBot, wantTop)
+		}
+	}
+
+	// 2. Gentle gradient on DefaultASCIIFitBag: fg/bg must stay within cell bounds.
+	var grad [8][3]float64
+	for k := range 8 {
+		v := 0.20 + 0.05*float64(k)/7.0
+		grad[k] = [3]float64{v, v, v}
+	}
+	_, gbg, gfg := DefaultASCIIFitBag.FitTrueColor(grad, RGB{}, false)
+	loSRGB, hiSRGB := linToSRGB(0.20), linToSRGB(0.25)
+	for name, c := range map[string]color.Color{"bg": gbg, "fg": gfg} {
+		r, g, b := c.RGB()
+		if r < loSRGB || r > hiSRGB || g < loSRGB || g > hiSRGB || b < loSRGB || b > hiSRGB {
+			t.Fatalf("gentle gradient %s=(%d,%d,%d) outside [%d,%d]", name, r, g, b, loSRGB, hiSRGB)
+		}
+	}
+
+	// 3. preserveDefaultBG keeps color.Default on bg (and never on fg) when optimal bg matches termBG.
+	termBG := RGB{0x18, 0x18, 0x20}
+	bgLin := ColorLinearRGB(color.Default, termBG)
+	bright := [3]float64{0.9, 0.4, 0.1}
+	halfEdge := [8][3]float64{bgLin, bgLin, bgLin, bgLin, bright, bright, bright, bright}
+	_, ebg, efg := halfBag.FitTrueColor(halfEdge, termBG, true)
+	if ebg != color.Default {
+		t.Fatalf("preserveDefaultBG (halfBag) bg = %v, want color.Default", ebg)
+	}
+	if efg == color.Default {
+		t.Fatalf("preserveDefaultBG fg must never be color.Default")
+	}
+
+	// 4. Uniform cell selects space.
+	var flat [8][3]float64
+	for k := range 8 {
+		flat[k] = [3]float64{0.3, 0.5, 0.7}
+	}
+	fch, _, _ := DefaultASCIIFitBag.FitTrueColor(flat, RGB{}, false)
+	if fch != " " {
+		t.Fatalf("uniform cell ch = %q, want space", fch)
 	}
 }

@@ -104,7 +104,7 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 					s.ditherMode = palette.DitherBayer
 				} else {
 					s.ditherMode = palette.DitherNone
-					if wasDiscrete && !s.glyphMode.IsRamp() && s.glyphMode != palette.GlyphBraille {
+					if wasDiscrete && (s.glyphMode == palette.GlyphHalf || s.glyphMode == palette.GlyphQuad) {
 						dirty |= DirtyView
 					}
 				}
@@ -117,9 +117,6 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 				return DirtyChrome, false
 			}
 			n := palette.DitherMode(palette.DitherCount())
-			if s.caps.ColorMode == palette.ModeMono || !s.glyphMode.IsRamp() {
-				n = palette.DitherMix // mix only applies to indexed ramp glyphs
-			}
 			if str == "d" {
 				s.ditherMode = (s.ditherMode + 1) % n
 			} else {
@@ -129,18 +126,20 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 			return DirtyShading | DirtyChrome, false
 		case "g", "G":
 			oldScaleKey := s.subpixelKey.Load()
-			n := palette.GlyphMode(palette.GlyphCount())
-			if s.customGlyphs == "" {
-				n-- // skip GlyphCustom when no custom ramp is configured
+			modes := s.availableGlyphModesLocked()
+			curIdx := 0
+			for i, gm := range modes {
+				if gm == s.glyphMode {
+					curIdx = i
+					break
+				}
 			}
 			if str == "g" {
-				s.setGlyphModeLocked((s.glyphMode + 1) % n)
+				curIdx = (curIdx + 1) % len(modes)
 			} else {
-				s.setGlyphModeLocked((s.glyphMode - 1 + n) % n)
+				curIdx = (curIdx - 1 + len(modes)) % len(modes)
 			}
-			if !s.glyphMode.IsRamp() && s.ditherMode == palette.DitherMix {
-				s.ditherMode = palette.DefaultDitherForMode(s.caps.ColorMode)
-			}
+			s.setGlyphModeLocked(modes[curIdx])
 			s.setStatusLocked(fmt.Sprintf("Glyphs: %s", s.glyphMode.Description()))
 			dirty := DirtyShading | DirtyChrome
 			if s.subpixelKey.Load() != oldScaleKey {
@@ -174,7 +173,7 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 			}
 			s.setStatusLocked(fmt.Sprintf("Color mode: %s", next))
 			dirty := DirtyShading | DirtyChrome
-			if next == palette.ModeTrueColor && !palette.At(s.paletteIdx).IsDiscrete() && !s.glyphMode.IsRamp() && s.glyphMode != palette.GlyphBraille {
+			if next == palette.ModeTrueColor && !palette.At(s.paletteIdx).IsDiscrete() && (s.glyphMode == palette.GlyphHalf || s.glyphMode == palette.GlyphQuad) {
 				dirty |= DirtyView
 			}
 			return dirty, false
@@ -184,6 +183,20 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 				s.setStatusLocked("Attrs: on (dim/bold)")
 			} else {
 				s.setStatusLocked("Attrs: off")
+			}
+			return DirtyShading | DirtyChrome, false
+		case "f", "F":
+			sh := s.shadingLocked()
+			if !sh.supportsGlow() {
+				s.setStatusLocked("Cell bg glow: n/a")
+				return DirtyChrome, false
+			}
+			if sh.effectiveGlow(sh.wideRamp()) {
+				s.glowMode = palette.GlowOff
+				s.setStatusLocked("Cell bg glow: off")
+			} else {
+				s.glowMode = palette.GlowOn
+				s.setStatusLocked("Cell bg glow: on")
 			}
 			return DirtyShading | DirtyChrome, false
 		case "v", "V":
@@ -455,6 +468,7 @@ func (s *State) HandleMouseEvent(ev *tcell.EventMouse, w, h int) DirtyFlags {
 			if s.inFocusGraceLocked(ev.When()) {
 				return DirtyNone
 			}
+			s.swallowMouseRelease = true
 			if s.activeOverlay == OverlayBookmarks && buttons&tcell.ButtonPrimary != 0 {
 				if idx, ok := bookmarkAt(s.scrW, s.scrH, s.bookmarkIdx, len(config.BuiltinBookmarks), x, y); ok {
 					s.bookmarkIdx = idx
@@ -473,6 +487,20 @@ func (s *State) HandleMouseEvent(ev *tcell.EventMouse, w, h int) DirtyFlags {
 			return DirtyChrome
 		}
 		return DirtyNone
+	}
+
+	// Ignore leftover held-button motion and the matching release after an
+	// overlay click (bookmark selection or dismissal) so slight pointer jitter
+	// never cancels a bookmark flight or triggers a click-zoom behind the modal.
+	if s.swallowMouseRelease {
+		if buttons&(tcell.ButtonPrimary|tcell.ButtonSecondary|tcell.ButtonMiddle) == 0 {
+			s.swallowMouseRelease = false
+			if buttons == tcell.ButtonNone {
+				return DirtyNone
+			}
+		} else {
+			return DirtyNone
+		}
 	}
 
 	// Handle scroll wheel impulses first (wheel events do not have release events).
@@ -495,6 +523,7 @@ func (s *State) HandleFocusEvent(ev *tcell.EventFocus) DirtyFlags {
 	defer s.mu.Unlock()
 	if !ev.Focused {
 		s.unfocused = true
+		s.swallowMouseRelease = false
 		if s.drag.mode != dragNone {
 			s.drag = dragSession{}
 			return DirtyChrome

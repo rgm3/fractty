@@ -50,7 +50,6 @@ func ditherChoices() []valueChoice {
 		{Name: "auto"},
 		{Name: "none"},
 		{Name: "bayer"},
-		{Name: "mix"},
 	}
 }
 
@@ -60,8 +59,10 @@ func glyphChoices() []valueChoice {
 		{Name: "half"},
 		{Name: "quad"},
 		{Name: "braille"},
+		{Name: "shade"},
 		{Name: "ascii"},
 		{Name: "ascii-fine"},
+		{Name: "ascii-hd"},
 	}
 }
 
@@ -113,6 +114,12 @@ func allFlags() []cliFlag {
 		{
 			Name:    "attrs",
 			Desc:    "SGR text attributes (dim/bold)",
+			ArgName: "mode",
+			Choices: attrChoices(),
+		},
+		{
+			Name:    "glow",
+			Desc:    "Tinted cell backgrounds on ramps and Braille",
 			ArgName: "mode",
 			Choices: attrChoices(),
 		},

@@ -143,9 +143,10 @@ func TestParseFlags(t *testing.T) {
 	for _, badArgs := range [][]string{
 		{"--color", "banana"},
 		{"--colors", "banana"},
+		{"--dither", "mix"},
 		{"--dither", "shade"},
 		{"--dither", "quad-bayer"},
-		{"--glyphs", "shade"},
+		{"--glyphs", "mix"},
 		{"--attrs", "banana"},
 		{"--center", "NaN,0"},
 		{"--zoom", "-5"},

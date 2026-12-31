@@ -23,11 +23,18 @@ const (
 	GlyphHalf      GlyphMode = iota // lower half-blocks (▄): 1x2 subpixels per cell
 	GlyphQuad                       // 2x2 quadrant blocks: 2x2 subpixels per cell
 	GlyphBraille                    // 2x4 Braille dots (U+2800..U+28FF): 2x4 subpixels per cell
+	GlyphShade                      // CP437/ANSI shade blocks ( ░▒▓█): 1x1 per cell
 	GlyphASCII                      // 16-char airy 7-bit density ramp: 1x1 per cell
 	GlyphASCIIFine                  // 55-char isotropic 7-bit density ramp: 1x1 per cell
-	GlyphCustom                     // user-supplied bracketed ramp ("[...]") : 1x1 per cell
+	GlyphASCIIHD                    // shape-matched ASCII bag: 2x4 subpixels per cell
+	GlyphCustom                     // user-supplied ordered set ("[...]") : 1x1 per cell
+	GlyphCustomBag                  // user-supplied unordered set ("{...}"): 2x4 subpixels per cell
 	glyphModeCount
 )
+
+// DefaultShadeRamp is the 5-stop Unicode shade block ramp used by GlyphShade
+// in monochrome and smooth truecolor modes.
+var DefaultShadeRamp = mustSplitRamp(" ░▒▓█")
 
 // DefaultASCIIRamp is a 16-character airy 7-bit sparse-to-dense ASCII ramp
 // used by GlyphASCII for clean, distinct tonal steps in monospace fonts.
@@ -81,9 +88,15 @@ func GlyphCount() int {
 	return int(glyphModeCount)
 }
 
-// IsRamp reports whether g renders a single character per cell from a density ramp.
+// IsRamp reports whether g renders a single character per cell from an ordered density ramp.
 func (g GlyphMode) IsRamp() bool {
-	return g == GlyphASCII || g == GlyphASCIIFine || g == GlyphCustom
+	return g == GlyphShade || g == GlyphASCII || g == GlyphASCIIFine || g == GlyphCustom
+}
+
+// IsBag reports whether g fits each 2x4 subpixel cell against an unordered bag
+// of candidate glyphs and (bg, fg) color pairs.
+func (g GlyphMode) IsBag() bool {
+	return g == GlyphASCIIHD || g == GlyphCustomBag
 }
 
 // SubpixelScale returns the (x, y) subpixel multiplier per terminal cell.
@@ -91,9 +104,9 @@ func (g GlyphMode) SubpixelScale() (int, int) {
 	switch g {
 	case GlyphQuad:
 		return 2, 2
-	case GlyphBraille:
+	case GlyphBraille, GlyphASCIIHD, GlyphCustomBag:
 		return 2, 4
-	case GlyphASCII, GlyphASCIIFine, GlyphCustom:
+	case GlyphShade, GlyphASCII, GlyphASCIIFine, GlyphCustom:
 		return 1, 1
 	default:
 		return 1, 2
@@ -112,12 +125,18 @@ func (g GlyphMode) String() string {
 		return "quad"
 	case GlyphBraille:
 		return "braille"
+	case GlyphShade:
+		return "shade"
 	case GlyphASCII:
 		return "ascii"
 	case GlyphASCIIFine:
 		return "ascii-fine"
+	case GlyphASCIIHD:
+		return "ascii-hd"
 	case GlyphCustom:
 		return "custom"
+	case GlyphCustomBag:
+		return "custom-set"
 	default:
 		return "half"
 	}
@@ -127,17 +146,23 @@ func (g GlyphMode) String() string {
 func (g GlyphMode) Description() string {
 	switch g {
 	case GlyphQuad:
-		return "quad (2x2 blocks)"
+		return "quad (quadrant blocks)"
 	case GlyphBraille:
-		return "braille (2x4 dots)"
+		return "braille (dots)"
+	case GlyphShade:
+		return "shade (shade blocks)"
 	case GlyphASCII:
 		return "ascii (16-char ramp)"
 	case GlyphASCIIFine:
 		return "ascii-fine (55-char ramp)"
+	case GlyphASCIIHD:
+		return "ascii-hd (shape-matched)"
 	case GlyphCustom:
-		return "custom (density ramp)"
+		return "custom (ordered set)"
+	case GlyphCustomBag:
+		return "custom (unordered set)"
 	default:
-		return "half (▄ 1x2)"
+		return "half (half-blocks)"
 	}
 }
 
@@ -156,9 +181,10 @@ func DefaultGlyphForMode(mode ColorMode) GlyphMode {
 }
 
 // ParseGlyphMode parses a --glyphs flag value. A value wrapped in brackets
-// (e.g. "[ .:*]", "[.oO*\]0+]", or "[🌑🌒🌓🌔🌕]") defines a custom density ramp
-// ordered from sparse/exterior to dense/interior, segmented into UAX #29
-// grapheme clusters and supporting \] and \\ escapes inside.
+// (e.g. "[ .:*]", "[.oO*\]0+]", or "[🌑🌒🌓🌔🌕]") defines an ordered density
+// ramp (1x1 per cell). A value wrapped in braces (e.g. "{ .:-=+/\\|_#@}")
+// defines an unordered glyph bag for 2x4 shape-and-color fitting. Both support
+// escaping the closing delimiter and backslash inside.
 // When the value is empty or "auto", isAuto is true so the caller applies
 // DefaultGlyphForMode.
 func ParseGlyphMode(val string) (mode GlyphMode, custom []string, isAuto bool, err error) {
@@ -185,6 +211,33 @@ func ParseGlyphMode(val string) (mode GlyphMode, custom []string, isAuto bool, e
 		}
 		return GlyphCustom, ramp, false, nil
 	}
+	if len(trimmed) >= 2 && trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}' {
+		inner := trimmed[1 : len(trimmed)-1]
+		var unescaped strings.Builder
+		rs := []rune(inner)
+		for i := 0; i < len(rs); i++ {
+			if rs[i] == '\\' {
+				if i+1 >= len(rs) {
+					return GlyphHalf, nil, false, fmt.Errorf("dangling escape in custom --glyphs %q", val)
+				}
+				i++
+			}
+			if unicode.IsControl(rs[i]) {
+				return GlyphHalf, nil, false, fmt.Errorf("custom --glyphs %q must not contain control characters", val)
+			}
+			unescaped.WriteRune(rs[i])
+		}
+		bagStr := unescaped.String()
+		compiled, err := CompileGlyphBag(bagStr)
+		if err != nil {
+			return GlyphHalf, nil, false, fmt.Errorf("custom --glyphs %q: %w", val, err)
+		}
+		chars := make([]string, len(compiled.Glyphs))
+		for i, g := range compiled.Glyphs {
+			chars[i] = g.Ch
+		}
+		return GlyphCustomBag, chars, false, nil
+	}
 	switch strings.ToLower(trimmed) {
 	case "", "auto":
 		return GlyphHalf, nil, true, nil
@@ -194,12 +247,16 @@ func ParseGlyphMode(val string) (mode GlyphMode, custom []string, isAuto bool, e
 		return GlyphQuad, nil, false, nil
 	case "braille", "dots":
 		return GlyphBraille, nil, false, nil
+	case "shade", "shades":
+		return GlyphShade, nil, false, nil
 	case "ascii", "tty":
 		return GlyphASCII, nil, false, nil
 	case "ascii-fine", "fine":
 		return GlyphASCIIFine, nil, false, nil
+	case "ascii-hd", "hd", "ascii-fit", "fit", "art", "ascii-art":
+		return GlyphASCIIHD, nil, false, nil
 	default:
-		return GlyphHalf, nil, false, fmt.Errorf("unknown --glyphs %q (available: auto, half, quad, braille, ascii, ascii-fine, or \"[...]\")", val)
+		return GlyphHalf, nil, false, fmt.Errorf("unknown --glyphs %q (available: auto, half, quad, braille, shade, ascii, ascii-fine, ascii-hd, \"[...]\", or \"{...}\")", val)
 	}
 }
 
@@ -249,6 +306,42 @@ func ParseAttrMode(val string) (AttrMode, error) {
 		return AttrOff, nil
 	default:
 		return AttrAuto, fmt.Errorf("unknown --attrs %q (available: auto, on, off)", val)
+	}
+}
+
+// GlowMode controls subtle tinted cell backgrounds on ramps and Braille in
+// 256-color and truecolor modes.
+type GlowMode uint8
+
+const (
+	GlowAuto GlowMode = iota // on for truecolor ascii-fine, braille, and wide custom ramps; off elsewhere
+	GlowOn                   // always tint escaped cell backgrounds where supported
+	GlowOff                  // keep transparent terminal default background
+)
+
+// String returns the canonical CLI/display name for the glow mode.
+func (g GlowMode) String() string {
+	switch g {
+	case GlowOn:
+		return "on"
+	case GlowOff:
+		return "off"
+	default:
+		return "auto"
+	}
+}
+
+// ParseGlowMode parses a --glow flag value ("auto", "on", "off").
+func ParseGlowMode(val string) (GlowMode, error) {
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "", "auto":
+		return GlowAuto, nil
+	case "on", "true", "1", "yes":
+		return GlowOn, nil
+	case "off", "none", "false", "0", "no":
+		return GlowOff, nil
+	default:
+		return GlowAuto, fmt.Errorf("unknown --glow %q (available: auto, on, off)", val)
 	}
 }
 
@@ -340,27 +433,24 @@ func RampCellRange(smooth float32, maxIter int, lo, hi float64, ramp []string, i
 	return ch, attr
 }
 
-// MixRampCell selects a glyph from ramp for in-cell palette-stop mixing
-// (DitherMix) at interpolation fraction frac in [0, 1]. When useAttrs is true
-// and len(ramp) >= 3, frac in [0.5, 1] mirrors the ramp and sets swap=true so
-// the cell transitions smoothly all the way to 100% of the upper stop instead
-// of stopping at ~50% glyph coverage.
-func MixRampCell(frac float64, ramp []string, useAttrs bool) (ch string, swap bool) {
-	if len(ramp) == 0 {
-		ramp = DefaultASCIIRamp
-	}
+var shadeMixGlyphs = [4]string{" ", "░", "▒", "▓"}
+
+// ShadeMixCell selects a Unicode shade block (" ", "░", "▒", "▓") for blending
+// between adjacent palette stops (bg -> fg) at interpolation fraction frac in
+// [0, 1]. When dither is true, frac is ordered-dithered across the 4 coverage
+// steps (0%, 25%, 50%, 75%) using threshold in (0, 1); rounding up to step 4
+// sets useUpper=true so the caller emits a solid space on fg (100% upper stop).
+func ShadeMixCell(frac, threshold float64, dither bool) (ch string, useUpper bool) {
 	frac = min(max(frac, 0.0), 1.0)
-	last := float64(len(ramp) - 1)
-	if !useAttrs || len(ramp) < 3 {
-		idx := min(int(math.Round(frac*last)), len(ramp)-1)
-		return ramp[idx], false
+	pos := frac * 4.0
+	step := int(math.Floor(pos))
+	if dither && step < 4 && (pos-float64(step)) >= threshold {
+		step++
 	}
-	if frac < 0.5 {
-		idx := min(int(math.Round((frac*2.0)*last)), len(ramp)-1)
-		return ramp[idx], false
+	if step >= 4 {
+		return " ", true
 	}
-	idx := min(int(math.Round(((1.0-frac)*2.0)*last)), len(ramp)-1)
-	return ramp[idx], true
+	return shadeMixGlyphs[step], false
 }
 
 // MonoCellTier selects the SGR weight tier (Dim / Normal / Bold) and subpixel
@@ -387,7 +477,6 @@ type DitherMode uint8
 const (
 	DitherNone  DitherMode = iota // floor-quantized ramp stop
 	DitherBayer                   // 8x8 world-anchored Bayer ordered dither
-	DitherMix                     // in-cell glyph-density blend between adjacent ramp stops
 	ditherModeCount
 )
 
@@ -401,8 +490,6 @@ func (d DitherMode) String() string {
 	switch d {
 	case DitherBayer:
 		return "bayer"
-	case DitherMix:
-		return "mix"
 	default:
 		return "none"
 	}
@@ -412,9 +499,7 @@ func (d DitherMode) String() string {
 func (d DitherMode) Description() string {
 	switch d {
 	case DitherBayer:
-		return "bayer (8x8)"
-	case DitherMix:
-		return "mix (in-cell ramp blend)"
+		return "bayer"
 	default:
 		return "none"
 	}
@@ -440,10 +525,8 @@ func ParseDitherMode(val string) (mode DitherMode, isAuto bool, err error) {
 		return DitherNone, false, nil
 	case "bayer", "ordered":
 		return DitherBayer, false, nil
-	case "mix":
-		return DitherMix, false, nil
 	default:
-		return DitherNone, false, fmt.Errorf("unknown --dither %q (available: auto, none, bayer, mix)", val)
+		return DitherNone, false, fmt.Errorf("unknown --dither %q (available: auto, none, bayer)", val)
 	}
 }
 

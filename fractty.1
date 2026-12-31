@@ -33,18 +33,21 @@ Default:
 .BR auto .
 .TP
 .BI \-\-dither " mode"
-Dithering mode for monochrome, 16-, and 256-color terminals:
-.BR auto ", " none ", " bayer
-(8x8 pan-stable Bayer ordered dithering), or
-.B mix
-(in-cell glyph-density blend between adjacent palette stops on indexed ramp glyphs).
+Dithering mode for monochrome, 16-, and 256-color terminals (and discrete retro
+palettes in truecolor):
+.BR auto ", " none ", or " bayer
+(8x8 pan-stable Bayer ordered dithering).
 Default:
 .BR auto .
 .TP
 .BI \-\-glyphs " mode"
 Glyph rendering mode:
-.BR auto ", " half ", " quad ", " braille ", " ascii ", " ascii\-fine ", or a custom bracketed ramp such as " "[ .:*]" .
-A 2-character ramp such as
+.BR auto ", " half ", " quad ", " braille ", " shade ", " ascii ", " ascii\-fine ", " ascii\-hd ,
+an ordered custom set (density ramp) in brackets such as
+.BR "[ .:*]" ,
+or an unordered custom set (shape-matched) in braces such as
+.BR "{ .:-=+/\\|_#@}" .
+A 2-character bracketed set such as
 .B "[ *]"
 acts as a binary mask (exterior, then interior; flipped by
 .BR \-\-invert ).
@@ -65,6 +68,19 @@ output while keeping monochrome
 output plain text unless
 .B \-\-attrs on
 is passed.
+Default:
+.BR auto .
+.TP
+.BI \-\-glow " mode"
+Subtle tinted cell backgrounds on ramps and Braille in 256-color and truecolor
+modes:
+.BR auto ", " on ", or " off .
+In
+.B auto
+mode, glow is enabled for truecolor
+.BR ascii\-fine ,
+.BR braille ,
+and wide custom ramps, and off elsewhere.
 Default:
 .BR auto .
 .TP
@@ -163,17 +179,21 @@ Cycle forward or backward through color palettes.
 Reverse the active palette's stop order.
 .TP
 .BR d " / " D
-Cycle dithering modes
-.RB ( none ", " bayer ", and " mix
-on indexed ramp glyphs) in monochrome, 16-, and 256-color modes.
+Toggle dithering
+.RB ( none " / " bayer )
+in monochrome, 16-, and 256-color modes, or on discrete retro palettes in
+truecolor.
 .TP
 .BR g " / " G
 Cycle through glyph modes
-.RB ( half ", " quad ", " braille ", " ascii ", " ascii\-fine ", and custom ramp if set)."
+.RB ( half ", " quad ", " braille ", " shade ", " ascii ", " ascii\-fine ", " ascii\-hd ", and custom set if configured)."
 .TP
 .BR a " / " A
 Toggle SGR text attributes
 .RB ( dim ", " bold ).
+.TP
+.BR f " / " F
+Toggle tinted cell backgrounds on ramps and Braille (256-color and truecolor).
 .TP
 .BR m " / " M
 Cycle color mode up to detected terminal capabilities

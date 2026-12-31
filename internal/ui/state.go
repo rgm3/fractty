@@ -91,6 +91,7 @@ type ShadingState struct {
 	GlyphMode      palette.GlyphMode
 	CustomGlyphs   string
 	UseAttrs       bool
+	GlowMode       palette.GlowMode
 	Invert         bool
 	ColorScale     float64
 	AutoColorScale float64
@@ -198,9 +199,11 @@ type State struct {
 	caps           palette.TerminalCaps
 	maxCaps        palette.TerminalCaps // detected terminal ceiling for runtime mode switching
 	ditherMode     palette.DitherMode
-	glyphMode      palette.GlyphMode
-	customGlyphs   string
-	useAttrs       bool
+	glyphMode       palette.GlyphMode
+	customGlyphs    string
+	customGlyphMode palette.GlyphMode
+	useAttrs        bool
+	glowMode       palette.GlowMode
 	invert         bool
 	paletteIdx     int
 	colorScale     float64
@@ -254,7 +257,8 @@ type State struct {
 	colorMode       atomic.Uint32
 	discretePalette atomic.Bool
 
-	drag dragSession
+	drag                dragSession
+	swallowMouseRelease bool
 }
 
 func packSubpixelScale(g palette.GlyphMode) uint32 {
@@ -367,6 +371,28 @@ func (s *State) availableColorModesLocked() []palette.ColorMode {
 	return modes
 }
 
+// availableGlyphModesLocked returns the glyph modes cyclable with g/G,
+// including any custom [...] ramp or {...} bag configured at startup.
+func (s *State) availableGlyphModesLocked() []palette.GlyphMode {
+	modes := []palette.GlyphMode{
+		palette.GlyphHalf,
+		palette.GlyphQuad,
+		palette.GlyphBraille,
+		palette.GlyphShade,
+		palette.GlyphASCII,
+		palette.GlyphASCIIFine,
+		palette.GlyphASCIIHD,
+	}
+	if s.customGlyphs != "" {
+		if s.customGlyphMode == palette.GlyphCustomBag {
+			modes = append(modes, palette.GlyphCustomBag)
+		} else {
+			modes = append(modes, palette.GlyphCustom)
+		}
+	}
+	return modes
+}
+
 // ResetForSize resets the viewport to the aspect-fitted default Mandelbrot bounds
 // and restores automatic iteration limits.
 func (s *State) ResetForSize(w, h int) {
@@ -409,6 +435,7 @@ func (s *State) markViewportChangedLocked() {
 func (s *State) resetViewLocked(w, h int) {
 	s.stopAnimationLocked()
 	s.drag = dragSession{}
+	s.swallowMouseRelease = false
 	s.vp = fractal.DefaultViewportForSize(w, h, s.charAspect)
 	s.userMoved = false
 	s.resetIterModeLocked()
@@ -450,17 +477,17 @@ func (s *State) ApplyStartupOptions(w, h int, opts config.Options) {
 	if opts.HasGlyphMode {
 		s.setGlyphModeLocked(opts.GlyphMode)
 		s.customGlyphs = opts.CustomGlyphs
+		if opts.GlyphMode == palette.GlyphCustom || opts.GlyphMode == palette.GlyphCustomBag {
+			s.customGlyphMode = opts.GlyphMode
+		}
 	}
 	if opts.HasDitherMode && (s.caps.ColorMode != palette.ModeTrueColor || palette.At(s.paletteIdx).IsDiscrete()) {
-		if opts.DitherMode == palette.DitherMix && (s.caps.ColorMode == palette.ModeMono || !s.glyphMode.IsRamp()) {
-			s.ditherMode = palette.DefaultDitherForMode(s.caps.ColorMode)
-		} else {
-			s.ditherMode = opts.DitherMode
-		}
+		s.ditherMode = opts.DitherMode
 	} else if !opts.HasDitherMode && s.caps.ColorMode == palette.ModeTrueColor && palette.At(s.paletteIdx).IsDiscrete() {
 		s.ditherMode = palette.DitherBayer
 	}
 	s.useAttrs = opts.AttrMode != palette.AttrOff
+	s.glowMode = opts.GlowMode
 	s.invert = opts.Invert
 	s.gen.Add(1)
 	s.mu.Unlock()
@@ -474,6 +501,7 @@ func (s *State) AdjustForResize(w, h int) {
 	s.mu.Lock()
 	s.setSizeLocked(w, h)
 	s.drag = dragSession{}
+	s.swallowMouseRelease = false
 	if s.activeOverlay != OverlayNone && !canShowOverlay(w, h) {
 		s.activeOverlay = OverlayNone
 		s.setStatusLocked("Too small")
@@ -538,6 +566,7 @@ func (s *State) openOverlayLocked(kind OverlayKind) {
 	s.lastOverlayWheelAt = time.Time{}
 	if kind != OverlayNone {
 		s.drag = dragSession{}
+		s.swallowMouseRelease = false
 	}
 }
 
@@ -606,6 +635,7 @@ func (s *State) shadingLocked() ShadingState {
 		GlyphMode:      s.glyphMode,
 		CustomGlyphs:   s.customGlyphs,
 		UseAttrs:       s.useAttrs,
+		GlowMode:       s.glowMode,
 		Invert:         s.invert,
 		ColorScale:     s.colorScale,
 		AutoColorScale: s.autoColor.scale,
