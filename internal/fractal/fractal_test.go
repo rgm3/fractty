@@ -815,6 +815,23 @@ func TestClampedScaleAllowsZoomBackFromAspectOverflow(t *testing.T) {
 	}
 }
 
+func TestPanClampsCenterToMaxCenterAbs(t *testing.T) {
+	vp := NewViewportCenter(DDFromFloat(MaxCenterAbs-0.5), DDFromFloat(-MaxCenterAbs+0.5), 4.0, 4.0)
+	panned := vp.PannedByFraction(1.0, -1.0)
+	if panned.CX.Float64() != MaxCenterAbs || panned.CY.Float64() != -MaxCenterAbs {
+		t.Fatalf("PannedByFraction = (%v, %v), want (%v, %v)", panned.CX.Float64(), panned.CY.Float64(), MaxCenterAbs, -MaxCenterAbs)
+	}
+	again := panned.PannedByFraction(1.0, -1.0)
+	if again != panned {
+		t.Fatalf("panning past MaxCenterAbs changed viewport: got %+v, want %+v", again, panned)
+	}
+
+	cells := vp.PannedByCells(-100, 100, 80, 24)
+	if cells.CX.Float64() != MaxCenterAbs || cells.CY.Float64() != -MaxCenterAbs {
+		t.Fatalf("PannedByCells = (%v, %v), want (%v, %v)", cells.CX.Float64(), cells.CY.Float64(), MaxCenterAbs, -MaxCenterAbs)
+	}
+}
+
 func TestDDFormatInfinitiesDoNotPanic(t *testing.T) {
 	if got := (DD{Hi: math.Inf(1), Lo: 0}).Format(4); got != "+Inf" {
 		t.Fatalf("(+Inf, 0).Format = %q, want +Inf", got)

@@ -20,6 +20,7 @@ const (
 	DeepZoomThreshold      = 1e-12
 	DeepZoomPixelThreshold = 2.5e-14
 	MaxViewportSpan        = 40.0
+	MaxCenterAbs           = MaxViewportSpan * 0.5 // keep center within [-20, 20] along Re and Im
 
 	// DefaultCharAspect is the full character cell width:height ratio
 	// (0.50 = 1:2 full cell, i.e. square half-blocks).
@@ -404,6 +405,17 @@ func (v Viewport) ZoomAtCenter(scale float64) Viewport {
 	return NewViewportCenterRotated(v.CX, v.CY, v.SpanX*scale, v.SpanY*scale, v.Angle)
 }
 
+// clampCenterDD keeps viewport centers inside [-MaxCenterAbs, MaxCenterAbs]
+// without perturbing double-double precision for coordinates already in bounds.
+func clampCenterDD(c DD) DD {
+	if f := c.Float64(); f < -MaxCenterAbs {
+		return DDFromFloat(-MaxCenterAbs)
+	} else if f > MaxCenterAbs {
+		return DDFromFloat(MaxCenterAbs)
+	}
+	return c
+}
+
 // CenterAndZoom centers the viewport on terminal cell (x, y) and scales by scale.
 func (v Viewport) CenterAndZoom(x, y, w, h int, scale float64) Viewport {
 	if w <= 0 || h <= 0 {
@@ -411,7 +423,7 @@ func (v Viewport) CenterAndZoom(x, y, w, h int, scale float64) Viewport {
 	}
 	scale = v.clampedScale(scale)
 	cx, cy := v.CellToComplexDD(x, y, w, h)
-	return NewViewportCenterRotated(cx, cy, v.SpanX*scale, v.SpanY*scale, v.Angle)
+	return NewViewportCenterRotated(clampCenterDD(cx), clampCenterDD(cy), v.SpanX*scale, v.SpanY*scale, v.Angle)
 }
 
 // ZoomAtCell scales the viewport while keeping the complex point under cell (x, y) fixed on screen.
@@ -427,8 +439,8 @@ func (v Viewport) ZoomAtCell(x, y, w, h int, scale float64) Viewport {
 	newH := v.SpanY * scale
 	// Keep anchor = cx + R(fx*spanX, fy*spanY) == newCX + R(fx*newW, fy*newH)
 	dRe, dIm := v.LocalToComplexOffset(fx*(v.SpanX-newW), fy*(v.SpanY-newH))
-	newCX := DDAddFloat(v.CX, dRe)
-	newCY := DDAddFloat(v.CY, dIm)
+	newCX := clampCenterDD(DDAddFloat(v.CX, dRe))
+	newCY := clampCenterDD(DDAddFloat(v.CY, dIm))
 	return NewViewportCenterRotated(newCX, newCY, newW, newH, v.Angle)
 }
 
@@ -441,7 +453,7 @@ func (v Viewport) PannedByCells(dx, dy, w, h int) Viewport {
 	shiftX := -float64(dx) / float64(w) * v.SpanX
 	shiftY := -float64(dy) / float64(h) * v.SpanY
 	dRe, dIm := v.LocalToComplexOffset(shiftX, shiftY)
-	return NewViewportCenterRotated(DDAddFloat(v.CX, dRe), DDAddFloat(v.CY, dIm), v.SpanX, v.SpanY, v.Angle)
+	return NewViewportCenterRotated(clampCenterDD(DDAddFloat(v.CX, dRe)), clampCenterDD(DDAddFloat(v.CY, dIm)), v.SpanX, v.SpanY, v.Angle)
 }
 
 // PannedByFraction shifts the viewport by a fraction of its current screen-aligned width and height.
@@ -450,7 +462,7 @@ func (v Viewport) PannedByFraction(fx, fy float64) Viewport {
 	shiftX := fx * v.SpanX
 	shiftY := fy * v.SpanY
 	dRe, dIm := v.LocalToComplexOffset(shiftX, shiftY)
-	return NewViewportCenterRotated(DDAddFloat(v.CX, dRe), DDAddFloat(v.CY, dIm), v.SpanX, v.SpanY, v.Angle)
+	return NewViewportCenterRotated(clampCenterDD(DDAddFloat(v.CX, dRe)), clampCenterDD(DDAddFloat(v.CY, dIm)), v.SpanX, v.SpanY, v.Angle)
 }
 
 // PanStepCells returns the integer cell step for keyboard panning along a dimension.
