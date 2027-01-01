@@ -409,7 +409,7 @@ func TestCellGlowToggleAndRendering(t *testing.T) {
 		}
 	}
 
-	d, _ := st.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "f", tcell.ModNone), sw, sh)
+	d, _ := st.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "l", tcell.ModNone), sw, sh)
 	if d != (DirtyShading|DirtyChrome) || st.ShadingSnapshot().GlowMode != palette.GlowOn {
 		t.Fatalf("after 'f' in Mode256 ASCII: dirty=%v glow=%v", d, st.ShadingSnapshot().GlowMode)
 	}
@@ -441,9 +441,9 @@ func TestCellGlowToggleAndRendering(t *testing.T) {
 		GlyphMode:    palette.GlyphBraille,
 		HasGlyphMode: true,
 	})
-	stTC.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "f", tcell.ModNone), sw, sh)
+	stTC.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "l", tcell.ModNone), sw, sh)
 	if stTC.ShadingSnapshot().GlowMode != palette.GlowOff {
-		t.Fatalf("expected GlowOff after 'f' in truecolor Braille, got %v", stTC.ShadingSnapshot().GlowMode)
+		t.Fatalf("expected GlowOff after 'l' in truecolor Braille, got %v", stTC.ShadingSnapshot().GlowMode)
 	}
 	bufB := fractal.NewFrameBufferWithIter(sw*2, sh*4, vp, 100)
 	fractal.RefineBuffer(bufB, nil, nil)
@@ -461,7 +461,7 @@ func TestCellGlowToggleAndRendering(t *testing.T) {
 	// In Mode16 or GlyphHalf: 'f' is a status-only no-op.
 	st16 := NewState()
 	st16.SetCaps(palette.TerminalCaps{Colors: 16, ColorMode: palette.Mode16})
-	if d, _ := st16.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "f", tcell.ModNone), sw, sh); d != DirtyChrome {
+	if d, _ := st16.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "l", tcell.ModNone), sw, sh); d != DirtyChrome {
 		t.Fatalf("'f' in Mode16 dirty = %v, want DirtyChrome", d)
 	}
 }

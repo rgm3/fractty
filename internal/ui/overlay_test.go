@@ -13,6 +13,7 @@ import (
 	"github.com/gdamore/tcell/v3/color"
 
 	"github.com/rgm3/fractty/internal/config"
+	"github.com/rgm3/fractty/internal/fractal"
 	"github.com/rgm3/fractty/internal/palette"
 )
 
@@ -859,4 +860,296 @@ func TestOverlayWheelCoalescesBurst(t *testing.T) {
 		t.Fatal("same-direction event at window expiry should be allowed")
 	}
 	app.mu.Unlock()
+}
+
+func TestGlyphOverlayLifecycleCrossSwitchAndKeys(t *testing.T) {
+	const w, h = 80, 24
+	app := NewState()
+	app.SetCaps(palette.TerminalCaps{Colors: 1 << 24, ColorMode: palette.ModeTrueColor})
+	app.ResetForSize(w, h)
+
+	// 'g' opens OverlayGlyphs.
+	dirty, quit := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h)
+	if dirty != DirtyChrome || quit || app.ActiveOverlay() != OverlayGlyphs {
+		t.Fatalf("after 'g': dirty=%v quit=%v overlay=%v", dirty, quit, app.ActiveOverlay())
+	}
+
+	// Cross-overlay switching: Glyphs -> Palettes ('c') -> Glyphs ('G') -> Bookmarks ('b') -> Glyphs ('g') -> Help ('?').
+	dirty, _ = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "c", tcell.ModNone), w, h)
+	if dirty != DirtyChrome || app.ActiveOverlay() != OverlayPalettes {
+		t.Fatalf("Glyphs -> Palettes: dirty=%v overlay=%v", dirty, app.ActiveOverlay())
+	}
+	dirty, _ = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "G", tcell.ModNone), w, h)
+	if dirty != DirtyChrome || app.ActiveOverlay() != OverlayGlyphs {
+		t.Fatalf("Palettes -> Glyphs: dirty=%v overlay=%v", dirty, app.ActiveOverlay())
+	}
+	dirty, _ = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "b", tcell.ModNone), w, h)
+	if dirty != DirtyChrome || app.ActiveOverlay() != OverlayBookmarks {
+		t.Fatalf("Glyphs -> Bookmarks: dirty=%v overlay=%v", dirty, app.ActiveOverlay())
+	}
+	dirty, _ = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h)
+	if dirty != DirtyChrome || app.ActiveOverlay() != OverlayGlyphs {
+		t.Fatalf("Bookmarks -> Glyphs: dirty=%v overlay=%v", dirty, app.ActiveOverlay())
+	}
+	dirty, _ = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "?", tcell.ModNone), w, h)
+	if dirty != DirtyChrome || app.ActiveOverlay() != OverlayHelp {
+		t.Fatalf("Glyphs -> Help: dirty=%v overlay=%v", dirty, app.ActiveOverlay())
+	}
+	dirty, _ = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h)
+	if dirty != DirtyChrome || app.ActiveOverlay() != OverlayGlyphs {
+		t.Fatalf("Help -> Glyphs: dirty=%v overlay=%v", dirty, app.ActiveOverlay())
+	}
+
+	// Mono mode respects 'c' check inside OverlayGlyphs.
+	app.SetCaps(palette.TerminalCaps{Colors: 1, ColorMode: palette.ModeMono})
+	dirty, _ = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "c", tcell.ModNone), w, h)
+	if dirty != DirtyChrome || app.ActiveOverlay() != OverlayGlyphs || !strings.Contains(app.OverlaySnapshot().Status, "mono") {
+		t.Fatalf("mono 'c' in Glyphs: dirty=%v overlay=%v status=%q", dirty, app.ActiveOverlay(), app.OverlaySnapshot().Status)
+	}
+	app.SetCaps(palette.TerminalCaps{Colors: 1 << 24, ColorMode: palette.ModeTrueColor})
+
+	// Navigation live-applies glyph modes and returns appropriate DirtyFlags.
+	// Default for TrueColor is GlyphQuad (2x2). Moving down to Mosaic (2x4) requires DirtyView.
+	dirty, _ = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone), w, h)
+	if dirty != DirtyView|DirtyShading|DirtyChrome || app.OverlaySnapshot().GlyphMode != palette.GlyphMosaic {
+		t.Fatalf("KeyDown Quad->Mosaic: dirty=%v mode=%v", dirty, app.OverlaySnapshot().GlyphMode)
+	}
+	// Down to Braille (2x4) keeps same scale -> DirtyShading|DirtyChrome.
+	dirty, _ = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "j", tcell.ModNone), w, h)
+	if dirty != DirtyShading|DirtyChrome || app.OverlaySnapshot().GlyphMode != palette.GlyphBraille {
+		t.Fatalf("'j' Mosaic->Braille: dirty=%v mode=%v", dirty, app.OverlaySnapshot().GlyphMode)
+	}
+	// 'k' back up to Mosaic: Braille->Mosaic enables quincunx SS in TrueColor -> DirtyView.
+	dirty, _ = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "k", tcell.ModNone), w, h)
+	if dirty != DirtyView|DirtyShading|DirtyChrome || app.OverlaySnapshot().GlyphMode != palette.GlyphMosaic {
+		t.Fatalf("'k' Braille->Mosaic: dirty=%v mode=%v", dirty, app.OverlaySnapshot().GlyphMode)
+	}
+	// Home jumps to Half (first mode), End jumps to Bars (last mode without custom).
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyHome, "", tcell.ModNone), w, h)
+	if app.OverlaySnapshot().GlyphMode != palette.GlyphHalf {
+		t.Fatalf("Home mode = %v, want Half", app.OverlaySnapshot().GlyphMode)
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyEnd, "", tcell.ModNone), w, h)
+	if app.OverlaySnapshot().GlyphMode != palette.GlyphBars {
+		t.Fatalf("End mode = %v, want Bars", app.OverlaySnapshot().GlyphMode)
+	}
+
+	// Close with 'g', Enter, Space, Esc.
+	dirty, _ = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h)
+	if dirty != DirtyChrome || app.ActiveOverlay() != OverlayNone || !strings.Contains(app.OverlaySnapshot().Status, "Glyphs:") {
+		t.Fatalf("close with 'g': dirty=%v overlay=%v status=%q", dirty, app.ActiveOverlay(), app.OverlaySnapshot().Status)
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "G", tcell.ModNone), w, h)
+	if app.ActiveOverlay() != OverlayGlyphs {
+		t.Fatal("expected 'G' to open OverlayGlyphs")
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone), w, h)
+	if app.ActiveOverlay() != OverlayNone {
+		t.Fatal("expected Enter to close OverlayGlyphs")
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h)
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, " ", tcell.ModNone), w, h)
+	if app.ActiveOverlay() != OverlayNone {
+		t.Fatal("expected Space to close OverlayGlyphs")
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h)
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone), w, h)
+	if app.ActiveOverlay() != OverlayNone {
+		t.Fatal("expected Escape to close OverlayGlyphs")
+	}
+}
+
+func TestGlyphOverlayAspectSliderKeyboardMouseWheelAndToggles(t *testing.T) {
+	const w, h = 80, 24
+	app := NewState()
+	app.SetCaps(palette.TerminalCaps{Colors: 1 << 24, ColorMode: palette.ModeTrueColor})
+	app.ResetForSize(w, h)
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h)
+
+	// Keyboard Left/Right and [/] adjust charAspect and clamp to [MinCharAspect, MaxCharAspect].
+	orig := app.CharAspectRatio()
+	dirty, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRight, "", tcell.ModNone), w, h)
+	if dirty != DirtyView|DirtyChrome || !almostEqual(app.CharAspectRatio(), orig+fractal.CharAspectStep) {
+		t.Fatalf("KeyRight aspect: dirty=%v aspect=%v", dirty, app.CharAspectRatio())
+	}
+	dirty, _ = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyLeft, "", tcell.ModNone), w, h)
+	if dirty != DirtyView|DirtyChrome || !almostEqual(app.CharAspectRatio(), orig) {
+		t.Fatalf("KeyLeft aspect: dirty=%v aspect=%v", dirty, app.CharAspectRatio())
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "]", tcell.ModNone), w, h)
+	if !almostEqual(app.CharAspectRatio(), orig+fractal.CharAspectStep) {
+		t.Fatalf("']' aspect = %v, want %v", app.CharAspectRatio(), orig+fractal.CharAspectStep)
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "[", tcell.ModNone), w, h)
+	if !almostEqual(app.CharAspectRatio(), orig) {
+		t.Fatalf("'[' aspect = %v, want %v", app.CharAspectRatio(), orig)
+	}
+
+	// Mouse slider midpoint -> exact 0.50, left edge -> 0.25, right edge -> 1.00, drag continues off-row.
+	modes := app.availableGlyphModesLocked()
+	curIdx := glyphModeIndex(modes, app.OverlaySnapshot().GlyphMode)
+	sy, tx0, tx1, ok := glyphAspectSliderRect(w, h, curIdx, len(modes))
+	if !ok {
+		t.Fatal("expected glyphAspectSliderRect to fit on 80x24")
+	}
+	mid := tx0 + (tx1-tx0-1)/2
+	dirty = app.HandleMouseEvent(tcell.NewEventMouse(tx0, sy, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	if dirty != DirtyView|DirtyChrome || !app.ChromeSnapshot().DraggingAspect {
+		t.Fatalf("slider press: dirty=%v dragging=%v", dirty, app.ChromeSnapshot().DraggingAspect)
+	}
+	if app.CharAspectRatio() != fractal.MinCharAspect {
+		t.Fatalf("left edge aspect = %v, want %v", app.CharAspectRatio(), fractal.MinCharAspect)
+	}
+	app.HandleMouseEvent(tcell.NewEventMouse(mid, sy-3, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	if app.CharAspectRatio() != fractal.DefaultCharAspect {
+		t.Fatalf("midpoint off-row drag aspect = %v, want %v", app.CharAspectRatio(), fractal.DefaultCharAspect)
+	}
+	app.HandleMouseEvent(tcell.NewEventMouse(tx1-1, sy+2, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	if app.CharAspectRatio() != fractal.MaxCharAspect {
+		t.Fatalf("right edge off-row drag aspect = %v, want %v", app.CharAspectRatio(), fractal.MaxCharAspect)
+	}
+	app.HandleMouseEvent(tcell.NewEventMouse(tx1-1, sy+2, tcell.ButtonNone, tcell.ModNone), w, h)
+	if app.ChromeSnapshot().DraggingAspect {
+		t.Fatal("expected DraggingAspect=false after release")
+	}
+
+	// Wheel over aspect slider row steps charAspect; wheel over list scrolls glyph mode.
+	app.HandleMouseEvent(tcell.NewEventMouse(mid, sy, tcell.WheelDown, tcell.ModNone), w, h)
+	if !almostEqual(app.CharAspectRatio(), fractal.MaxCharAspect-fractal.CharAspectStep) {
+		t.Fatalf("wheel down on slider = %v, want %v", app.CharAspectRatio(), fractal.MaxCharAspect-fractal.CharAspectStep)
+	}
+	app.HandleMouseEvent(tcell.NewEventMouse(mid, sy, tcell.WheelUp, tcell.ModNone), w, h)
+	if !almostEqual(app.CharAspectRatio(), fractal.MaxCharAspect) {
+		t.Fatalf("wheel up on slider = %v, want %v", app.CharAspectRatio(), fractal.MaxCharAspect)
+	}
+	prevMode := app.OverlaySnapshot().GlyphMode
+	app.mu.Lock()
+	app.lastOverlayWheelAt = time.Time{}
+	app.mu.Unlock()
+	app.HandleMouseEvent(tcell.NewEventMouse(10, 3, tcell.WheelDown, tcell.ModNone), w, h)
+	if app.OverlaySnapshot().GlyphMode == prevMode {
+		t.Fatal("wheel down on glyph list did not advance glyph mode")
+	}
+
+	// Move to Braille (which supports Glow) before testing Attrs, Glow, Invert toggles.
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone), w, h)
+	// Clicking Attrs, Glow, Invert toggles without closing overlay.
+	curIdx = glyphModeIndex(modes, app.OverlaySnapshot().GlyphMode)
+	rects, ok := glyphToggleRects(w, h, curIdx, len(modes))
+	if !ok {
+		t.Fatal("expected glyphToggleRects to fit on 80x24")
+	}
+	wasAttrs := app.ShadingSnapshot().UseAttrs
+	app.HandleMouseEvent(tcell.NewEventMouse(rects[0].x0+1, rects[0].y, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	app.HandleMouseEvent(tcell.NewEventMouse(rects[0].x0+1, rects[0].y, tcell.ButtonNone, tcell.ModNone), w, h)
+	if app.ShadingSnapshot().UseAttrs == wasAttrs || app.ActiveOverlay() != OverlayGlyphs {
+		t.Fatalf("clicking Attrs: useAttrs=%v overlay=%v", app.ShadingSnapshot().UseAttrs, app.ActiveOverlay())
+	}
+
+	wasGlow := app.ShadingSnapshot().GlowMode
+	app.HandleMouseEvent(tcell.NewEventMouse(rects[1].x0+1, rects[1].y, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	app.HandleMouseEvent(tcell.NewEventMouse(rects[1].x0+1, rects[1].y, tcell.ButtonNone, tcell.ModNone), w, h)
+	if app.ShadingSnapshot().GlowMode == wasGlow || app.ActiveOverlay() != OverlayGlyphs {
+		t.Fatalf("clicking Glow: glowMode=%v overlay=%v", app.ShadingSnapshot().GlowMode, app.ActiveOverlay())
+	}
+
+	wasInvert := app.ShadingSnapshot().Invert
+	app.HandleMouseEvent(tcell.NewEventMouse(rects[2].x0+1, rects[2].y, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	app.HandleMouseEvent(tcell.NewEventMouse(rects[2].x0+1, rects[2].y, tcell.ButtonNone, tcell.ModNone), w, h)
+	if app.ShadingSnapshot().Invert == wasInvert || app.ActiveOverlay() != OverlayGlyphs {
+		t.Fatalf("clicking Invert: invert=%v overlay=%v", app.ShadingSnapshot().Invert, app.ActiveOverlay())
+	}
+
+	// Keyboard a/f/i inside OverlayGlyphs toggle the same flags.
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "a", tcell.ModNone), w, h)
+	if app.ShadingSnapshot().UseAttrs != wasAttrs {
+		t.Fatal("'a' in OverlayGlyphs did not restore UseAttrs")
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "l", tcell.ModNone), w, h)
+	if app.ShadingSnapshot().GlowMode != palette.GlowOn {
+		t.Fatalf("'l' from GlowOff should flip to GlowOn, got %v", app.ShadingSnapshot().GlowMode)
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "l", tcell.ModNone), w, h)
+	if app.ShadingSnapshot().GlowMode != palette.GlowOff {
+		t.Fatalf("'l' from GlowOn should flip to GlowOff, got %v", app.ShadingSnapshot().GlowMode)
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "L", tcell.ModNone), w, h)
+	if app.ShadingSnapshot().GlowMode != palette.GlowAuto {
+		t.Fatalf("'L' should reset GlowMode to GlowAuto, got %v", app.ShadingSnapshot().GlowMode)
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "i", tcell.ModNone), w, h)
+	if app.ShadingSnapshot().Invert != wasInvert {
+		t.Fatal("'i' in OverlayGlyphs did not restore Invert")
+	}
+
+	// Clicking a glyph row selects that mode; clicking outside closes the overlay.
+	layout, _, ok := computeGlyphModalLayout(w, h, len(modes), curIdx)
+	if !ok {
+		t.Fatal("expected computeGlyphModalLayout to succeed")
+	}
+	app.HandleMouseEvent(tcell.NewEventMouse(layout.x0+4, layout.itemY0, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	app.HandleMouseEvent(tcell.NewEventMouse(layout.x0+4, layout.itemY0, tcell.ButtonNone, tcell.ModNone), w, h)
+	if app.OverlaySnapshot().GlyphMode != modes[0] || app.ActiveOverlay() != OverlayGlyphs {
+		t.Fatalf("clicking first row: mode=%v overlay=%v", app.OverlaySnapshot().GlyphMode, app.ActiveOverlay())
+	}
+	app.HandleMouseEvent(tcell.NewEventMouse(w-1, h-1, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	if app.ActiveOverlay() != OverlayNone {
+		t.Fatalf("clicking outside did not dismiss OverlayGlyphs: overlay=%v", app.ActiveOverlay())
+	}
+}
+
+func TestGlyphOverlayCustomModesAndRenderingVariants(t *testing.T) {
+	// Custom ramp and custom bag modes appear in availableGlyphModes and render.
+	rampModes := availableGlyphModes(" .:#", palette.GlyphCustom)
+	if rampModes[len(rampModes)-1] != palette.GlyphCustom {
+		t.Fatalf("expected GlyphCustom at end, got %v", rampModes)
+	}
+	bagModes := availableGlyphModes(" .=#", palette.GlyphCustomBag)
+	if bagModes[len(bagModes)-1] != palette.GlyphCustomBag {
+		t.Fatalf("expected GlyphCustomBag at end, got %v", bagModes)
+	}
+
+	// Normal 80x24 render with custom ramp.
+	scr := newMockScreen(80, 24, 256)
+	scr.Clear()
+	sh := ShadingState{
+		ColorMode:       palette.ModeTrueColor,
+		GlyphMode:       palette.GlyphCustom,
+		CustomGlyphs:    " .:#",
+		CustomGlyphMode: palette.GlyphCustom,
+		UseAttrs:        true,
+	}
+	drawGlyphsOverlay(scr, sh, 0.50, false, 1, defaultOverlayTheme)
+	var all strings.Builder
+	for y := range scr.h {
+		all.WriteString(screenRow(scr, y))
+		all.WriteByte('\n')
+	}
+	text := all.String()
+	for _, want := range []string{"Glyphs", "half", "quad", "custom", "Aspect", "0.50", "Attrs", "Glow", "Invert"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("normal glyph overlay missing %q", want)
+		}
+	}
+
+	// Compact pane fallback.
+	compact := newMockScreen(20, 6, 256)
+	compact.Clear()
+	drawGlyphsOverlay(compact, sh, 0.50, false, 1, defaultOverlayTheme)
+	if got := screenRow(compact, 0); strings.TrimSpace(got) == "" {
+		t.Fatal("compact glyph overlay rendered empty first row")
+	}
+
+	// Mono + light scheme render without panic.
+	monoScr := newMockScreen(80, 24, 1)
+	monoScr.Clear()
+	monoSh := ShadingState{
+		ColorMode:   palette.ModeMono,
+		GlyphMode:   palette.GlyphASCII,
+		ColorScheme: palette.SchemeLight,
+	}
+	drawGlyphsOverlay(monoScr, monoSh, 0.50, true, 1, overlayThemeForMode(palette.ModeMono, palette.SchemeLight))
+	if !strings.Contains(screenRow(monoScr, 1), "Glyphs") {
+		t.Fatal("mono light-scheme glyph overlay missing title")
+	}
 }

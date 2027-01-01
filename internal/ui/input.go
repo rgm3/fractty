@@ -81,17 +81,9 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 		case "-", "_":
 			return s.applyZoomOutLocked(s.vp.ZoomAtCenter(keyZoomFactor)), false
 		case "[":
-			s.charAspect = min(max(s.charAspect-fractal.CharAspectStep, fractal.MinCharAspect), fractal.MaxCharAspect)
-			s.vp = s.vp.WithAspect(w, h, s.charAspect)
-			s.setStatusLocked(fmt.Sprintf("Char aspect: %.2f (W:H)", s.charAspect))
-			s.markViewportChangedLocked()
-			return DirtyView | DirtyChrome, false
+			return s.applyCharAspectLocked(s.charAspect-fractal.CharAspectStep, w, h), false
 		case "]":
-			s.charAspect = min(max(s.charAspect+fractal.CharAspectStep, fractal.MinCharAspect), fractal.MaxCharAspect)
-			s.vp = s.vp.WithAspect(w, h, s.charAspect)
-			s.setStatusLocked(fmt.Sprintf("Char aspect: %.2f (W:H)", s.charAspect))
-			s.markViewportChangedLocked()
-			return DirtyView | DirtyChrome, false
+			return s.applyCharAspectLocked(s.charAspect+fractal.CharAspectStep, w, h), false
 		case "c", "C":
 			if s.caps.ColorMode == palette.ModeMono {
 				s.setStatusLocked("Palette: not used in mono")
@@ -111,28 +103,8 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 			}
 			return s.toggleSmoothDiscreteLocked(), false
 		case "g", "G":
-			oldScaleKey := s.subpixelKey.Load()
-			hadSS := usesQuincunxSS(s.caps.ColorMode, s.paletteIdx, s.glyphMode)
-			modes := s.availableGlyphModesLocked()
-			curIdx := 0
-			for i, gm := range modes {
-				if gm == s.glyphMode {
-					curIdx = i
-					break
-				}
-			}
-			if str == "g" {
-				curIdx = (curIdx + 1) % len(modes)
-			} else {
-				curIdx = (curIdx - 1 + len(modes)) % len(modes)
-			}
-			s.setGlyphModeLocked(modes[curIdx])
-			s.setStatusLocked(fmt.Sprintf("Glyphs: %s", s.glyphMode.Description()))
-			dirty := DirtyShading | DirtyChrome
-			if s.subpixelKey.Load() != oldScaleKey || (!hadSS && usesQuincunxSS(s.caps.ColorMode, s.paletteIdx, s.glyphMode)) {
-				dirty |= DirtyView
-			}
-			return dirty, false
+			s.openOverlayLocked(OverlayGlyphs)
+			return DirtyChrome, false
 		case "m", "M":
 			modes := s.availableColorModesLocked()
 			if len(modes) <= 1 {
@@ -165,27 +137,12 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 			}
 			return dirty, false
 		case "a", "A":
-			s.useAttrs = !s.useAttrs
-			if s.useAttrs {
-				s.setStatusLocked("Attrs: on (dim/bold)")
-			} else {
-				s.setStatusLocked("Attrs: off")
+			return s.toggleAttrsLocked(), false
+		case "l", "L":
+			if str == "l" {
+				return s.toggleGlowLocked(), false
 			}
-			return DirtyShading | DirtyChrome, false
-		case "f", "F":
-			sh := s.shadingLocked()
-			if !sh.supportsGlow() {
-				s.setStatusLocked("Background glow: n/a")
-				return DirtyChrome, false
-			}
-			if sh.effectiveGlow(sh.wideRamp()) {
-				s.glowMode = palette.GlowOff
-				s.setStatusLocked("Background glow: off")
-			} else {
-				s.glowMode = palette.GlowOn
-				s.setStatusLocked("Background glow: on")
-			}
-			return DirtyShading | DirtyChrome, false
+			return s.resetGlowAutoLocked(), false
 		case "v", "V":
 			if s.caps.ColorMode == palette.ModeMono {
 				s.setStatusLocked("Palette: not used in mono")
@@ -193,13 +150,7 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 			}
 			return s.toggleReversePaletteLocked(), false
 		case "i", "I":
-			s.invert = !s.invert
-			if s.invert {
-				s.setStatusLocked("Invert: on")
-			} else {
-				s.setStatusLocked("Invert: off")
-			}
-			return DirtyShading | DirtyChrome, false
+			return s.toggleInvertLocked(), false
 		case ",", "<":
 			s.adjustColorDensityLocked(-1, ev.Repeat(), ev.When())
 			return DirtyShading | DirtyChrome, false
@@ -283,6 +234,8 @@ func (s *State) handleOverlayKeyLocked(ev *tcell.EventKey, w, h int) (DirtyFlags
 		return s.handleBookmarksKeyLocked(ev, w, h)
 	case OverlayPalettes:
 		return s.handlePalettesKeyLocked(ev)
+	case OverlayGlyphs:
+		return s.handleGlyphsKeyLocked(ev, w, h)
 	default:
 		return DirtyNone, false
 	}
@@ -335,6 +288,9 @@ func (s *State) handleHelpKeyLocked(ev *tcell.EventKey) (DirtyFlags, bool) {
 				return DirtyChrome, false
 			}
 			s.openOverlayLocked(OverlayPalettes)
+			return DirtyChrome, false
+		case "g", "G":
+			s.openOverlayLocked(OverlayGlyphs)
 			return DirtyChrome, false
 		case "q":
 			return DirtyNone, true
@@ -424,6 +380,9 @@ func (s *State) handleBookmarksKeyLocked(ev *tcell.EventKey, w, h int) (DirtyFla
 			}
 			s.openOverlayLocked(OverlayPalettes)
 			return DirtyChrome, false
+		case "g", "G":
+			s.openOverlayLocked(OverlayGlyphs)
+			return DirtyChrome, false
 		case "?", "h", "H":
 			s.openOverlayLocked(OverlayHelp)
 			return DirtyChrome, false
@@ -455,6 +414,80 @@ func (s *State) handleBookmarksKeyLocked(ev *tcell.EventKey, w, h int) (DirtyFla
 		return DirtyChrome, false
 	}
 	return DirtyNone, false
+}
+
+func (s *State) applyGlyphModeLocked(gm palette.GlyphMode) DirtyFlags {
+	oldScaleKey := s.subpixelKey.Load()
+	hadSS := usesQuincunxSS(s.caps.ColorMode, s.paletteIdx, s.glyphMode)
+	s.setGlyphModeLocked(gm)
+	s.setStatusLocked(fmt.Sprintf("Glyphs: %s", s.glyphMode.Description()))
+	dirty := DirtyShading | DirtyChrome
+	if s.subpixelKey.Load() != oldScaleKey || (!hadSS && usesQuincunxSS(s.caps.ColorMode, s.paletteIdx, s.glyphMode)) {
+		dirty |= DirtyView
+	}
+	return dirty
+}
+
+func (s *State) applyCharAspectLocked(next float64, w, h int) DirtyFlags {
+	s.charAspect = min(max(next, fractal.MinCharAspect), fractal.MaxCharAspect)
+	s.vp = s.vp.WithAspect(w, h, s.charAspect)
+	s.setStatusLocked(fmt.Sprintf("Char aspect: %.2f (W:H)", s.charAspect))
+	s.markViewportChangedLocked()
+	return DirtyView | DirtyChrome
+}
+
+func (s *State) toggleAttrsLocked() DirtyFlags {
+	s.useAttrs = !s.useAttrs
+	if s.useAttrs {
+		s.setStatusLocked("Attrs (bold/dim): on")
+	} else {
+		s.setStatusLocked("Attrs (bold/dim): off")
+	}
+	return DirtyShading | DirtyChrome
+}
+
+func (s *State) toggleGlowLocked() DirtyFlags {
+	sh := s.shadingLocked()
+	wasAuto := s.glowMode == palette.GlowAuto
+	suffix := ""
+	if wasAuto {
+		suffix = " (was auto)"
+	}
+	currentlyOn := sh.effectiveGlow(sh.wideRamp())
+	if !sh.supportsGlow() {
+		currentlyOn = s.glowMode == palette.GlowOn
+	}
+	if currentlyOn {
+		s.glowMode = palette.GlowOff
+		s.setStatusLocked("Background glow: off" + suffix)
+	} else {
+		s.glowMode = palette.GlowOn
+		s.setStatusLocked("Background glow: on" + suffix)
+	}
+	if sh.supportsGlow() {
+		return DirtyShading | DirtyChrome
+	}
+	return DirtyChrome
+}
+
+func (s *State) resetGlowAutoLocked() DirtyFlags {
+	sh := s.shadingLocked()
+	s.glowMode = palette.GlowAuto
+	s.setStatusLocked("Background glow: auto")
+	if sh.supportsGlow() {
+		return DirtyShading | DirtyChrome
+	}
+	return DirtyChrome
+}
+
+func (s *State) toggleInvertLocked() DirtyFlags {
+	s.invert = !s.invert
+	if s.invert {
+		s.setStatusLocked("Invert: on")
+	} else {
+		s.setStatusLocked("Invert: off")
+	}
+	return DirtyShading | DirtyChrome
 }
 
 func (s *State) applyPaletteIdxLocked(idx int) DirtyFlags {
@@ -529,6 +562,9 @@ func (s *State) handlePalettesKeyLocked(ev *tcell.EventKey) (DirtyFlags, bool) {
 			case "b", "B":
 				s.openOverlayLocked(OverlayBookmarks)
 				return DirtyChrome, false
+			case "g", "G":
+				s.openOverlayLocked(OverlayGlyphs)
+				return DirtyChrome, false
 			case "?", "h", "H":
 				s.openOverlayLocked(OverlayHelp)
 				return DirtyChrome, false
@@ -575,6 +611,87 @@ func (s *State) handlePalettesKeyLocked(ev *tcell.EventKey) (DirtyFlags, bool) {
 	return DirtyNone, false
 }
 
+func glyphModeIndex(modes []palette.GlyphMode, target palette.GlyphMode) int {
+	for i, gm := range modes {
+		if gm == target {
+			return i
+		}
+	}
+	return 0
+}
+
+func (s *State) closeGlyphsOverlayLocked() DirtyFlags {
+	s.setStatusLocked(fmt.Sprintf("Glyphs: %s", s.glyphMode.Description()))
+	s.openOverlayLocked(OverlayNone)
+	return DirtyChrome
+}
+
+func (s *State) handleGlyphsKeyLocked(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) {
+	switch ev.Key() {
+	case tcell.KeyLeft:
+		return s.applyCharAspectLocked(s.charAspect-fractal.CharAspectStep, w, h), false
+	case tcell.KeyRight:
+		return s.applyCharAspectLocked(s.charAspect+fractal.CharAspectStep, w, h), false
+	case tcell.KeyRune:
+		if ev.Modifiers()&tcell.ModCtrl == 0 {
+			switch ev.Str() {
+			case "g", "G":
+				return s.closeGlyphsOverlayLocked(), false
+			case "c", "C":
+				if s.caps.ColorMode == palette.ModeMono {
+					s.setStatusLocked("Palette: not used in mono")
+					return DirtyChrome, false
+				}
+				s.openOverlayLocked(OverlayPalettes)
+				return DirtyChrome, false
+			case "b", "B":
+				s.openOverlayLocked(OverlayBookmarks)
+				return DirtyChrome, false
+			case "?", "h", "H":
+				s.openOverlayLocked(OverlayHelp)
+				return DirtyChrome, false
+			case "a", "A":
+				return s.toggleAttrsLocked(), false
+			case "l", "L":
+				if ev.Str() == "l" {
+					return s.toggleGlowLocked(), false
+				}
+				return s.resetGlowAutoLocked(), false
+			case "i", "I":
+				return s.toggleInvertLocked(), false
+			case "[":
+				return s.applyCharAspectLocked(s.charAspect-fractal.CharAspectStep, w, h), false
+			case "]":
+				return s.applyCharAspectLocked(s.charAspect+fractal.CharAspectStep, w, h), false
+			case "q":
+				return DirtyNone, true
+			}
+		}
+	}
+
+	modes := s.availableGlyphModesLocked()
+	curIdx := glyphModeIndex(modes, s.glyphMode)
+	nextIdx, action := handleListKey(ev, curIdx, len(modes))
+	switch action {
+	case listActionCancel:
+		return s.closeGlyphsOverlayLocked(), false
+	case listActionMove:
+		if len(modes) > 0 && nextIdx != curIdx {
+			return s.applyGlyphModeLocked(modes[nextIdx]), false
+		}
+		return DirtyNone, false
+	case listActionConfirm:
+		dirty := DirtyChrome
+		if len(modes) > 0 && nextIdx != curIdx {
+			dirty |= s.applyGlyphModeLocked(modes[nextIdx])
+		}
+		s.setStatusLocked(fmt.Sprintf("Glyphs: %s", s.glyphMode.Description()))
+		s.openOverlayLocked(OverlayNone)
+		return dirty, false
+	}
+	return DirtyNone, false
+}
+
 // HandleMouseEvent processes a mouse event and returns the resulting DirtyFlags.
 func (s *State) HandleMouseEvent(ev *tcell.EventMouse, w, h int) DirtyFlags {
 	s.mu.Lock()
@@ -615,6 +732,15 @@ func (s *State) HandleMouseEvent(ev *tcell.EventMouse, w, h int) DirtyFlags {
 				}
 				return DirtyNone
 			}
+			if s.activeOverlay == OverlayGlyphs && buttons&tcell.ButtonPrimary != 0 && s.drag.mode == dragAspectSlider {
+				modes := s.availableGlyphModesLocked()
+				curIdx := glyphModeIndex(modes, s.glyphMode)
+				if sy, tx0, tx1, ok := glyphAspectSliderRect(s.scrW, s.scrH, curIdx, len(modes)); ok && sy >= 0 {
+					next := glyphAspectFromX(x, tx0, tx1)
+					return s.applyCharAspectLocked(next, w, h)
+				}
+				return DirtyNone
+			}
 			s.swallowMouseRelease = true
 			if s.activeOverlay == OverlayBookmarks && buttons&tcell.ButtonPrimary != 0 {
 				if idx, ok := bookmarkAt(s.scrW, s.scrH, s.bookmarkIdx, len(config.BuiltinBookmarks), x, y); ok {
@@ -652,6 +778,39 @@ func (s *State) HandleMouseEvent(ev *tcell.EventMouse, w, h int) DirtyFlags {
 					}
 				}
 				s.setStatusLocked(fmt.Sprintf("Palette: %s", palette.At(s.paletteIdx).Name))
+				s.openOverlayLocked(OverlayNone)
+				s.drag = dragSession{}
+				return DirtyChrome
+			}
+			if s.activeOverlay == OverlayGlyphs {
+				if buttons&tcell.ButtonPrimary != 0 {
+					modes := s.availableGlyphModesLocked()
+					curIdx := glyphModeIndex(modes, s.glyphMode)
+					if sy, tx0, tx1, ok := glyphAspectSliderRect(s.scrW, s.scrH, curIdx, len(modes)); ok && y == sy && x >= tx0 && x < tx1 {
+						s.drag = dragSession{mode: dragAspectSlider, startX: x, startY: y, curX: x, curY: y}
+						s.swallowMouseRelease = false
+						next := glyphAspectFromX(x, tx0, tx1)
+						return s.applyCharAspectLocked(next, w, h)
+					}
+					if rects, ok := glyphToggleRects(s.scrW, s.scrH, curIdx, len(modes)); ok {
+						if r := rects[0]; y == r.y && x >= r.x0 && x < r.x1 {
+							return s.toggleAttrsLocked()
+						}
+						if r := rects[1]; y == r.y && x >= r.x0 && x < r.x1 {
+							return s.toggleGlowLocked()
+						}
+						if r := rects[2]; y == r.y && x >= r.x0 && x < r.x1 {
+							return s.toggleInvertLocked()
+						}
+					}
+					if idx, ok := glyphAt(s.scrW, s.scrH, curIdx, len(modes), x, y); ok {
+						if idx != curIdx {
+							return s.applyGlyphModeLocked(modes[idx])
+						}
+						return DirtyNone
+					}
+				}
+				s.setStatusLocked(fmt.Sprintf("Glyphs: %s", s.glyphMode.Description()))
 				s.openOverlayLocked(OverlayNone)
 				s.drag = dragSession{}
 				return DirtyChrome
@@ -922,6 +1081,14 @@ func (s *State) handleOverlayWheelLocked(x, y int, buttons tcell.ButtonMask, now
 			return DirtyShading | DirtyChrome
 		}
 	}
+	if s.activeOverlay == OverlayGlyphs {
+		modes := s.availableGlyphModesLocked()
+		curIdx := glyphModeIndex(modes, s.glyphMode)
+		if layout, sliderY, ok := computeGlyphModalLayout(s.scrW, s.scrH, len(modes), curIdx); ok && !layout.compact && y == sliderY && x > layout.x0 && x < layout.x0+layout.w-1 {
+			// Wheel up increases char aspect, wheel down decreases.
+			return s.applyCharAspectLocked(s.charAspect-float64(delta)*fractal.CharAspectStep, s.scrW, s.scrH)
+		}
+	}
 	if !s.allowOverlayWheelLocked(s.activeOverlay, delta, now) {
 		return DirtyNone
 	}
@@ -954,6 +1121,17 @@ func (s *State) handleOverlayWheelLocked(x, y int, buttons tcell.ButtonMask, now
 			return DirtyNone
 		}
 		return s.applyPaletteIdxLocked(next)
+	case OverlayGlyphs:
+		modes := s.availableGlyphModesLocked()
+		if len(modes) <= 0 {
+			return DirtyNone
+		}
+		curIdx := glyphModeIndex(modes, s.glyphMode)
+		next := min(max(curIdx+delta, 0), len(modes)-1)
+		if next == curIdx {
+			return DirtyNone
+		}
+		return s.applyGlyphModeLocked(modes[next])
 	default:
 		return DirtyNone
 	}

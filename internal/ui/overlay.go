@@ -11,6 +11,7 @@ import (
 	"github.com/gdamore/tcell/v3/color"
 
 	"github.com/rgm3/fractty/internal/config"
+	"github.com/rgm3/fractty/internal/fractal"
 	"github.com/rgm3/fractty/internal/palette"
 )
 
@@ -211,6 +212,8 @@ func drawOverlays(s tcell.Screen, overlay OverlayState, wideRamp int, includeSel
 		drawBookmarksOverlay(s, chrome.BookmarkIdx, wideRamp, theme)
 	case OverlayPalettes:
 		drawPalettesOverlay(s, overlay.ShadingState, chrome.DraggingDensity, wideRamp, theme)
+	case OverlayGlyphs:
+		drawGlyphsOverlay(s, overlay.ShadingState, chrome.CharAspect, chrome.DraggingAspect, wideRamp, theme)
 	case OverlayHelp:
 		drawHelpOverlay(s, chrome.HelpScroll, wideRamp, theme)
 	}
@@ -459,8 +462,8 @@ var helpEntries = []helpEntry{
 	{key: "Zoom/Rotate", desc: "+ / - (zoom)  r / R (rotate 15°)"},
 	{key: "Palette", desc: "c (picker)  v (reverse)  s (smooth)  , / . (density)"},
 	{key: "Dither", desc: "d / D (none / bayer)"},
-	{key: "Glyphs", desc: "g / G (half / quad / braille / shade / ascii*)"},
-	{key: "Attrs/Glow", desc: "a / A (dim/bold)  f / F (bg glow)"},
+	{key: "Glyphs", desc: "g (picker)  a (attrs)  l (glow)  i (invert)"},
+	{key: "Attrs/Glow", desc: "a (bold/dim)  l (glow)  L (glow auto)"},
 	{key: "Color mode", desc: "m / M (mono / 16 / 256 / truecolor)"},
 	{key: "Invert", desc: "i / I (flip interior or cell polarity)"},
 	{key: "Iterations", desc: "n / N (2x / half; auto on reset)"},
@@ -744,7 +747,23 @@ const (
 	paletteDitherOffLabel  = "[ ] Dither"
 	paletteDitherOnLabel   = "[x] Dither"
 	paletteFooterLabel     = " ↑/↓ select · Esc: close "
+
+	glyphsBoxW          = 44
+	glyphsTitle         = " Character Glyphs "
+	glyphAttrsOffLabel  = "[ ] Attrs"
+	glyphAttrsOnLabel   = "[x] Attrs"
+	glyphGlowOffLabel   = "[ ] Glow"
+	glyphGlowOnLabel    = "[x] Glow"
+	glyphInvertOffLabel = "[ ] Invert"
+	glyphInvertOnLabel  = "[x] Invert"
 )
+
+func checkboxLabel(on bool, onLabel, offLabel string) string {
+	if on {
+		return onLabel
+	}
+	return offLabel
+}
 
 func paletteReverseLabel(reversed bool) string {
 	if reversed {
@@ -767,7 +786,7 @@ func paletteDitherLabel(dithered bool) string {
 	return paletteDitherOffLabel
 }
 
-func computePaletteModalLayout(sw, sh, count, selectedIdx int) (layout listModalLayout, sliderY int, ok bool) {
+func computePickerModalLayout(sw, sh, boxW, count, selectedIdx int) (layout listModalLayout, sliderY int, ok bool) {
 	if sw < minCompactOverlayW || sh < minCompactOverlayH || count <= 0 {
 		return listModalLayout{}, -1, false
 	}
@@ -784,16 +803,16 @@ func computePaletteModalLayout(sw, sh, count, selectedIdx int) (layout listModal
 			end:     end,
 		}, -1, true
 	}
-	boxH := count + 6 // top border + entries + divider + density row + controls row + bottom border
+	boxH := count + 6 // top border + entries + divider + slider row + controls row + bottom border
 	x0 := 1
-	if sw < palettesBoxW+2 {
+	if sw < boxW+2 {
 		x0 = 0
 	}
 	y0 := 1
 	if sh < boxH+2 {
 		y0 = 0
 	}
-	w := min(sw-x0, palettesBoxW)
+	w := min(sw-x0, boxW)
 	h := min(sh-y0, boxH)
 	if w < 16 || h < 5 {
 		return listModalLayout{}, -1, false
@@ -802,7 +821,7 @@ func computePaletteModalLayout(sw, sh, count, selectedIdx int) (layout listModal
 	extra := 3 // top border + controls row + bottom border
 	if h >= 7 {
 		sliderY = y0 + h - 3
-		extra = 5 // top border + divider + density row + controls row + bottom border
+		extra = 5 // top border + divider + slider row + controls row + bottom border
 	} else if h >= 6 {
 		sliderY = y0 + h - 3
 		extra = 4
@@ -824,68 +843,127 @@ func computePaletteModalLayout(sw, sh, count, selectedIdx int) (layout listModal
 	}, sliderY, true
 }
 
-func paletteReverseRect(sw, sh, selectedIdx, count int) (y, x0, x1 int, ok bool) {
-	layout, _, ok := computePaletteModalLayout(sw, sh, count, selectedIdx)
-	if !ok || layout.compact {
-		return 0, 0, 0, false
+func computePaletteModalLayout(sw, sh, count, selectedIdx int) (layout listModalLayout, sliderY int, ok bool) {
+	return computePickerModalLayout(sw, sh, palettesBoxW, count, selectedIdx)
+}
+
+type modalToggle struct {
+	label    string
+	ulIdx    int
+	active   bool
+	disabled bool
+}
+
+type toggleRect struct {
+	y, x0, x1 int
+}
+
+func computeModalToggleRects(layout listModalLayout, labels []string) ([]toggleRect, bool) {
+	if layout.compact || len(labels) == 0 {
+		return nil, false
 	}
 	rowY := layout.y0 + layout.h - 2
 	if rowY <= layout.y0 {
+		return nil, false
+	}
+	n := len(labels)
+	widths := make([]int, n)
+	totalW := 0
+	for i, lbl := range labels {
+		widths[i] = textCellWidth(lbl)
+		totalW += widths[i]
+	}
+	rects := make([]toggleRect, n)
+	if n == 1 {
+		rx0 := layout.x0 + 2
+		if rx0+widths[0] >= layout.x0+layout.w-1 {
+			return nil, false
+		}
+		rects[0] = toggleRect{y: rowY, x0: rx0, x1: rx0 + widths[0]}
+		return rects, true
+	}
+	inner := layout.w - 4
+	gap := max((inner-totalW)/(n-1), 1)
+	x := layout.x0 + 2
+	for i := range n {
+		if i == n-1 {
+			dx0 := layout.x0 + layout.w - 2 - widths[i]
+			if dx0 <= rects[i-1].x1 {
+				return nil, false
+			}
+			rects[i] = toggleRect{y: rowY, x0: dx0, x1: dx0 + widths[i]}
+		} else {
+			if x+widths[i] >= layout.x0+layout.w-1 {
+				return nil, false
+			}
+			rects[i] = toggleRect{y: rowY, x0: x, x1: x + widths[i]}
+			x += widths[i] + gap
+		}
+	}
+	return rects, true
+}
+
+func drawModalToggleRow(s tcell.Screen, layout listModalLayout, toggles []modalToggle, theme overlayTheme) {
+	ctrlY := layout.y0 + layout.h - 2
+	if ctrlY <= layout.y0 || layout.compact {
+		return
+	}
+	labels := make([]string, len(toggles))
+	for i, t := range toggles {
+		labels[i] = t.label
+	}
+	rects, ok := computeModalToggleRects(layout, labels)
+	if !ok {
+		return
+	}
+	for i, t := range toggles {
+		r := rects[i]
+		st := theme.desc
+		if t.disabled {
+			st = theme.footer
+		} else if t.active {
+			st = theme.key
+		}
+		putLabelWithUnderline(s, r.x0, r.y, r.x1, t.label, t.ulIdx, st)
+	}
+}
+
+func paletteToggleRects(sw, sh, selectedIdx, count int) ([]toggleRect, bool) {
+	layout, _, ok := computePaletteModalLayout(sw, sh, count, selectedIdx)
+	if !ok {
+		return nil, false
+	}
+	return computeModalToggleRects(layout, []string{paletteReverseOffLabel, paletteSmoothOffLabel, paletteDitherOffLabel})
+}
+
+func paletteReverseRect(sw, sh, selectedIdx, count int) (y, x0, x1 int, ok bool) {
+	rects, ok := paletteToggleRects(sw, sh, selectedIdx, count)
+	if !ok {
 		return 0, 0, 0, false
 	}
-	revW := textCellWidth(paletteReverseOffLabel)
-	rx0 := layout.x0 + 2
-	if rx0+revW >= layout.x0+layout.w-1 {
-		return 0, 0, 0, false
-	}
-	return rowY, rx0, rx0 + revW, true
+	return rects[0].y, rects[0].x0, rects[0].x1, true
 }
 
 func paletteSmoothRect(sw, sh, selectedIdx, count int) (y, x0, x1 int, ok bool) {
-	layout, _, ok := computePaletteModalLayout(sw, sh, count, selectedIdx)
-	if !ok || layout.compact {
+	rects, ok := paletteToggleRects(sw, sh, selectedIdx, count)
+	if !ok {
 		return 0, 0, 0, false
 	}
-	rowY := layout.y0 + layout.h - 2
-	if rowY <= layout.y0 {
-		return 0, 0, 0, false
-	}
-	revW := textCellWidth(paletteReverseOffLabel)
-	smoothW := textCellWidth(paletteSmoothOffLabel)
-	ditherW := textCellWidth(paletteDitherOffLabel)
-	inner := layout.w - 4
-	gap := max((inner-revW-smoothW-ditherW)/2, 1)
-	sx0 := layout.x0 + 2 + revW + gap
-	if sx0+smoothW >= layout.x0+layout.w-1 {
-		return 0, 0, 0, false
-	}
-	return rowY, sx0, sx0 + smoothW, true
+	return rects[1].y, rects[1].x0, rects[1].x1, true
 }
 
 func paletteDitherRect(sw, sh, selectedIdx, count int) (y, x0, x1 int, ok bool) {
-	layout, _, ok := computePaletteModalLayout(sw, sh, count, selectedIdx)
-	if !ok || layout.compact {
+	rects, ok := paletteToggleRects(sw, sh, selectedIdx, count)
+	if !ok {
 		return 0, 0, 0, false
 	}
-	rowY := layout.y0 + layout.h - 2
-	if rowY <= layout.y0 {
-		return 0, 0, 0, false
-	}
-	ditherW := textCellWidth(paletteDitherOffLabel)
-	dx0 := layout.x0 + layout.w - 2 - ditherW
-	if _, _, smoothEnd, ok := paletteSmoothRect(sw, sh, selectedIdx, count); !ok || dx0 <= smoothEnd {
-		return 0, 0, 0, false
-	}
-	return rowY, dx0, dx0 + ditherW, true
+	return rects[2].y, rects[2].x0, rects[2].x1, true
 }
 
-func paletteDensitySliderRect(sw, sh, selectedIdx, count int) (y, trackX0, trackX1 int, ok bool) {
-	layout, sliderY, ok := computePaletteModalLayout(sw, sh, count, selectedIdx)
-	if !ok || layout.compact || sliderY < 0 {
+func pickerSliderRect(layout listModalLayout, sliderY int, label string, rightMargin int) (y, trackX0, trackX1 int, ok bool) {
+	if layout.compact || sliderY < 0 {
 		return 0, 0, 0, false
 	}
-	const label = "Density"
-	const rightMargin = 14 // "  1.00× (,/.)" + border
 	trackX0 = layout.x0 + 2 + len(label) + 2
 	trackX1 = layout.x0 + layout.w - rightMargin
 	if trackX1-trackX0 < 6 {
@@ -894,45 +972,420 @@ func paletteDensitySliderRect(sw, sh, selectedIdx, count int) (y, trackX0, track
 	return sliderY, trackX0, trackX1, true
 }
 
-func paletteDensityFromX(x, trackX0, trackX1 int) float64 {
+func paletteDensitySliderRect(sw, sh, selectedIdx, count int) (y, trackX0, trackX1 int, ok bool) {
+	layout, sliderY, ok := computePaletteModalLayout(sw, sh, count, selectedIdx)
+	if !ok {
+		return 0, 0, 0, false
+	}
+	return pickerSliderRect(layout, sliderY, "Density", 14) // "  1.00× (,/.)" + border
+}
+
+func logSliderValueFromX(x, trackX0, trackX1 int, minVal, defVal, maxVal float64) float64 {
 	trackW := trackX1 - trackX0
 	if trackW <= 1 {
-		return palette.DefaultColorScale
+		return defVal
 	}
 	col := min(max(x-trackX0, 0), trackW-1)
 	mid := (trackW - 1) / 2
 	if col == mid {
-		return palette.DefaultColorScale
+		return defVal
 	}
-	logDef := math.Log(palette.DefaultColorScale)
+	logDef := math.Log(defVal)
 	if col < mid {
 		t := float64(col) / float64(mid)
-		logLo := math.Log(palette.MinColorScale)
-		return min(max(math.Exp(logLo+t*(logDef-logLo)), palette.MinColorScale), palette.DefaultColorScale)
+		logLo := math.Log(minVal)
+		return min(max(math.Exp(logLo+t*(logDef-logLo)), minVal), defVal)
 	}
 	t := float64(col-mid) / float64(trackW-1-mid)
-	logHi := math.Log(palette.MaxColorScale)
-	return min(max(math.Exp(logDef+t*(logHi-logDef)), palette.DefaultColorScale), palette.MaxColorScale)
+	logHi := math.Log(maxVal)
+	return min(max(math.Exp(logDef+t*(logHi-logDef)), defVal), maxVal)
 }
 
-func paletteDensityKnobOffset(scale float64, trackW int) int {
+func logSliderKnobOffset(val, minVal, defVal, maxVal float64, trackW int) int {
 	if trackW <= 1 {
 		return 0
 	}
-	scale = min(max(scale, palette.MinColorScale), palette.MaxColorScale)
+	val = min(max(val, minVal), maxVal)
 	mid := (trackW - 1) / 2
-	if scale == palette.DefaultColorScale {
+	if val == defVal {
 		return mid
 	}
-	logDef := math.Log(palette.DefaultColorScale)
-	if scale < palette.DefaultColorScale {
-		logLo := math.Log(palette.MinColorScale)
-		t := (math.Log(scale) - logLo) / (logDef - logLo)
+	logDef := math.Log(defVal)
+	if val < defVal {
+		logLo := math.Log(minVal)
+		t := (math.Log(val) - logLo) / (logDef - logLo)
 		return min(max(int(math.Round(t*float64(mid))), 0), mid)
 	}
-	logHi := math.Log(palette.MaxColorScale)
-	t := (math.Log(scale) - logDef) / (logHi - logDef)
+	logHi := math.Log(maxVal)
+	t := (math.Log(val) - logDef) / (logHi - logDef)
 	return min(max(mid+int(math.Round(t*float64(trackW-1-mid))), mid), trackW-1)
+}
+
+func paletteDensityFromX(x, trackX0, trackX1 int) float64 {
+	return logSliderValueFromX(x, trackX0, trackX1, palette.MinColorScale, palette.DefaultColorScale, palette.MaxColorScale)
+}
+
+func paletteDensityKnobOffset(scale float64, trackW int) int {
+	return logSliderKnobOffset(scale, palette.MinColorScale, palette.DefaultColorScale, palette.MaxColorScale, trackW)
+}
+
+type pickerSliderSpec struct {
+	label       string
+	val         float64
+	minVal      float64
+	defVal      float64
+	maxVal      float64
+	valText     string
+	hintText    string
+	rightMargin int
+	dragging    bool
+	disabled    bool
+}
+
+func drawPickerDivider(s tcell.Screen, layout listModalLayout, theme overlayTheme) {
+	if layout.h < 7 {
+		return
+	}
+	divY := layout.y0 + layout.h - 4
+	s.Put(layout.x0, divY, "├", theme.border)
+	for col := layout.x0 + 1; col < layout.x0+layout.w-1; col++ {
+		s.Put(col, divY, "─", theme.border)
+	}
+	s.Put(layout.x0+layout.w-1, divY, "┤", theme.border)
+}
+
+func drawPickerSliderRow(s tcell.Screen, layout listModalLayout, sliderY int, spec pickerSliderSpec, theme overlayTheme) {
+	sy, tx0, tx1, ok := pickerSliderRect(layout, sliderY, spec.label, spec.rightMargin)
+	if !ok {
+		return
+	}
+	labelStyle := theme.itemLabel
+	trackStyle := theme.sep
+	knobChar, knobStyle := "●", theme.key
+	valStyle := theme.desc
+	if spec.disabled {
+		labelStyle = theme.footer
+		trackStyle = theme.footer
+		knobChar, knobStyle = "○", theme.footer
+		valStyle = theme.footer
+	}
+	if spec.dragging {
+		knobChar = "◆"
+		if spec.disabled {
+			knobStyle = theme.desc
+		} else {
+			knobStyle = theme.desc.Bold(true)
+		}
+	}
+	putClipped(s, layout.x0+2, sy, layout.x0+layout.w-1, spec.label, labelStyle)
+	trackW := tx1 - tx0
+	knob := logSliderKnobOffset(spec.val, spec.minVal, spec.defVal, spec.maxVal, trackW)
+	for i := range trackW {
+		if i == knob {
+			s.Put(tx0+i, sy, knobChar, knobStyle)
+		} else {
+			s.Put(tx0+i, sy, "─", trackStyle)
+		}
+	}
+	putClipped(s, tx1+1, sy, layout.x0+layout.w-1, spec.valText, valStyle)
+	hintX := tx1 + 1 + textCellWidth(spec.valText) + 1
+	if hintX < layout.x0+layout.w-1 {
+		putClipped(s, hintX, sy, layout.x0+layout.w-1, spec.hintText, theme.footer)
+	}
+}
+
+func computeGlyphModalLayout(sw, sh, count, selectedIdx int) (layout listModalLayout, sliderY int, ok bool) {
+	return computePickerModalLayout(sw, sh, glyphsBoxW, count, selectedIdx)
+}
+
+func glyphToggleRects(sw, sh, selectedIdx, count int) ([]toggleRect, bool) {
+	layout, _, ok := computeGlyphModalLayout(sw, sh, count, selectedIdx)
+	if !ok {
+		return nil, false
+	}
+	return computeModalToggleRects(layout, []string{glyphAttrsOffLabel, glyphGlowOffLabel, glyphInvertOffLabel})
+}
+
+func glyphAspectSliderRect(sw, sh, selectedIdx, count int) (y, trackX0, trackX1 int, ok bool) {
+	layout, sliderY, ok := computeGlyphModalLayout(sw, sh, count, selectedIdx)
+	if !ok {
+		return 0, 0, 0, false
+	}
+	return pickerSliderRect(layout, sliderY, "Aspect", 13) // " 0.50 (←/→)" + border
+}
+
+func glyphAspectFromX(x, trackX0, trackX1 int) float64 {
+	raw := logSliderValueFromX(x, trackX0, trackX1, fractal.MinCharAspect, fractal.DefaultCharAspect, fractal.MaxCharAspect)
+	return math.Round(raw*100) / 100
+}
+
+func glyphAt(sw, sh, selectedIdx, count, x, y int) (int, bool) {
+	layout, _, ok := computeGlyphModalLayout(sw, sh, count, selectedIdx)
+	if !ok {
+		return 0, false
+	}
+	return layout.itemAt(x, y)
+}
+
+func glyphModePreview(gm palette.GlyphMode, customGlyphs string) string {
+	switch gm {
+	case palette.GlyphHalf:
+		return "▄▀"
+	case palette.GlyphQuad:
+		return "▖▗▘▛█"
+	case palette.GlyphMosaic:
+		return "▂▅🬀🬋🬣🬹🬼🭀🭇🭒🭝"
+	case palette.GlyphBraille:
+		return "⠁⠃⠇⠏⠿⣿"
+	case palette.GlyphShade:
+		return " ░▒▓█"
+	case palette.GlyphASCII:
+		return ".:-=+*rO%@"
+	case palette.GlyphASCIIFine:
+		return ".:;!+*?rxvO0#@"
+	case palette.GlyphASCIIHD:
+		return ".,:;+=-*/\\|()[]^ACHMNO@#"
+	case palette.GlyphMetro:
+		return "─│╭╮╰╯━┃┣╋═║╔╬○◎●"
+	case palette.GlyphPCB:
+		return "─│┌┐└┘╱╲╳┼═║╔╗╚╝╬◦○●"
+	case palette.GlyphHalftone:
+		return " ·•◦○◎●"
+	case palette.GlyphHatch:
+		return " ·╱╲┼╳╋╬"
+	case palette.GlyphBars:
+		return " ▁▂▃▄▅▆▇"
+	case palette.GlyphCustom, palette.GlyphCustomBag:
+		return customGlyphs
+	default:
+		return ""
+	}
+}
+
+func glyphPreviewDelims(gm palette.GlyphMode) (open, close string) {
+	if gm.IsRamp() {
+		return "[", "]"
+	}
+	return "{", "}"
+}
+
+func glyphPreviewStyle(mode palette.ColorMode, scheme palette.ColorScheme, theme overlayTheme) tcell.Style {
+	switch mode {
+	case palette.ModeMono:
+		return theme.footer
+	case palette.ModeTrueColor:
+		if scheme == palette.SchemeLight {
+			return tcell.StyleDefault.Background(color.NewRGBColor(232, 234, 238)).Foreground(color.NewRGBColor(60, 74, 82))
+		}
+		return tcell.StyleDefault.Background(color.NewRGBColor(26, 26, 30)).Foreground(color.NewRGBColor(185, 190, 198))
+	case palette.Mode256:
+		if scheme == palette.SchemeLight {
+			return tcell.StyleDefault.Background(color.PaletteColor(254)).Foreground(color.PaletteColor(240))
+		}
+		return tcell.StyleDefault.Background(color.PaletteColor(235)).Foreground(color.PaletteColor(250))
+	default:
+		return theme.footer
+	}
+}
+
+func glyphPreviewCellStyle(base tcell.Style, t float64, rowShading ShadingState) tcell.Style {
+	st := base
+	if rowShading.UseAttrs && rowShading.supportsAttrs() {
+		switch {
+		case rowShading.ColorMode != palette.ModeTrueColor && t < 0.25:
+			st = st.Dim(true)
+		case t >= 0.78:
+			st = st.Bold(true)
+		}
+	}
+	if rowShading.effectiveGlow(rowShading.wideRamp()) {
+		pal := rowShading.palette()
+		c := pal.SwatchColor(t, rowShading.ColorMode, rowShading.ColorScheme)
+		switch rowShading.ColorMode {
+		case palette.ModeTrueColor:
+			r, g, b := c.RGB()
+			if rowShading.ColorScheme == palette.SchemeLight {
+				br := (232*82 + int(r)*18) / 100
+				bg := (234*82 + int(g)*18) / 100
+				bb := (238*82 + int(b)*18) / 100
+				st = st.Background(color.NewRGBColor(int32(br), int32(bg), int32(bb)))
+			} else {
+				br := (26*78 + int(r)*22) / 100
+				bg := (26*78 + int(g)*22) / 100
+				bb := (30*78 + int(b)*22) / 100
+				st = st.Background(color.NewRGBColor(int32(br), int32(bg), int32(bb)))
+			}
+		case palette.Mode256:
+			st = st.Background(c).Foreground(color.Black)
+			if rowShading.ColorScheme == palette.SchemeLight {
+				st = st.Foreground(color.White)
+			}
+		}
+	}
+	return st
+}
+
+func putGlyphPreview(s tcell.Screen, x, y, maxX int, preview string, base tcell.Style, rowShading ShadingState) {
+	if preview == "" || x >= maxX {
+		return
+	}
+	glyphs, _ := palette.SplitRamp(preview)
+	n := len(glyphs)
+	col := x
+	for i, g := range glyphs {
+		gw := palette.GlyphWidth(g)
+		if col+gw > maxX {
+			break
+		}
+		t := 0.5
+		if n > 1 {
+			t = float64(i) / float64(n-1)
+		}
+		st := glyphPreviewCellStyle(base, t, rowShading)
+		_, putW := s.Put(col, y, g, st)
+		if putW <= 0 {
+			break
+		}
+		if putW < gw {
+			for dx := putW; dx < gw && col+dx < maxX; dx++ {
+				s.Put(col+dx, y, " ", st)
+				s.LockRegion(col+dx, y, 1, 1, true)
+			}
+		}
+		col += max(putW, gw)
+	}
+}
+
+func drawGlyphsOverlay(s tcell.Screen, shading ShadingState, charAspect float64, draggingAspect bool, cellWidth int, theme overlayTheme) {
+	sw, sh := s.Size()
+	modes := availableGlyphModes(shading.CustomGlyphs, shading.CustomGlyphMode)
+	n := len(modes)
+	if n <= 0 {
+		return
+	}
+	selectedIdx := 0
+	for i, gm := range modes {
+		if gm == shading.GlyphMode {
+			selectedIdx = i
+			break
+		}
+	}
+	layout, sliderY, ok := computeGlyphModalLayout(sw, sh, n, selectedIdx)
+	if !ok {
+		return
+	}
+
+	visible := layout.end - layout.start
+	if layout.compact {
+		maxX := prepareCompactOverlay(s, sw, sh, cellWidth, layout.start, layout.end, n)
+		for rowIdx, i := 0, layout.start; i < layout.end; rowIdx, i = rowIdx+1, i+1 {
+			ls := theme.itemLabel
+			if i == selectedIdx {
+				ls = theme.selLabel
+			}
+			for x := range sw {
+				s.Put(x, rowIdx, " ", ls)
+			}
+			putClipped(s, 0, rowIdx, maxX, modes[i].String(), ls)
+		}
+		drawScrollIndicators(s, sw-1, 0, visible-1, layout.start, layout.end, n, theme)
+		return
+	}
+
+	x0, y0, w, h := layout.x0, layout.y0, layout.w, layout.h
+	clearWideEdges(s, x0, x0+w-1, y0, y0+h-1, sw, cellWidth)
+	drawBox(s, x0, y0, w, h, theme.border, theme.itemDesc)
+
+	if textCellWidth(glyphsTitle) < w-2 {
+		putClipped(s, x0+2, y0, x0+w-1, glyphsTitle, theme.title)
+	}
+
+	if visible > 0 {
+		labelX := x0 + 3 // "▸ " (2 cells) after left border
+		labelW := 10     // fits "ascii-fine" and "custom-set"
+		previewX := labelX + labelW + 2
+		previewEnd := x0 + w - 3 // leave room for active "◂" marker before right border
+		previewSt := glyphPreviewStyle(shading.ColorMode, shading.ColorScheme, theme)
+
+		for rowIdx, i := 0, layout.start; i < layout.end; rowIdx, i = rowIdx+1, i+1 {
+			y := layout.itemY0 + rowIdx
+			gm := modes[i]
+			ks, ls := theme.itemKey, theme.itemLabel
+			prefix := "  "
+			if i == selectedIdx {
+				ks, ls = theme.selKey, theme.selLabel
+				prefix = "▸ "
+				hlEnd := x0 + w - 1
+				if previewX < previewEnd {
+					hlEnd = previewX
+				}
+				for col := x0 + 1; col < hlEnd; col++ {
+					s.Put(col, y, " ", ls)
+				}
+			}
+			putClipped(s, x0+1, y, x0+w-1, prefix, ks)
+			labelMaxX := x0 + w - 1
+			if previewX-1 < labelMaxX {
+				labelMaxX = previewX - 1
+			}
+			putClipped(s, labelX, y, labelMaxX, gm.String(), ls)
+			if previewX < previewEnd {
+				openDelim, closeDelim := glyphPreviewDelims(gm)
+				innerX := previewX + 1
+				innerMaxX := previewEnd - 1
+				preview := glyphModePreview(gm, shading.CustomGlyphs)
+				innerW := min(textCellWidth(preview), max(innerMaxX-innerX, 0))
+				s.Put(previewX, y, openDelim, theme.sep)
+				if innerX < innerMaxX {
+					for col := innerX; col < innerX+innerW; col++ {
+						s.Put(col, y, " ", previewSt)
+					}
+					rowShading := shading
+					rowShading.GlyphMode = gm
+					putGlyphPreview(s, innerX, y, innerMaxX, preview, previewSt, rowShading)
+				}
+				closeX := innerX + innerW
+				if closeX < previewEnd {
+					s.Put(closeX, y, closeDelim, theme.sep)
+				}
+				if i == selectedIdx {
+					s.Put(previewEnd, y, "◂", theme.key)
+				}
+			}
+		}
+		drawScrollIndicators(s, x0+w-1, y0+1, y0+visible, layout.start, layout.end, n, theme)
+	}
+
+	drawPickerDivider(s, layout, theme)
+
+	drawPickerSliderRow(s, layout, sliderY, pickerSliderSpec{
+		label:       "Aspect",
+		val:         charAspect,
+		minVal:      fractal.MinCharAspect,
+		defVal:      fractal.DefaultCharAspect,
+		maxVal:      fractal.MaxCharAspect,
+		valText:     fmt.Sprintf("%.2f", charAspect),
+		hintText:    "(←/→)",
+		rightMargin: 13,
+		dragging:    draggingAspect,
+	}, theme)
+
+	attrsSupported := shading.supportsAttrs()
+	glowSupported := shading.supportsGlow()
+	glowActive := shading.effectiveGlow(shading.wideRamp())
+	if !glowSupported {
+		glowActive = shading.GlowMode == palette.GlowOn
+	}
+	drawModalToggleRow(s, layout, []modalToggle{
+		{label: checkboxLabel(shading.UseAttrs, glyphAttrsOnLabel, glyphAttrsOffLabel), ulIdx: 4, active: shading.UseAttrs, disabled: !attrsSupported},
+		{label: checkboxLabel(glowActive, glyphGlowOnLabel, glyphGlowOffLabel), ulIdx: 5, active: glowActive, disabled: !glowSupported},
+		{label: checkboxLabel(shading.Invert, glyphInvertOnLabel, glyphInvertOffLabel), ulIdx: 4, active: shading.Invert},
+	}, theme)
+
+	footerY := y0 + h - 1
+	if footerY > y0 && textCellWidth(paletteFooterLabel) < w-2 {
+		putClipped(s, x0+2, footerY, x0+w-1, paletteFooterLabel, theme.footer)
+	}
 }
 
 func paletteAt(sw, sh, selectedIdx, count, x, y int) (int, bool) {
@@ -1088,7 +1541,7 @@ func drawPalettesOverlay(s tcell.Screen, shading ShadingState, draggingDensity b
 		return
 	}
 	selectedIdx := min(max(shading.PaletteIdx, 0), n-1)
-	layout, _, ok := computePaletteModalLayout(sw, sh, n, selectedIdx)
+	layout, sliderY, ok := computePaletteModalLayout(sw, sh, n, selectedIdx)
 	if !ok {
 		return
 	}
@@ -1167,83 +1620,32 @@ func drawPalettesOverlay(s tcell.Screen, shading ShadingState, draggingDensity b
 		drawScrollIndicators(s, x0+w-1, y0+1, y0+visible, layout.start, layout.end, n, theme)
 	}
 
-	if h >= 7 {
-		divY := y0 + h - 4
-		s.Put(x0, divY, "├", theme.border)
-		for col := x0 + 1; col < x0+w-1; col++ {
-			s.Put(col, divY, "─", theme.border)
-		}
-		s.Put(x0+w-1, divY, "┤", theme.border)
-	}
+	drawPickerDivider(s, layout, theme)
 
-	if sy, tx0, tx1, ok := paletteDensitySliderRect(sw, sh, selectedIdx, n); ok {
-		monotonic := palette.At(selectedIdx).IsMonotonic()
-		labelStyle := theme.itemLabel
-		trackStyle := theme.sep
-		knobChar, knobStyle := "●", theme.key
-		valStyle := theme.desc
-		hintStr := "(←/→)"
-		if monotonic {
-			labelStyle = theme.footer
-			trackStyle = theme.footer
-			knobChar, knobStyle = "○", theme.footer
-			valStyle = theme.footer
-			hintStr = "(n/a)"
-		}
-		if draggingDensity {
-			knobChar = "◆"
-			if monotonic {
-				knobStyle = theme.desc
-			} else {
-				knobStyle = theme.desc.Bold(true)
-			}
-		}
-		putClipped(s, x0+2, sy, x0+w-1, "Density", labelStyle)
-		trackW := tx1 - tx0
-		knob := paletteDensityKnobOffset(shading.ColorScale, trackW)
-		for i := range trackW {
-			if i == knob {
-				s.Put(tx0+i, sy, knobChar, knobStyle)
-			} else {
-				s.Put(tx0+i, sy, "─", trackStyle)
-			}
-		}
-		valStr := fmt.Sprintf("%.2f×", shading.ColorScale)
-		putClipped(s, tx1+1, sy, x0+w-1, valStr, valStyle)
-		hintX := tx1 + 1 + textCellWidth(valStr) + 1
-		if hintX < x0+w-1 {
-			putClipped(s, hintX, sy, x0+w-1, hintStr, theme.footer)
-		}
+	monotonic := palette.At(selectedIdx).IsMonotonic()
+	hintStr := "(←/→)"
+	if monotonic {
+		hintStr = "(n/a)"
 	}
+	drawPickerSliderRow(s, layout, sliderY, pickerSliderSpec{
+		label:       "Density",
+		val:         shading.ColorScale,
+		minVal:      palette.MinColorScale,
+		defVal:      palette.DefaultColorScale,
+		maxVal:      palette.MaxColorScale,
+		valText:     fmt.Sprintf("%.2f×", shading.ColorScale),
+		hintText:    hintStr,
+		rightMargin: 14,
+		dragging:    draggingDensity,
+		disabled:    monotonic,
+	}, theme)
 
-	ctrlY := y0 + h - 2
-	if ctrlY > y0 {
-		if ry, rx0, rx1, ok := paletteReverseRect(sw, sh, selectedIdx, n); ok && ry == ctrlY {
-			revStyle := theme.desc
-			if shading.ReversePalette {
-				revStyle = theme.key
-			}
-			putLabelWithUnderline(s, rx0, ry, rx1, paletteReverseLabel(shading.ReversePalette), 6, revStyle) // 'v' in "[ ] Reverse"
-		}
-		if ry, sx0, sx1, ok := paletteSmoothRect(sw, sh, selectedIdx, n); ok && ry == ctrlY {
-			smoothSupported := (shading.ColorMode == palette.ModeTrueColor || shading.ColorMode == palette.Mode256) && palette.At(selectedIdx).SupportsSmoothDiscrete()
-			smStyle := theme.desc
-			if !smoothSupported {
-				smStyle = theme.footer
-			} else if shading.SmoothDiscrete {
-				smStyle = theme.key
-			}
-			putLabelWithUnderline(s, sx0, ry, sx1, paletteSmoothLabel(shading.SmoothDiscrete), 4, smStyle) // 'S' in "[ ] Smooth"
-		}
-		if ry, dx0, dx1, ok := paletteDitherRect(sw, sh, selectedIdx, n); ok && ry == ctrlY {
-			ditherOn := shading.DitherMode == palette.DitherBayer
-			dStyle := theme.desc
-			if ditherOn {
-				dStyle = theme.key
-			}
-			putLabelWithUnderline(s, dx0, ry, dx1, paletteDitherLabel(ditherOn), 4, dStyle) // 'D' in "[ ] Dither"
-		}
-	}
+	smoothSupported := shading.supportsSmoothDiscrete()
+	drawModalToggleRow(s, layout, []modalToggle{
+		{label: paletteReverseLabel(shading.ReversePalette), ulIdx: 6, active: shading.ReversePalette},
+		{label: paletteSmoothLabel(shading.SmoothDiscrete), ulIdx: 4, active: shading.SmoothDiscrete, disabled: !smoothSupported},
+		{label: paletteDitherLabel(shading.DitherMode == palette.DitherBayer), ulIdx: 4, active: shading.DitherMode == palette.DitherBayer},
+	}, theme)
 
 	footerY := y0 + h - 1
 	if footerY > y0 && textCellWidth(paletteFooterLabel) < w-2 {

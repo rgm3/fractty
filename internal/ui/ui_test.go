@@ -1333,36 +1333,60 @@ func TestGlyphModes(t *testing.T) {
 
 	gen := app.Generation()
 	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h)
+	if ov := app.OverlaySnapshot(); ov.Overlay != OverlayGlyphs || ov.GlyphMode != palette.GlyphQuad {
+		t.Fatalf("after 'g' open picker from quad: %+v", ov)
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone), w, h)
 	if ov := app.OverlaySnapshot(); ov.GlyphMode != palette.GlyphMosaic || !strings.Contains(ov.Status, "Glyphs:") {
-		t.Fatalf("after first 'g' from quad: %+v", ov)
+		t.Fatalf("after first KeyDown from quad: %+v", ov)
 	}
-	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h)
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone), w, h)
 	if ov := app.OverlaySnapshot(); ov.GlyphMode != palette.GlyphBraille {
-		t.Fatalf("after second 'g' from mosaic: %+v", ov)
+		t.Fatalf("after second KeyDown from mosaic: %+v", ov)
 	}
-	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h)
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone), w, h)
 	if ov := app.OverlaySnapshot(); ov.GlyphMode != palette.GlyphShade {
-		t.Fatalf("after second 'g' from braille: %+v", ov)
+		t.Fatalf("after third KeyDown from braille: %+v", ov)
 	}
-	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h)
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone), w, h)
 	if ov := app.OverlaySnapshot(); ov.GlyphMode != palette.GlyphASCII {
-		t.Fatalf("after third 'g' from shade: %+v", ov)
+		t.Fatalf("after fourth KeyDown from shade: %+v", ov)
 	}
-	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h)
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone), w, h)
 	if ov := app.OverlaySnapshot(); ov.GlyphMode != palette.GlyphASCIIFine {
-		t.Fatalf("after fourth 'g' from ascii: %+v", ov)
+		t.Fatalf("after fifth KeyDown from ascii: %+v", ov)
 	}
-	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h)
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone), w, h)
 	if ov := app.OverlaySnapshot(); ov.GlyphMode != palette.GlyphASCIIHD {
-		t.Fatalf("after fifth 'g' from ascii-fine: %+v", ov)
+		t.Fatalf("after sixth KeyDown from ascii-fine: %+v", ov)
 	}
-	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h)
-	if ov := app.OverlaySnapshot(); ov.GlyphMode != palette.GlyphLine {
-		t.Fatalf("after sixth 'g' from ascii-hd: %+v", ov)
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone), w, h)
+	if ov := app.OverlaySnapshot(); ov.GlyphMode != palette.GlyphMetro {
+		t.Fatalf("after seventh KeyDown from ascii-hd: %+v", ov)
 	}
-	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h)
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone), w, h)
+	if ov := app.OverlaySnapshot(); ov.GlyphMode != palette.GlyphPCB {
+		t.Fatalf("after eighth KeyDown from line: %+v", ov)
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone), w, h)
+	if ov := app.OverlaySnapshot(); ov.GlyphMode != palette.GlyphHalftone {
+		t.Fatalf("after ninth KeyDown from pcb: %+v", ov)
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone), w, h)
+	if ov := app.OverlaySnapshot(); ov.GlyphMode != palette.GlyphHatch {
+		t.Fatalf("after tenth KeyDown from halftone: %+v", ov)
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone), w, h)
+	if ov := app.OverlaySnapshot(); ov.GlyphMode != palette.GlyphBars {
+		t.Fatalf("after eleventh KeyDown from hatch: %+v", ov)
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone), w, h)
 	if ov := app.OverlaySnapshot(); ov.GlyphMode != palette.GlyphHalf {
-		t.Fatalf("after seventh 'g' from line (no custom ramp/bag): %+v", ov)
+		t.Fatalf("after twelfth KeyDown from bars (no custom ramp/bag): %+v", ov)
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone), w, h)
+	if app.ActiveOverlay() != OverlayNone {
+		t.Fatalf("expected Escape to close OverlayGlyphs, got %v", app.ActiveOverlay())
 	}
 	if app.Generation() != gen {
 		t.Fatalf("toggling glyphs should not bump viewport generation")
@@ -1563,7 +1587,7 @@ func TestPresentBufferCrossResolutionGlyphModes(t *testing.T) {
 	// Test every glyph mode against buffers of every other mode's dimensions
 	// (1x1, 1x2, 2x2, 2x4) to verify full-screen coverage without panics or blank rows.
 	bufDims := [][2]int{{sw, sh}, {sw, sh * 2}, {sw * 2, sh * 2}, {sw * 2, sh * 4}}
-	modes := []palette.GlyphMode{palette.GlyphHalf, palette.GlyphQuad, palette.GlyphMosaic, palette.GlyphBraille, palette.GlyphShade, palette.GlyphASCII, palette.GlyphASCIIFine, palette.GlyphASCIIHD, palette.GlyphLine}
+	modes := []palette.GlyphMode{palette.GlyphHalf, palette.GlyphQuad, palette.GlyphMosaic, palette.GlyphBraille, palette.GlyphShade, palette.GlyphASCII, palette.GlyphASCIIFine, palette.GlyphASCIIHD, palette.GlyphMetro, palette.GlyphPCB}
 
 	for _, dim := range bufDims {
 		buf := fractal.NewFrameBuffer(dim[0], dim[1], vp)
@@ -2062,31 +2086,34 @@ func TestDirtyFlagsClassification(t *testing.T) {
 
 	// Glyph switch changing subpixel scale (Quad 2x2 -> Mosaic 2x4) requires DirtyView;
 	// Mosaic (2x4) -> Braille (2x4) keeps the same scale (no compute); Braille (2x4) -> Shade (1x1) requires DirtyView.
-	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h); d != DirtyView|DirtyShading|DirtyChrome {
-		t.Fatalf("Quad->Mosaic 'g' dirty = %v, want DirtyView|DirtyShading|DirtyChrome", d)
+	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h); d != DirtyChrome {
+		t.Fatalf("'g' open OverlayGlyphs dirty = %v, want DirtyChrome", d)
 	}
-	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h); d != DirtyShading|DirtyChrome {
-		t.Fatalf("Mosaic->Braille 'g' dirty = %v, want DirtyShading|DirtyChrome", d)
+	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone), w, h); d != DirtyView|DirtyShading|DirtyChrome {
+		t.Fatalf("Quad->Mosaic KeyDown dirty = %v, want DirtyView|DirtyShading|DirtyChrome", d)
 	}
-	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h); d != DirtyView|DirtyShading|DirtyChrome {
-		t.Fatalf("Braille->Shade 'g' dirty = %v, want DirtyView|DirtyShading|DirtyChrome", d)
+	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone), w, h); d != DirtyShading|DirtyChrome {
+		t.Fatalf("Mosaic->Braille KeyDown dirty = %v, want DirtyShading|DirtyChrome", d)
+	}
+	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone), w, h); d != DirtyView|DirtyShading|DirtyChrome {
+		t.Fatalf("Braille->Shade KeyDown dirty = %v, want DirtyView|DirtyShading|DirtyChrome", d)
 	}
 	// Same subpixel scale (Shade 1x1 -> ASCII 1x1 -> ASCIIFine 1x1) needs only DirtyShading|DirtyChrome (no compute).
-	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h); d != DirtyShading|DirtyChrome {
-		t.Fatalf("Shade->ASCII 'g' dirty = %v, want DirtyShading|DirtyChrome", d)
+	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone), w, h); d != DirtyShading|DirtyChrome {
+		t.Fatalf("Shade->ASCII KeyDown dirty = %v, want DirtyShading|DirtyChrome", d)
 	}
-	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h); d != DirtyShading|DirtyChrome {
-		t.Fatalf("ASCII->ASCIIFine 'g' dirty = %v, want DirtyShading|DirtyChrome", d)
+	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone), w, h); d != DirtyShading|DirtyChrome {
+		t.Fatalf("ASCII->ASCIIFine KeyDown dirty = %v, want DirtyShading|DirtyChrome", d)
 	}
 	// ASCIIFine (1x1) -> ASCIIHD (2x4) requires DirtyView.
-	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h); d != DirtyView|DirtyShading|DirtyChrome {
-		t.Fatalf("ASCIIFine->ASCIIHD 'g' dirty = %v, want DirtyView|DirtyShading|DirtyChrome", d)
+	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone), w, h); d != DirtyView|DirtyShading|DirtyChrome {
+		t.Fatalf("ASCIIFine->ASCIIHD KeyDown dirty = %v, want DirtyView|DirtyShading|DirtyChrome", d)
 	}
 
 	// Leaving truecolor (truecolor -> mono -> 16 -> 256) needs only shading+chrome;
 	// entering truecolor on a non-ramp glyph also triggers DirtyView for SS.
-	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h) // ASCIIHD -> Line
-	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "g", tcell.ModNone), w, h) // Line -> Half
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyHome, "", tcell.ModNone), w, h)   // jump to Half
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone), w, h) // close OverlayGlyphs
 	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "m", tcell.ModNone), w, h); d != DirtyShading|DirtyChrome {
 		t.Fatalf("TrueColor->Mono 'm' dirty = %v, want DirtyShading|DirtyChrome", d)
 	}
@@ -3365,7 +3392,7 @@ func TestDeepStartupProbeSeedsAutoColorScale(t *testing.T) {
 		CenterRe:        re,
 		CenterIm:        im,
 		Zoom:            6e12,
-		GlyphMode:       palette.GlyphLine,
+		GlyphMode:       palette.GlyphMetro,
 		HasGlyphMode:    true,
 	})
 	if app.HasAutoColorSeed() {

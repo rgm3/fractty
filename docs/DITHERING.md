@@ -22,7 +22,7 @@ resolution across `mono`, `16-color`, `256-color`, and `truecolor` terminals.
 | `mono` | `ascii` (density ramp) | `bayer` | n/a (plain text) | Teletype-style output with no ANSI color escapes; Bayer dithers `half`/`quad`/`braille` escape gradients (`none` gives a binary silhouette). |
 
 Flags and keys are orthogonal (`--color`, `--glyphs` / `g`/`G`, `--dither` /
-`d`/`D`, `--attrs` / `a`/`A`, `--glow` / `f`/`F`, `--invert` / `i`/`I`, and
+`d`/`D`, `--attrs` / `a`/`A`, `--glow` / `l`/`L`, `--invert` / `i`/`I`, and
 `v`/`V` to reverse palette order). See `fractty.1` or `--help` for exact CLI
 syntax.
 

@@ -88,9 +88,10 @@ type ShadingState struct {
 	PaletteIdx     int
 	ColorMode      palette.ColorMode
 	DitherMode     palette.DitherMode
-	GlyphMode      palette.GlyphMode
-	CustomGlyphs   string
-	UseAttrs       bool
+	GlyphMode       palette.GlyphMode
+	CustomGlyphs    string
+	CustomGlyphMode palette.GlyphMode
+	UseAttrs        bool
 	GlowMode       palette.GlowMode
 	Invert         bool
 	ColorScale     float64
@@ -109,6 +110,7 @@ const (
 	OverlayHelp
 	OverlayBookmarks
 	OverlayPalettes
+	OverlayGlyphs
 )
 
 // ActivityPhase identifies the active background compute stage shown in the
@@ -148,7 +150,9 @@ type ChromeState struct {
 	Selection    SelectionBox
 	Rotating        bool          // true while actively dragging to rotate around the viewport center
 	DraggingDensity bool          // true while actively dragging the palette density slider
-	Activity     ActivityPhase // active background compute stage for the bottom-right spinner
+	DraggingAspect  bool          // true while actively dragging the glyph aspect slider
+	CharAspect      float64       // current character cell W:H aspect ratio
+	Activity        ActivityPhase // active background compute stage for the bottom-right spinner
 	SpinnerFrame int           // braille spinner animation frame index while Activity != ActivityIdle
 }
 
@@ -188,6 +192,7 @@ const (
 	dragBoxSecondary
 	dragRotate
 	dragDensitySlider
+	dragAspectSlider
 )
 
 // dragSession tracks a single active mouse gesture so drag state, anchor
@@ -397,9 +402,9 @@ func (s *State) availableColorModesLocked() []palette.ColorMode {
 	return modes
 }
 
-// availableGlyphModesLocked returns the glyph modes cyclable with g/G,
+// availableGlyphModes returns the glyph modes cyclable in the picker,
 // including any custom [...] ramp or {...} bag configured at startup.
-func (s *State) availableGlyphModesLocked() []palette.GlyphMode {
+func availableGlyphModes(customGlyphs string, customMode palette.GlyphMode) []palette.GlyphMode {
 	modes := []palette.GlyphMode{
 		palette.GlyphHalf,
 		palette.GlyphQuad,
@@ -409,16 +414,26 @@ func (s *State) availableGlyphModesLocked() []palette.GlyphMode {
 		palette.GlyphASCII,
 		palette.GlyphASCIIFine,
 		palette.GlyphASCIIHD,
-		palette.GlyphLine,
+		palette.GlyphMetro,
+		palette.GlyphPCB,
+		palette.GlyphHalftone,
+		palette.GlyphHatch,
+		palette.GlyphBars,
 	}
-	if s.customGlyphs != "" {
-		if s.customGlyphMode == palette.GlyphCustomBag {
+	if customGlyphs != "" {
+		if customMode == palette.GlyphCustomBag {
 			modes = append(modes, palette.GlyphCustomBag)
 		} else {
 			modes = append(modes, palette.GlyphCustom)
 		}
 	}
 	return modes
+}
+
+// availableGlyphModesLocked returns the glyph modes cyclable with g/G,
+// including any custom [...] ramp or {...} bag configured at startup.
+func (s *State) availableGlyphModesLocked() []palette.GlyphMode {
+	return availableGlyphModes(s.customGlyphs, s.customGlyphMode)
 }
 
 // ResetForSize resets the viewport to the aspect-fitted default Mandelbrot bounds
@@ -660,9 +675,10 @@ func (s *State) shadingLocked() ShadingState {
 		PaletteIdx:     s.paletteIdx,
 		ColorMode:      s.caps.ColorMode,
 		DitherMode:     s.ditherMode,
-		GlyphMode:      s.glyphMode,
-		CustomGlyphs:   s.customGlyphs,
-		UseAttrs:       s.useAttrs,
+		GlyphMode:       s.glyphMode,
+		CustomGlyphs:    s.customGlyphs,
+		CustomGlyphMode: s.customGlyphMode,
+		UseAttrs:        s.useAttrs,
 		GlowMode:       s.glowMode,
 		Invert:         s.invert,
 		ColorScale:     s.colorScale,
@@ -695,7 +711,9 @@ func (s *State) chromeLocked(now time.Time) ChromeState {
 		Selection:   s.drag.selectionBox(),
 		Rotating:        s.drag.mode == dragRotate,
 		DraggingDensity: s.drag.mode == dragDensitySlider,
-		Activity:    s.activity,
+		DraggingAspect:  s.drag.mode == dragAspectSlider,
+		CharAspect:      s.charAspect,
+		Activity:        s.activity,
 	}
 }
 
