@@ -392,23 +392,11 @@ func (m *MosaicSet) FitMosaicTrueColor(pixels [64][3]float64, termBG palette.RGB
 	// Always include space (index 0) as the flat baseline, plus popcount shortlist.
 	cands, nCands := m.shortlist(cellBits)
 
-	var termBGLin [3]float64
-	if preserveDefaultBG {
-		termBGLin = palette.ColorLinearRGB(color.Default, termBG)
-	}
-
 	// Score = sum_k ||C_k - P_k||^2 - sum_k ||P_k||^2
 	// For a binary mask with optimal region means B (on BGCount) and F (on FGCount),
 	// that reduces exactly to -(BGCount*||B||^2 + FGCount*||F||^2).
-	bestCh := " "
-	bestB := meanAll
-	bestF := meanAll
-	bestScore := -64.0 * (meanAll[0]*meanAll[0] + meanAll[1]*meanAll[1] + meanAll[2]*meanAll[2])
-	bestBGDist := math.MaxFloat64
-	if preserveDefaultBG {
-		dr, dg, db := meanAll[0]-termBGLin[0], meanAll[1]-termBGLin[1], meanAll[2]-termBGLin[2]
-		bestBGDist = dr*dr + dg*dg + db*db
-	}
+	flatScore := -64.0 * (meanAll[0]*meanAll[0] + meanAll[1]*meanAll[1] + meanAll[2]*meanAll[2])
+	best := newTrueColorBest(" ", meanAll, meanAll, flatScore, termBG, preserveDefaultBG)
 
 	for ci := range nCands {
 		sym := m.Symbols[cands[ci]]
@@ -432,37 +420,10 @@ func (m *MosaicSet) FitMosaicTrueColor(pixels [64][3]float64, termBG palette.RGB
 		score := -(float64(sym.BGCount)*(bCol[0]*bCol[0]+bCol[1]*bCol[1]+bCol[2]*bCol[2]) +
 			float64(sym.FGCount)*(fCol[0]*fCol[0]+fCol[1]*fCol[1]+fCol[2]*fCol[2]))
 
-		better := score < bestScore-1e-12
-		bgDist := 0.0
-		if preserveDefaultBG {
-			dr, dg, db := bCol[0]-termBGLin[0], bCol[1]-termBGLin[1], bCol[2]-termBGLin[2]
-			bgDist = dr*dr + dg*dg + db*db
-			if !better && score <= bestScore+1e-12 && bgDist < bestBGDist-1e-12 {
-				better = true
-			}
-		}
-		if better {
-			bestScore = score
-			bestCh = sym.Ch
-			bestB = bCol
-			bestF = fCol
-			bestBGDist = bgDist
-		}
+		best.consider(sym.Ch, bCol, fCol, score)
 	}
 
-	br, bg, bb := linToSRGB(bestB[0]), linToSRGB(bestB[1]), linToSRGB(bestB[2])
-	fr, fg, fb := linToSRGB(bestF[0]), linToSRGB(bestF[1]), linToSRGB(bestF[2])
-	if br == fr && bg == fg && bb == fb {
-		bestCh = " "
-	}
-	bgColor := color.NewRGBColor(br, bg, bb)
-	if preserveDefaultBG {
-		dr, dg, db := br-termBG.R, bg-termBG.G, bb-termBG.B
-		if dr >= -1 && dr <= 1 && dg >= -1 && dg <= 1 && db >= -1 && db <= 1 {
-			bgColor = color.Default
-		}
-	}
-	return bestCh, bgColor, color.NewRGBColor(fr, fg, fb)
+	return best.finalize(true)
 }
 
 // FitMosaicColor chooses the (glyph, bg, fg) combination from m and pairs

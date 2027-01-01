@@ -584,6 +584,78 @@ func clampRange(v, lo, hi float64) float64 {
 	return v
 }
 
+// trueColorBest tracks the winning (ch, bg, fg) candidate during truecolor
+// cell fitting, applying an epsilon tie-breaker toward termBG when
+// preserveDefaultBG is enabled.
+type trueColorBest struct {
+	ch                string
+	b, f              [3]float64
+	score             float64
+	bgDist            float64
+	termBG            palette.RGB
+	termBGLin         [3]float64
+	preserveDefaultBG bool
+}
+
+func linDist2(a, b [3]float64) float64 {
+	dr, dg, db := a[0]-b[0], a[1]-b[1], a[2]-b[2]
+	return dr*dr + dg*dg + db*db
+}
+
+func newTrueColorBest(ch string, b, f [3]float64, score float64, termBG palette.RGB, preserveDefaultBG bool) trueColorBest {
+	tb := trueColorBest{
+		ch:                ch,
+		b:                 b,
+		f:                 f,
+		score:             score,
+		bgDist:            math.MaxFloat64,
+		termBG:            termBG,
+		preserveDefaultBG: preserveDefaultBG,
+	}
+	if preserveDefaultBG {
+		tb.termBGLin = palette.ColorLinearRGB(color.Default, termBG)
+		tb.bgDist = linDist2(b, tb.termBGLin)
+	}
+	return tb
+}
+
+func (tb *trueColorBest) consider(ch string, b, f [3]float64, score float64) {
+	better := score < tb.score-1e-12
+	bgDist := 0.0
+	if tb.preserveDefaultBG {
+		bgDist = linDist2(b, tb.termBGLin)
+		if !better && score <= tb.score+1e-12 && bgDist < tb.bgDist-1e-12 {
+			better = true
+		}
+	}
+	if better {
+		tb.score = score
+		tb.ch = ch
+		tb.b = b
+		tb.f = f
+		tb.bgDist = bgDist
+	}
+}
+
+func (tb *trueColorBest) finalize(collapseSpace bool) (string, color.Color, color.Color) {
+	br, bg, bb := linToSRGB(tb.b[0]), linToSRGB(tb.b[1]), linToSRGB(tb.b[2])
+	fr, fg, fb := linToSRGB(tb.f[0]), linToSRGB(tb.f[1]), linToSRGB(tb.f[2])
+	ch := tb.ch
+	if collapseSpace && br == fr && bg == fg && bb == fb {
+		ch = " "
+	}
+	bgColor := color.NewRGBColor(br, bg, bb)
+	if tb.preserveDefaultBG {
+		dr := br - tb.termBG.R
+		dg := bg - tb.termBG.G
+		db := bb - tb.termBG.B
+		if dr >= -1 && dr <= 1 && dg >= -1 && dg <= 1 && db >= -1 && db <= 1 {
+			bgColor = color.Default
+		}
+	}
+	return ch, bgColor, color.NewRGBColor(fr, fg, fb)
+}
+
 // FitTrueColor chooses the (glyph, bg, fg) combination from b that minimizes
 // squared linear-RGB error against the 8 subpixel targets targetLin, solving
 // per-glyph optimal (bg, fg) colors constrained to the cell's per-channel
@@ -617,28 +689,11 @@ func (b *GlyphBag) FitTrueColor(targetLin [8][3]float64, termBG palette.RGB, pre
 	// For a uniform-mask glyph with B = F = meanT, that simplifies to -8 * ||meanT||^2.
 	flatScore := -8.0 * (meanT[0]*meanT[0] + meanT[1]*meanT[1] + meanT[2]*meanT[2])
 
-	bestCh := b.Glyphs[0].Ch
-	bestB := meanT
-	bestF := meanT
-	bestScore := math.MaxFloat64
-	var termBGLin [3]float64
-	if preserveDefaultBG {
-		termBGLin = palette.ColorLinearRGB(color.Default, termBG)
-	}
-	bestBGDist := math.MaxFloat64
+	best := newTrueColorBest(b.Glyphs[0].Ch, meanT, meanT, math.MaxFloat64, termBG, preserveDefaultBG)
 
 	for _, g := range b.Glyphs {
 		if g.InvDet == 0 {
-			if flatScore < bestScore-1e-12 {
-				bestScore = flatScore
-				bestCh = g.Ch
-				bestB = meanT
-				bestF = meanT
-				if preserveDefaultBG {
-					dr, dg, db := meanT[0]-termBGLin[0], meanT[1]-termBGLin[1], meanT[2]-termBGLin[2]
-					bestBGDist = dr*dr + dg*dg + db*db
-				}
-			}
+			best.consider(g.Ch, meanT, meanT, flatScore)
 			continue
 		}
 		m := g.Mask
@@ -670,38 +725,8 @@ func (b *GlyphBag) FitTrueColor(targetLin [8][3]float64, termBG palette.RGB, pre
 			fCol[ch] = fv
 			score += a*bv*bv + 2.0*bTerm*bv*fv + c*fv*fv - 2.0*(bv*s0c+fv*s1c)
 		}
-		better := score < bestScore-1e-12
-		bgDist := 0.0
-		if preserveDefaultBG {
-			dr, dg, db := bCol[0]-termBGLin[0], bCol[1]-termBGLin[1], bCol[2]-termBGLin[2]
-			bgDist = dr*dr + dg*dg + db*db
-			if !better && score <= bestScore+1e-12 && bgDist < bestBGDist-1e-12 {
-				better = true
-			}
-		}
-		if better {
-			bestScore = score
-			bestCh = g.Ch
-			bestB = bCol
-			bestF = fCol
-			bestBGDist = bgDist
-		}
+		best.consider(g.Ch, bCol, fCol, score)
 	}
 
-	br, bg, bb := linToSRGB(bestB[0]), linToSRGB(bestB[1]), linToSRGB(bestB[2])
-	fr, fg, fb := linToSRGB(bestF[0]), linToSRGB(bestF[1]), linToSRGB(bestF[2])
-	if br == fr && bg == fg && bb == fb && b.Glyphs[0].Ch == " " {
-		bestCh = " "
-	}
-	bgColor := color.NewRGBColor(br, bg, bb)
-	if preserveDefaultBG {
-		dr := br - termBG.R
-		dg := bg - termBG.G
-		db := bb - termBG.B
-		if dr >= -1 && dr <= 1 && dg >= -1 && dg <= 1 && db >= -1 && db <= 1 {
-			bgColor = color.Default
-		}
-	}
-	fgColor := color.NewRGBColor(fr, fg, fb)
-	return bestCh, bgColor, fgColor
+	return best.finalize(b.Glyphs[0].Ch == " ")
 }
