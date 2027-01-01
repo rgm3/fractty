@@ -278,6 +278,25 @@ func (s ShadingState) palette() palette.Palette {
 		WithScheme(s.ColorScheme)
 }
 
+// supportsSmoothDiscrete reports whether the active color mode and palette
+// support toggling between discrete stops and wide-stop smooth plateaus.
+func (s ShadingState) supportsSmoothDiscrete() bool {
+	return (s.ColorMode == palette.ModeTrueColor || s.ColorMode == palette.Mode256) &&
+		s.palette().SupportsSmoothDiscrete()
+}
+
+// supportsAttrs reports whether the active color and glyph mode use SGR
+// dim/bold text attributes during rendering.
+func (s ShadingState) supportsAttrs() bool {
+	if s.GlyphMode.IsRamp() && s.wideRamp() == 1 {
+		return true
+	}
+	if s.GlyphMode == palette.GlyphMetro || s.GlyphMode == palette.GlyphPCB || s.GlyphMode == palette.GlyphMosaic {
+		return true
+	}
+	return s.ColorMode == palette.ModeMono && s.DitherMode == palette.DitherBayer
+}
+
 // supportsGlow reports whether the active color and glyph mode support subtle
 // tinted cell backgrounds (256-color and truecolor ramps, Braille, and line,
 // excluding indexed/discrete shade blocks which already fill bg with palette
@@ -289,7 +308,7 @@ func (s ShadingState) supportsGlow() bool {
 	if s.GlyphMode == palette.GlyphShade && (s.ColorMode == palette.Mode256 || s.palette().IsDiscrete()) {
 		return false
 	}
-	return s.GlyphMode == palette.GlyphBraille || s.GlyphMode == palette.GlyphLine || s.GlyphMode.IsRamp()
+	return s.GlyphMode == palette.GlyphBraille || s.GlyphMode == palette.GlyphMetro || s.GlyphMode == palette.GlyphPCB || s.GlyphMode.IsRamp()
 }
 
 // effectiveGlow resolves GlowAuto/GlowOn/GlowOff for the active mode.
@@ -306,7 +325,7 @@ func (s ShadingState) effectiveGlow(cellWidth int) bool {
 		return s.ColorMode == palette.ModeTrueColor &&
 			(s.GlyphMode == palette.GlyphASCIIFine ||
 				s.GlyphMode == palette.GlyphBraille ||
-				(s.GlyphMode == palette.GlyphLine && s.ColorScheme != palette.SchemeLight) ||
+				((s.GlyphMode == palette.GlyphMetro || s.GlyphMode == palette.GlyphPCB) && s.ColorScheme != palette.SchemeLight) ||
 				(s.GlyphMode == palette.GlyphCustom && cellWidth > 1))
 	}
 }
@@ -661,6 +680,29 @@ func renderFractalLayerCellsDirty(s tcell.Screen, layer *fractalLayer, buf *frac
 	return renderFractalCellsDirty(captureSink{s: s, layer: layer}, buf, shading, layer, dirtyBlocks, dirtyW, dirtyH)
 }
 
+// glowBGColor returns a subtle tinted cell background for fg, reducing the
+// tint when the cell uses SGR Dim so dimmed glyphs stay legible over their
+// glow box. On 256-color dark terminals (whose lowest non-zero cube step is
+// ~37% brightness), dimmed cells drop the background tint to color.Default so
+// dimmed foregrounds never sink into the background.
+func glowBGColor(fg color.Color, shading ShadingState, darkScale, lightStrength float64, isDim bool) color.Color {
+	if isDim && shading.ColorMode == palette.Mode256 && shading.ColorScheme != palette.SchemeLight {
+		return color.Default
+	}
+	if shading.ColorScheme == palette.SchemeLight {
+		strength := lightStrength
+		if isDim {
+			strength *= 0.55
+		}
+		return palette.PastelBGColor(fg, shading.Background, strength, shading.ColorMode)
+	}
+	alpha := fineDimBGForMode(shading.ColorMode, shading.ColorScheme) * darkScale
+	if isDim {
+		alpha *= 0.52
+	}
+	return palette.DimmedBGColor(fg, shading.Background, alpha, shading.ColorMode)
+}
+
 func fineDimBGForMode(mode palette.ColorMode, scheme palette.ColorScheme) float64 {
 	if mode == palette.Mode256 {
 		// The xterm-256 6x6x6 color cube's first non-zero stop is 95 (~37%),
@@ -906,14 +948,10 @@ func renderFractalCellsDirty(s cellSink, buf *fractal.FrameBuffer, shading Shadi
 						putMosaicCell(s, buf, x, row, x0, x1, y0, y1, y2, y3, layer.monoOffX, layer.monoOffY, mLo, mInv, pal, shading, effScale, layer.monoLo, layer.monoHi, glyph.DefaultASCII8x8Set, mosaicFillASCII, nil, nil)
 					}
 				}
-			case palette.GlyphLine:
-				for row := cy0; row <= cy1; row++ {
-					y0, y1, y2, y3 := row*4, row*4+1, row*4+2, row*4+3
-					for x := cx0; x <= cx1; x++ {
-						x0, x1 := x*2, x*2+1
-						putLineCell(s, buf, x, row, x0, x1, y0, y1, y2, y3, layer.monoOffX, layer.monoOffY, pal, shading, effScale, layer.monoLo, layer.monoHi)
-					}
-				}
+			case palette.GlyphMetro:
+				presentMetroGridRect(s, buf, sw, sh, cx0, cx1, cy0, cy1, layer.monoOffX, layer.monoOffY, pal, shading, effScale, layer.monoLo, layer.monoHi)
+			case palette.GlyphPCB:
+				presentPCBGridRect(s, buf, sw, sh, cx0, cx1, cy0, cy1, layer.monoOffX, layer.monoOffY, pal, shading, effScale, layer.monoLo, layer.monoHi)
 			case palette.GlyphCustomBag:
 				for row := cy0; row <= cy1; row++ {
 					y0, y1, y2, y3 := row*4, row*4+1, row*4+2, row*4+3
@@ -1012,6 +1050,12 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 			ramp = palette.DefaultShadeRamp
 		case palette.GlyphASCIIFine:
 			ramp = palette.DefaultASCIIFineRamp
+		case palette.GlyphHalftone:
+			ramp = palette.DefaultHalftoneRamp
+		case palette.GlyphHatch:
+			ramp = palette.DefaultHatchRamp
+		case palette.GlyphBars:
+			ramp = palette.DefaultBarsRamp
 		case palette.GlyphCustom:
 			if shading.CustomGlyphs != "" {
 				ramp, cellWidth = palette.SplitRamp(shading.CustomGlyphs)
@@ -1124,7 +1168,7 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 					putRampCell(x, row, " ", st)
 					continue
 				} else if isDimBG {
-					bg = palette.DimmedBGColor(fg, shading.Background, fineDimBG, shading.ColorMode)
+					bg = glowBGColor(fg, shading, 1.0, fineDimBG, attr == palette.AttrDim)
 				}
 				if ch == " " {
 					putRampCell(x, row, ch, st.Background(bg))
@@ -1169,19 +1213,10 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 				putMosaicCell(s, buf, x, row, x0, x1, y0, y1, y2, y3, offX, offY, mLo, mInv, pal, shading, effScale, monoLo, monoHi, glyph.DefaultASCII8x8Set, mosaicFillASCII, preQ, preLin)
 			}
 		}
-	case shading.GlyphMode == palette.GlyphLine:
-		subW, subH := sw*2, sh*4
-		for row := range sh {
-			y0 := ((row*4 + 0) * buf.H) / subH
-			y1 := ((row*4 + 1) * buf.H) / subH
-			y2 := ((row*4 + 2) * buf.H) / subH
-			y3 := ((row*4 + 3) * buf.H) / subH
-			for x := range sw {
-				x0 := ((x*2 + 0) * buf.W) / subW
-				x1 := ((x*2 + 1) * buf.W) / subW
-				putLineCell(s, buf, x, row, x0, x1, y0, y1, y2, y3, offX, offY, pal, shading, effScale, monoLo, monoHi)
-			}
-		}
+	case shading.GlyphMode == palette.GlyphMetro:
+		presentMetroGrid(s, buf, sw, sh, offX, offY, pal, shading, effScale, monoLo, monoHi)
+	case shading.GlyphMode == palette.GlyphPCB:
+		presentPCBGrid(s, buf, sw, sh, offX, offY, pal, shading, effScale, monoLo, monoHi)
 	case shading.GlyphMode.IsBag():
 		bag := shading.activeGlyphBag()
 		subW, subH := sw*2, sh*4

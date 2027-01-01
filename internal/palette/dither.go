@@ -28,7 +28,11 @@ const (
 	GlyphASCII                      // 16-char airy 7-bit density ramp: 1x1 per cell
 	GlyphASCIIFine                  // 55-char isotropic 7-bit density ramp: 1x1 per cell
 	GlyphASCIIHD                    // shape-matched ASCII bag: 2x4 subpixels upsampled to 8x8
-	GlyphLine                       // box-drawing & line-art: 2x4 subpixels upsampled to 8x8
+	GlyphMetro                      // rounded transit-map rails & stations: 2x4 subpixels upsampled to 8x8
+	GlyphPCB                        // sharp PCB traces, vias & solder pads: 2x4 subpixels upsampled to 8x8
+	GlyphHalftone                   // concentric halftone circle/bubble ramp: 1x1 per cell
+	GlyphHatch                      // diagonal crosshatch engraving ramp: 1x1 per cell
+	GlyphBars                       // lower-block elevation/bar-meter ramp: 1x1 per cell
 	GlyphCustom                     // user-supplied ordered set ("[...]") : 1x1 per cell
 	GlyphCustomBag                  // user-supplied unordered set ("{...}"): 2x4 subpixels per cell
 	glyphModeCount
@@ -46,6 +50,16 @@ var DefaultASCIIRamp = mustSplitRamp(" .,:-~=+*rneoO%@")
 // ramp tuned for modern sans-serif monospace fonts (no slashes, brackets, or
 // top-of-cell quotes that introduce directional or baseline-jump artifacts).
 var DefaultASCIIFineRamp = mustSplitRamp(" .,:;i!+*?rctxvunsoezajkdbpqhgmw0OQCLJUY2345698&%$MW#B@")
+
+// DefaultHalftoneRamp is a 7-stop concentric halftone circle/bubble density ramp.
+var DefaultHalftoneRamp = mustSplitRamp(" ·•◦○◎●")
+
+// DefaultHatchRamp is an 8-stop box-drawing crosshatch/engraving density ramp.
+var DefaultHatchRamp = mustSplitRamp(" ·╱╲┼╳╋╬")
+
+// DefaultBarsRamp is an 8-stop lower-block elevation/scanline bar ramp
+// (omitting the full block '█' so dense bands keep crisp scanline gaps).
+var DefaultBarsRamp = mustSplitRamp(" ▁▂▃▄▅▆▇")
 
 func mustSplitRamp(s string) []string {
 	glyphs, _ := SplitRamp(s)
@@ -92,7 +106,8 @@ func GlyphCount() int {
 
 // IsRamp reports whether g renders a single character per cell from an ordered density ramp.
 func (g GlyphMode) IsRamp() bool {
-	return g == GlyphShade || g == GlyphASCII || g == GlyphASCIIFine || g == GlyphCustom
+	return g == GlyphShade || g == GlyphASCII || g == GlyphASCIIFine ||
+		g == GlyphHalftone || g == GlyphHatch || g == GlyphBars || g == GlyphCustom
 }
 
 // IsBag reports whether g fits each 2x4 subpixel cell against an unordered bag
@@ -106,9 +121,9 @@ func (g GlyphMode) SubpixelScale() (int, int) {
 	switch g {
 	case GlyphQuad:
 		return 2, 2
-	case GlyphMosaic, GlyphBraille, GlyphASCIIHD, GlyphLine, GlyphCustomBag:
+	case GlyphMosaic, GlyphBraille, GlyphASCIIHD, GlyphMetro, GlyphPCB, GlyphCustomBag:
 		return 2, 4
-	case GlyphShade, GlyphASCII, GlyphASCIIFine, GlyphCustom:
+	case GlyphShade, GlyphASCII, GlyphASCIIFine, GlyphHalftone, GlyphHatch, GlyphBars, GlyphCustom:
 		return 1, 1
 	default:
 		return 1, 2
@@ -137,8 +152,16 @@ func (g GlyphMode) String() string {
 		return "ascii-fine"
 	case GlyphASCIIHD:
 		return "ascii-hd"
-	case GlyphLine:
-		return "line"
+	case GlyphMetro:
+		return "metro"
+	case GlyphPCB:
+		return "pcb"
+	case GlyphHalftone:
+		return "halftone"
+	case GlyphHatch:
+		return "hatch"
+	case GlyphBars:
+		return "bars"
 	case GlyphCustom:
 		return "custom"
 	case GlyphCustomBag:
@@ -165,8 +188,16 @@ func (g GlyphMode) Description() string {
 		return "ascii-fine (55-char ramp)"
 	case GlyphASCIIHD:
 		return "ascii-hd (shape-matched)"
-	case GlyphLine:
-		return "line (box drawing)"
+	case GlyphMetro:
+		return "metro (transit map)"
+	case GlyphPCB:
+		return "pcb (circuit board)"
+	case GlyphHalftone:
+		return "halftone (bubbles)"
+	case GlyphHatch:
+		return "hatch (crosshatch)"
+	case GlyphBars:
+		return "bars (elevation meter)"
 	case GlyphCustom:
 		return "custom (ordered set)"
 	case GlyphCustomBag:
@@ -278,10 +309,18 @@ func ParseGlyphMode(val string) (mode GlyphMode, custom []string, isAuto bool, e
 		return GlyphASCIIFine, nil, false, nil
 	case "ascii-hd", "hd", "ascii-fit", "fit", "art", "ascii-art":
 		return GlyphASCIIHD, nil, false, nil
-	case "line", "lines", "box", "box-drawing", "wire", "wireframe":
-		return GlyphLine, nil, false, nil
+	case "metro", "transit":
+		return GlyphMetro, nil, false, nil
+	case "pcb":
+		return GlyphPCB, nil, false, nil
+	case "halftone", "bubbles", "bubble", "circles":
+		return GlyphHalftone, nil, false, nil
+	case "hatch", "crosshatch", "engraving":
+		return GlyphHatch, nil, false, nil
+	case "bars", "bar", "meter":
+		return GlyphBars, nil, false, nil
 	default:
-		return GlyphHalf, nil, false, fmt.Errorf("unknown --glyphs %q (available: auto, half, quad, mosaic, braille, shade, ascii, ascii-fine, ascii-hd, line, \"[...]\", or \"{...}\")", val)
+		return GlyphHalf, nil, false, fmt.Errorf("unknown --glyphs %q (available: auto, half, quad, mosaic, braille, shade, ascii, ascii-fine, ascii-hd, metro, pcb, halftone, hatch, bars, \"[...]\", or \"{...}\")", val)
 	}
 }
 

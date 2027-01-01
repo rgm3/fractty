@@ -63,7 +63,7 @@ func TestModeMatrix(t *testing.T) {
 		{"ascii", palette.GlyphASCII, ""},
 		{"ascii-fine", palette.GlyphASCIIFine, ""},
 		{"ascii-hd", palette.GlyphASCIIHD, ""},
-		{"line", palette.GlyphLine, ""},
+		{"metro", palette.GlyphMetro, ""},
 		{"custom-1col", palette.GlyphCustom, " .:*@"},
 		{"custom-wide", palette.GlyphCustom, "🌑🌒🌓🌔🌕"},
 		{"custom-bag", palette.GlyphCustomBag, " .:-=/\\#@"},
@@ -186,9 +186,9 @@ func TestModeMatrix(t *testing.T) {
 							}
 
 							// Invert=false vs Invert=true must produce a visible difference
-							// (except GlyphLine, which renders foreground-only contours over
-							// transparent background and intentionally leaves polarity unchanged).
-							if gc.mode != palette.GlyphLine {
+							// (except GlyphMetro/GlyphPCB, which render foreground-only contours over
+							// transparent background and intentionally leave polarity unchanged).
+							if gc.mode != palette.GlyphMetro && gc.mode != palette.GlyphPCB {
 								diffs := 0
 								for y := range sh {
 									for x := range sw {
