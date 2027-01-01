@@ -472,7 +472,7 @@ var helpEntries = []helpEntry{
 	{key: "Box zoom", desc: "Right drag or Alt/Ctrl/Cmd+Left drag"},
 	{key: "Wheel", desc: "Zoom (Alt/Cmd: density, Alt+mid: auto)"},
 	{key: "---", desc: ""},
-	{key: "Help / Quit", desc: "? / h (toggle)  q / Ctrl+C / Esc"},
+	{key: "Help / Quit", desc: "? / h (toggle)  q / Ctrl+C"},
 }
 
 func centeredScrollWindow(selected, total, visible int) (start, end int) {

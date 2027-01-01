@@ -3339,9 +3339,9 @@ func TestEscapeCancelsActiveBoxZoomDragWithoutQuitting(t *testing.T) {
 		t.Fatal("expected cancelled box drag to leave viewport untouched")
 	}
 
-	// Pressing Esc when idle still quits.
-	if _, quit := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone), w, h); !quit {
-		t.Fatal("expected Esc with no active drag or overlay to quit")
+	// Pressing Esc when idle is a safe no-op (so split CSI replies over SSH cannot exit).
+	if _, quit := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone), w, h); quit {
+		t.Fatal("expected Esc with no active drag or overlay not to quit")
 	}
 }
 

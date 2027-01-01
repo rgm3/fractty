@@ -53,7 +53,7 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 			s.swallowMouseRelease = true
 			return DirtyChrome, false
 		}
-		return DirtyNone, true
+		return DirtyNone, false
 	case tcell.KeyRune:
 		if ev.Modifiers()&tcell.ModCtrl != 0 {
 			return DirtyNone, false
