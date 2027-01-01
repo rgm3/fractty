@@ -79,6 +79,20 @@ func TestParseFlags(t *testing.T) {
 		t.Fatalf("expected ErrHelp, got %v", err)
 	}
 
+	// --palette list / --bookmark list
+	lpOpts, err := ParseFlags([]string{"--palette", "list"}, &stderr)
+	if err != nil || !lpOpts.ListPalettes || lpOpts.ListBookmarks {
+		t.Fatalf("--palette list: opts=%+v err=%v", lpOpts, err)
+	}
+	lbOpts, err := ParseFlags([]string{"--bookmark", "LIST"}, &stderr)
+	if err != nil || !lbOpts.ListBookmarks || lbOpts.ListPalettes {
+		t.Fatalf("--bookmark LIST: opts=%+v err=%v", lbOpts, err)
+	}
+	bothOpts, err := ParseFlags([]string{"--palette", "list", "--bookmark", "list"}, &stderr)
+	if err != nil || !bothOpts.ListPalettes || !bothOpts.ListBookmarks {
+		t.Fatalf("--palette list --bookmark list: opts=%+v err=%v", bothOpts, err)
+	}
+
 	// Unknown bookmark returns error
 	if _, err := ParseFlags([]string{"--bookmark", "nope"}, &stderr); err == nil {
 		t.Fatalf("expected error on unknown bookmark")

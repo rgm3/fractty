@@ -39,30 +39,26 @@ fractty - interactive Mandelbrot set explorer in your terminal
 Usage: fractty [options]
 
 Options:
-  --color <mode>       Color mode: auto, mono, 16, 256, or truecolor (default "auto")
-  --dither <mode>      Dithering for mono/16/256-color: auto, none, bayer (default "auto")
-  --glyphs <mode>      Glyphs: auto, half, quad, mosaic, braille, shade, ascii, ascii-fine, ascii-hd,
-                       line, "[...]" (ordered set), or "{...}" (unordered set) (default "auto")
-  --attrs <mode>       SGR attributes (dim/bold): auto, on, off (default "auto")
-  --glow <mode>        Tinted cell backgrounds (ramps/braille): auto, on, off (default "auto")
-  --invert             Invert ramp density or set interior/edge polarity
-  --palette <name>     Initial color palette (default: random)
-                       Ocean, Fire, Twilight, Emerald, Spectrum, Grayscale, Aurora, Sunset, ANSI16,
-                       GameBoy, CGA, AmberCRT, GreenCRT, C64, PICO8, Viridis, Inferno, Plasma
-  --center <re,im>     Center coordinate (e.g. --center -0.088,0.654)
-  --zoom <factor>      Zoom magnification relative to default view (e.g. --zoom 1e4)
-  --rotate <deg>       Clockwise rotation in degrees (e.g. --rotate 45)
-  --bookmark <name>    Jump to a built-in location
-                       overview, seahorse, elephant, triple-spiral, seahorse-deep, minibrot,
-                       dendrite, feigenbaum, spiral, needle-chasm
-  --iter <n>           Fix max iterations (10..100000) instead of auto-tuning
-  --aspect <ratio>     Cell width:height ratio (0.25..1.00, default 0.50; 0.60 for line printers)
-  --bg <RRGGBB>        Terminal background for edge blending & dark/light scheme (default: auto-detect; e.g. 282828)
-  --print [WxH]        Render one frame and exit, optionally at WxH cells (e.g. 80x23)
-  --version            Print version information and exit
-  --help, -h           Show this help message and exit
+  --color <mode>     auto|mono|16|256|truecolor (default: auto)
+  --dither <mode>    auto|none|bayer dithering for <=256 colors
+  --glyphs <mode>    auto, half, quad, mosaic, braille, shade, ascii,
+                     ascii-fine, ascii-hd, line, "[...]", "{...}"
+  --attrs <mode>     Dim/bold SGR attributes: auto|on|off
+  --glow <mode>      Tinted cell backgrounds: auto|on|off
+  --invert           Invert ramp density or interior/edge polarity
+  --palette <name>   Initial palette (default: random; "list" to show)
+  --center <re,im>   Center coordinate (e.g. -0.088,0.654)
+  --zoom <factor>    Zoom magnification (e.g. 1e4)
+  --rotate <deg>     Clockwise rotation in degrees (e.g. 45)
+  --bookmark <name>  Jump to a built-in location ("list" to show)
+  --iter <n>         Fix max iterations (10..100000)
+  --aspect <ratio>   Cell width:height ratio (0.25..1.00; default 0.50)
+  --bg <RRGGBB>      Terminal background color (default: auto-detect)
+  --print [WxH]      Render one frame (e.g. 80x23)
+  --version          Print version information
+  --help, -h         Show this help message
 
-Press '?' or 'h' inside fractty for interactive keyboard and mouse controls.
+Press '?' or 'h' inside fractty for keyboard and mouse controls.
 ```
 
 ```sh

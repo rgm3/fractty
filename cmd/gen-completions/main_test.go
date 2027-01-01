@@ -74,6 +74,7 @@ func TestGeneratedCompletionsMatchCLI(t *testing.T) {
 		palette.Names()...,
 	)
 	requiredValues = append(requiredValues,
+		"list",
 		"auto", "mono", "16", "256", "truecolor",
 		"none", "bayer",
 		"half", "quad", "mosaic", "braille", "shade", "ascii", "ascii-fine", "ascii-hd", "line",

@@ -31,5 +31,5 @@ Desktop.ini
 /dist/
 /build/
 
-# Private project notes
-NOTES.md
+# Local scratch directory for temporary generated artifacts and WIP notes
+/work/

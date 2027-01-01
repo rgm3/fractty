@@ -41,6 +41,17 @@ func main() {
 		fmt.Printf("fractty %s (commit %s, built %s)\n", version, commit, date)
 		return
 	}
+	if opts.ListPalettes || opts.ListBookmarks {
+		if opts.ListPalettes {
+			fmt.Println(strings.Join(palette.Names(), "\n"))
+		}
+		if opts.ListBookmarks {
+			for _, b := range config.BuiltinBookmarks {
+				fmt.Printf("%-15s %s\n", b.Name, b.Desc)
+			}
+		}
+		return
+	}
 
 	stdoutFD := int(os.Stdout.Fd())
 	stdoutIsTTY := term.IsTerminal(stdoutFD)

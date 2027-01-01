@@ -137,6 +137,8 @@ type Options struct {
 	Width           int                 // cell width for --print
 	Height          int                 // cell height for --print
 	ShowVersion     bool
+	ListPalettes    bool
+	ListBookmarks   bool
 }
 
 // optionalPrintFlag implements flag.Value as a boolean-capable flag that also
@@ -172,29 +174,6 @@ func (f *optionalPrintFlag) Set(s string) error {
 
 // normalizePrintFlag rewrites "--print WxH" to "--print=WxH" so standard
 // flag parsing treats the optional dimension as the flag value.
-func writeWrappedList(w io.Writer, items []string, indent string, width int) {
-	line := indent
-	for i, item := range items {
-		tok := item
-		if i < len(items)-1 {
-			tok += ","
-		}
-		if line == indent {
-			line += tok
-			continue
-		}
-		if len(line)+1+len(tok) > width {
-			fmt.Fprintln(w, line)
-			line = indent + tok
-		} else {
-			line += " " + tok
-		}
-	}
-	if line != indent {
-		fmt.Fprintln(w, line)
-	}
-}
-
 func normalizePrintFlag(args []string) []string {
 	out := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
@@ -244,27 +223,25 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 		fmt.Fprintf(stderr, "fractty - interactive Mandelbrot set explorer in your terminal\n\n")
 		fmt.Fprintf(stderr, "Usage: fractty [options]\n\n")
 		fmt.Fprintf(stderr, "Options:\n")
-		fmt.Fprintf(stderr, "  --color <mode>       Color mode: auto, mono, 16, 256, or truecolor (default \"auto\")\n")
-		fmt.Fprintf(stderr, "  --dither <mode>      Dithering for mono/16/256-color: auto, none, bayer (default \"auto\")\n")
-		fmt.Fprintf(stderr, "  --glyphs <mode>      Glyphs: auto, half, quad, mosaic, braille, shade, ascii, ascii-fine, ascii-hd,\n")
-		fmt.Fprintf(stderr, "                       line, \"[...]\" (ordered set), or \"{...}\" (unordered set) (default \"auto\")\n")
-		fmt.Fprintf(stderr, "  --attrs <mode>       SGR attributes (dim/bold): auto, on, off (default \"auto\")\n")
-		fmt.Fprintf(stderr, "  --glow <mode>        Tinted cell backgrounds (ramps/braille): auto, on, off (default \"auto\")\n")
-		fmt.Fprintf(stderr, "  --invert             Invert ramp density or set interior/edge polarity\n")
-		fmt.Fprintf(stderr, "  --palette <name>     Initial color palette (default: random)\n")
-		writeWrappedList(stderr, palette.Names(), "                       ", 100)
-		fmt.Fprintf(stderr, "  --center <re,im>     Center coordinate (e.g. --center -0.088,0.654)\n")
-		fmt.Fprintf(stderr, "  --zoom <factor>      Zoom magnification relative to default view (e.g. --zoom 1e4)\n")
-		fmt.Fprintf(stderr, "  --rotate <deg>       Clockwise rotation in degrees (e.g. --rotate 45)\n")
-		fmt.Fprintf(stderr, "  --bookmark <name>    Jump to a built-in location\n")
-		writeWrappedList(stderr, BookmarkNames(), "                       ", 100)
-		fmt.Fprintf(stderr, "  --iter <n>           Fix max iterations (%d..%d) instead of auto-tuning\n", fractal.MinManualIter, fractal.MaxMaxIter)
-		fmt.Fprintf(stderr, "  --aspect <ratio>     Cell width:height ratio (%.2f..%.2f, default %.2f; 0.60 for line printers)\n", fractal.MinCharAspect, fractal.MaxCharAspect, fractal.DefaultCharAspect)
-		fmt.Fprintf(stderr, "  --bg <RRGGBB>        Terminal background for edge blending & dark/light scheme (default: auto-detect; e.g. 282828)\n")
-		fmt.Fprintf(stderr, "  --print [WxH]        Render one frame and exit, optionally at WxH cells (e.g. 80x23)\n")
-		fmt.Fprintf(stderr, "  --version            Print version information and exit\n")
-		fmt.Fprintf(stderr, "  --help, -h           Show this help message and exit\n")
-		fmt.Fprintf(stderr, "\nPress '?' or 'h' inside fractty for interactive keyboard and mouse controls.\n")
+		fmt.Fprintf(stderr, "  --color <mode>     auto|mono|16|256|truecolor (default: auto)\n")
+		fmt.Fprintf(stderr, "  --dither <mode>    auto|none|bayer dithering for <=256 colors\n")
+		fmt.Fprintf(stderr, "  --glyphs <mode>    auto, half, quad, mosaic, braille, shade, ascii,\n")
+		fmt.Fprintf(stderr, "                     ascii-fine, ascii-hd, line, \"[...]\", \"{...}\"\n")
+		fmt.Fprintf(stderr, "  --attrs <mode>     Dim/bold SGR attributes: auto|on|off\n")
+		fmt.Fprintf(stderr, "  --glow <mode>      Tinted cell backgrounds: auto|on|off\n")
+		fmt.Fprintf(stderr, "  --invert           Invert ramp density or interior/edge polarity\n")
+		fmt.Fprintf(stderr, "  --palette <name>   Initial palette (default: random; \"list\" to show)\n")
+		fmt.Fprintf(stderr, "  --center <re,im>   Center coordinate (e.g. -0.088,0.654)\n")
+		fmt.Fprintf(stderr, "  --zoom <factor>    Zoom magnification (e.g. 1e4)\n")
+		fmt.Fprintf(stderr, "  --rotate <deg>     Clockwise rotation in degrees (e.g. 45)\n")
+		fmt.Fprintf(stderr, "  --bookmark <name>  Jump to a built-in location (\"list\" to show)\n")
+		fmt.Fprintf(stderr, "  --iter <n>         Fix max iterations (%d..%d)\n", fractal.MinManualIter, fractal.MaxMaxIter)
+		fmt.Fprintf(stderr, "  --aspect <ratio>   Cell width:height ratio (%.2f..%.2f; default %.2f)\n", fractal.MinCharAspect, fractal.MaxCharAspect, fractal.DefaultCharAspect)
+		fmt.Fprintf(stderr, "  --bg <RRGGBB>      Terminal background color (default: auto-detect)\n")
+		fmt.Fprintf(stderr, "  --print [WxH]      Render one frame (e.g. 80x23)\n")
+		fmt.Fprintf(stderr, "  --version          Print version information\n")
+		fmt.Fprintf(stderr, "  --help, -h         Show this help message\n")
+		fmt.Fprintf(stderr, "\nPress '?' or 'h' inside fractty for keyboard and mouse controls.\n")
 	}
 
 	if err := fs.Parse(normalizePrintFlag(args)); err != nil {
@@ -351,15 +328,19 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 	}
 
 	if setFlags["bookmark"] {
-		bm, ok := FindBookmark(*bookmarkFlag)
-		if !ok {
-			return Options{}, fmt.Errorf("unknown bookmark %q (available: %s)", *bookmarkFlag, strings.Join(BookmarkNames(), ", "))
-		}
-		if !bm.IsDefault {
-			opts.CenterRe, opts.CenterIm = fractal.DDFromFloat(bm.Re), fractal.DDFromFloat(bm.Im)
-			opts.HasCustomCenter = true
-			if opts.Zoom <= 0 {
-				opts.Zoom = bm.Zoom
+		if strings.EqualFold(strings.TrimSpace(*bookmarkFlag), "list") {
+			opts.ListBookmarks = true
+		} else {
+			bm, ok := FindBookmark(*bookmarkFlag)
+			if !ok {
+				return Options{}, fmt.Errorf("unknown bookmark %q (available: %s)", *bookmarkFlag, strings.Join(BookmarkNames(), ", "))
+			}
+			if !bm.IsDefault {
+				opts.CenterRe, opts.CenterIm = fractal.DDFromFloat(bm.Re), fractal.DDFromFloat(bm.Im)
+				opts.HasCustomCenter = true
+				if opts.Zoom <= 0 {
+					opts.Zoom = bm.Zoom
+				}
 			}
 		}
 	}
@@ -378,11 +359,15 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 	}
 
 	if setFlags["palette"] {
-		idx, ok := palette.FindIndex(*paletteFlag)
-		if !ok {
-			return Options{}, fmt.Errorf("unknown palette %q (available: %s)", *paletteFlag, strings.Join(palette.Names(), ", "))
+		if strings.EqualFold(strings.TrimSpace(*paletteFlag), "list") {
+			opts.ListPalettes = true
+		} else {
+			idx, ok := palette.FindIndex(*paletteFlag)
+			if !ok {
+				return Options{}, fmt.Errorf("unknown palette %q (available: %s)", *paletteFlag, strings.Join(palette.Names(), ", "))
+			}
+			opts.PaletteIndex = idx
 		}
-		opts.PaletteIndex = idx
 	}
 
 	if setFlags["bg"] {

@@ -78,18 +78,20 @@ func attrChoices() []valueChoice {
 
 func paletteChoices() []valueChoice {
 	names := palette.Names()
-	out := make([]valueChoice, len(names))
-	for i, n := range names {
-		out[i] = valueChoice{Name: n}
+	out := make([]valueChoice, 0, len(names)+1)
+	for _, n := range names {
+		out = append(out, valueChoice{Name: n})
 	}
+	out = append(out, valueChoice{Name: "list"})
 	return out
 }
 
 func bookmarkChoices() []valueChoice {
-	out := make([]valueChoice, len(config.BuiltinBookmarks))
-	for i, b := range config.BuiltinBookmarks {
-		out[i] = valueChoice{Name: b.Name, Desc: b.Desc}
+	out := make([]valueChoice, 0, len(config.BuiltinBookmarks)+1)
+	for _, b := range config.BuiltinBookmarks {
+		out = append(out, valueChoice{Name: b.Name, Desc: b.Desc})
 	}
+	out = append(out, valueChoice{Name: "list", Desc: "List available bookmarks"})
 	return out
 }
 
@@ -131,7 +133,7 @@ func allFlags() []cliFlag {
 		},
 		{
 			Name:            "palette",
-			Desc:            "Initial color palette name",
+			Desc:            "Initial palette name (or \"list\")",
 			ArgName:         "name",
 			Choices:         paletteChoices(),
 			CaseInsensitive: true,
@@ -153,7 +155,7 @@ func allFlags() []cliFlag {
 		},
 		{
 			Name:    "bookmark",
-			Desc:    "Jump to a built-in location",
+			Desc:    "Jump to a built-in location (or \"list\")",
 			ArgName: "name",
 			Choices: bookmarkChoices(),
 		},
@@ -169,22 +171,22 @@ func allFlags() []cliFlag {
 		},
 		{
 			Name:    "bg",
-			Desc:    "Terminal background color as hex RRGGBB",
+			Desc:    "Terminal background color (RRGGBB)",
 			ArgName: "RRGGBB",
 		},
 		{
 			Name: "print",
-			Desc: "Render one frame and exit (optional WxH size)",
+			Desc: "Render one frame (optional WxH size)",
 		},
 		{
 			Name:      "version",
-			Desc:      "Print version information and exit",
+			Desc:      "Print version information",
 			Exclusive: true,
 		},
 		{
 			Name:      "help",
 			Short:     "h",
-			Desc:      "Show help message and exit",
+			Desc:      "Show help message",
 			Exclusive: true,
 		},
 	}
@@ -277,6 +279,8 @@ func generateBash(flags []cliFlag) string {
 	fmt.Fprintf(&b, "    local opts=%q\n", strings.Join(opts, " "))
 	b.WriteString("    if [[ \"${cur}\" == -* || -z \"${cur}\" ]]; then\n")
 	b.WriteString("        COMPREPLY=($(compgen -W \"${opts}\" -- \"${cur}\"))\n")
+	b.WriteString("    else\n")
+	b.WriteString("        COMPREPLY=($(compgen -f -- \"${cur}\"))\n")
 	b.WriteString("    fi\n")
 	b.WriteString("}\n\n")
 	b.WriteString("complete -F _fractty fractty fractty.exe\n")
@@ -290,7 +294,7 @@ func generateZsh(flags []cliFlag) string {
 	b.WriteString("\n")
 	b.WriteString("_fractty() {\n")
 	b.WriteString("    _arguments -s -S : \\\n")
-	for i, f := range flags {
+	for _, f := range flags {
 		var spec string
 		desc := escapeZshDesc(f.Desc)
 		switch {
@@ -312,13 +316,11 @@ func generateZsh(flags []cliFlag) string {
 		default:
 			spec = fmt.Sprintf("'--%s[%s]'", f.Name, desc)
 		}
-		line := "        " + spec
-		if i < len(flags)-1 {
-			line += " \\"
-		}
+		line := "        " + spec + " \\"
 		b.WriteString(line)
 		b.WriteByte('\n')
 	}
+	b.WriteString("        '*:file:_files'\n")
 
 	b.WriteString("}\n\n")
 	b.WriteString("_fractty \"$@\"\n")
@@ -337,9 +339,6 @@ func generateFish(flags []cliFlag) string {
 	var b bytes.Buffer
 	b.WriteString(generatedHeader)
 	b.WriteString("\n")
-	b.WriteString("# Disable file completion; fractty accepts only flags.\n")
-	b.WriteString("complete -c fractty -c fractty.exe -f\n\n")
-
 	for _, f := range flags {
 		if len(f.Choices) > 0 && hasDescriptions(f.Choices) {
 			fmt.Fprintf(&b, "function __fractty_%s_values\n", f.Name)
