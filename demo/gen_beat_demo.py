@@ -53,11 +53,11 @@ SPIN_BEATS = [
     {"bpm": 180, "color": "truecolor", "palette": "Aurora",    "glyphs": "mosaic",  "glow": "on",  "dither": "none",  "cs": 1.1},
     {"bpm": 185, "color": "truecolor", "palette": "Aurora",    "glyphs": "half",    "glow": "on",  "dither": "none",  "cs": 1.1},
 
-    {"bpm": 190, "color": "truecolor", "palette": "Emerald",   "glyphs": "half",    "glow": "on",  "dither": "none",  "cs": 1.1},
-    {"bpm": 195, "color": "truecolor", "palette": "Emerald",   "glyphs": "quad",    "glow": "on",  "dither": "none",  "cs": 1.1},
-    {"bpm": 200, "color": "truecolor", "palette": "Emerald",   "glyphs": "braille", "glow": "on",  "dither": "none",  "cs": 1.1},
-    {"bpm": 205, "color": "truecolor", "palette": "Emerald",   "glyphs": "mosaic",  "glow": "on",  "dither": "none",  "cs": 1.1},
-    {"bpm": 210, "color": "truecolor", "palette": "Emerald",   "glyphs": "ascii",   "glow": "on",  "dither": "none",  "cs": 1.1},
+    {"bpm": 190, "color": "truecolor", "palette": "PCB",   "glyphs": "half",    "glow": "on",  "dither": "none",  "cs": 1.1},
+    {"bpm": 195, "color": "truecolor", "palette": "PCB",   "glyphs": "quad",    "glow": "on",  "dither": "none",  "cs": 1.1},
+    {"bpm": 200, "color": "truecolor", "palette": "PCB",   "glyphs": "braille", "glow": "on",  "dither": "none",  "cs": 1.1},
+    {"bpm": 205, "color": "truecolor", "palette": "PCB",   "glyphs": "mosaic",  "glow": "on",  "dither": "none",  "cs": 1.1},
+    {"bpm": 210, "color": "truecolor", "palette": "PCB",   "glyphs": "ascii",   "glow": "on",  "dither": "none",  "cs": 1.1},
 
     # Act C: High-tempo climax (220-240 BPM), cohesive 6-beat palette runs
     {"bpm": 220, "color": "truecolor", "palette": "Spectrum",  "glyphs": "quad",    "glow": "on",  "dither": "none",  "cs": 1.15},

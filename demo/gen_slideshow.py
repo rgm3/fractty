@@ -62,8 +62,8 @@ SCENES = [
         "zoom": 251.8965,
         "max_iter": 900,
         "views": [
-            {"color": "truecolor", "palette": "Emerald", "glyphs": "quad",     "dither": "none", "glow": "on", "cs": 1.05},
-            {"color": "truecolor", "palette": "Emerald", "glyphs": "ascii-hd", "dither": "none", "glow": "on", "cs": 1.05},
+            {"color": "truecolor", "palette": "PCB", "glyphs": "quad",     "dither": "none", "glow": "on", "cs": 1.05},
+            {"color": "truecolor", "palette": "PCB", "glyphs": "ascii-hd", "dither": "none", "glow": "on", "cs": 1.05},
         ],
     },
     {

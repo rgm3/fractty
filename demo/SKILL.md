@@ -18,7 +18,7 @@ description: >-
   contrasting dark/bright palettes frame-to-frame at high BPMs. At fast tempos
   (140–250 BPM), group palettes into cohesive runs of 3–6 frames.
 - **Palette & location preferences:**
-  - Prefer: `Ocean`, `Sunset`, `Spectrum`, `Aurora`, `Twilight`, `Emerald`,
+  - Prefer: `Ocean`, `Sunset`, `Spectrum`, `Aurora`, `Twilight`, `PCB`,
     `AmberCRT`, `GreenCRT`, `GameBoy`, `CGA`, `PICO8`, `Grayscale`.
   - Skip unless explicitly requested: `Fire`, `C64`, `ANSI16`, `Inferno`,
     `Viridis`, `Plasma`, and Seahorse Valley.

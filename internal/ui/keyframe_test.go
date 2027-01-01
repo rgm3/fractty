@@ -97,7 +97,7 @@ func TestApplyKeyframeWithGlyphOverride(t *testing.T) {
 		MaxIter:        640,
 		ManualIter:     true,
 		ColorMode:      "256-color",
-		Palette:        "Emerald",
+		Palette:        "PCB",
 		ReversePalette: true,
 		Dither:         "bayer",
 		Glyphs:         "custom",
@@ -119,7 +119,7 @@ func TestApplyKeyframeWithGlyphOverride(t *testing.T) {
 	if sh.ColorMode != palette.Mode256 {
 		t.Fatalf("ColorMode = %v, want Mode256 from keyframe", sh.ColorMode)
 	}
-	if palette.At(sh.PaletteIdx).Name != "Emerald" || !sh.ReversePalette {
+	if palette.At(sh.PaletteIdx).Name != "PCB" || !sh.ReversePalette {
 		t.Fatalf("unexpected palette: %s reversed=%v", palette.At(sh.PaletteIdx).Name, sh.ReversePalette)
 	}
 	if sh.GlyphMode != palette.GlyphCustom || sh.CustomGlyphs != "空水山木火金石雨風花森黑雷" {
