@@ -234,19 +234,19 @@ var allPalettes = []Palette{
 		ramp16: []color.Color{color.Maroon, color.Red, color.Olive, color.Yellow, color.White, color.Silver, color.Yellow, color.Olive, color.Red, color.Gray},
 	},
 	{
-		Name: "Emerald",
+		Name: "PCB",
 		stopsRGB: []rgbStop{
-			{6, 24, 18},
-			{12, 74, 56},
-			{24, 138, 98},
-			{74, 204, 148},
-			{176, 242, 204},
-			{242, 250, 228},
-			{118, 182, 146},
-			{24, 82, 72},
-			{6, 24, 18},
+			{6, 26, 20},     // #061a14 deep solder mask
+			{12, 58, 42},    // #0c3a2a dark ground plane
+			{24, 118, 72},   // #187648 etched copper green
+			{76, 196, 110},  // #4cc46e bright trace green
+			{218, 178, 72},  // #dab248 ENIG gold trace
+			{244, 232, 168}, // #f4e8a8 hot solder pad
+			{104, 184, 128}, // #68b880 silkscreen sage
+			{18, 82, 56},    // #125238 mid mask green
+			{6, 26, 20},     // wrap to deep solder mask
 		},
-		ramp16: []color.Color{color.Navy, color.Green, color.Teal, color.Aqua, color.Lime, color.Yellow, color.White, color.Silver, color.Teal, color.Green},
+		ramp16: []color.Color{color.Green, color.Teal, color.Lime, color.Olive, color.Yellow, color.White, color.Teal, color.Green},
 	},
 	{
 		Name: "Grayscale",

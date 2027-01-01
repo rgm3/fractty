@@ -52,7 +52,7 @@ run][ken_shirriff]:
 ./fractty --glyphs "[⬛🟫🟥🟧🟨🟩🟦🟪⬜]" --print 80x23
 
 # Forest & growth
-./fractty --glyphs "[ .🌱🐛🫒🐢🌵🌿☘️🍀🌴🌲🌳🍏🥬🟢]" --invert --palette Emerald --print 80x23
+./fractty --glyphs "[ .🌱🐛🫒🐢🌵🌿☘️🍀🌴🌲🌳🍏🥬🟢]" --invert --palette PCB --print 80x23
 ```
 
 ## Shaded Unicode & Dither Textures
