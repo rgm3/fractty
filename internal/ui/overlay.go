@@ -1055,7 +1055,7 @@ func drawBookmarksOverlay(s tcell.Screen, selectedIdx int, cellWidth int, theme 
 			Desc:  bm.Desc,
 		}
 	}
-	footer := fmt.Sprintf("↑/↓ Enter: go  0-%d: jump  b/Esc: close", max(min(len(bookmarks)-1, 9), 0))
+	footer := fmt.Sprintf("↑/↓ Enter: go  0-%d: jump  Esc: close", max(min(len(bookmarks)-1, 9), 0))
 	drawListModal(s, listModalSpec{
 		Title:       " Bookmarks ",
 		Footer:      footer,
