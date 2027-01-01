@@ -165,6 +165,8 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 			return s.applyRotateByLocked(keyRotateStepRad), false
 		case "R":
 			return s.applyRotateByLocked(-keyRotateStepRad), false
+		case "k", "K":
+			return s.saveKeyframeLocked(), false
 		default:
 			if len(str) == 1 && str[0] >= '0' && str[0] <= '9' {
 				idx := int(str[0] - '0')

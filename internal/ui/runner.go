@@ -63,11 +63,22 @@ func Run(s tcell.Screen, opts config.Options) {
 	caps := palette.ParseColorMode(opts.ColorMode, detected)
 	app.SetCaps(caps)
 	app.SetMaxCaps(detected)
-	if opts.PaletteIndex < 0 {
-		opts.PaletteIndex = palette.RandomIndexForMode(caps.ColorMode)
-	}
 	w, h := s.Size()
-	app.ApplyStartupOptions(w, h, opts)
+	if opts.FromLastKeyframe {
+		if kf, err := LoadLastKeyframe(DefaultKeyframeFile); err == nil {
+			app.ApplyKeyframe(w, h, kf, opts)
+		} else {
+			if opts.PaletteIndex < 0 {
+				opts.PaletteIndex = palette.RandomIndexForMode(caps.ColorMode)
+			}
+			app.ApplyStartupOptions(w, h, opts)
+		}
+	} else {
+		if opts.PaletteIndex < 0 {
+			opts.PaletteIndex = palette.RandomIndexForMode(caps.ColorMode)
+		}
+		app.ApplyStartupOptions(w, h, opts)
+	}
 
 	statusClr := newStatusTimer(notifyStatus)
 	defer statusClr.Stop()

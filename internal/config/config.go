@@ -134,11 +134,15 @@ type Options struct {
 	ColorScheme     palette.ColorScheme // detected dark/light terminal color scheme
 	Print           bool                // --print: render one frame and exit
 	HasSize         bool                // true when --print specified WxH dimensions
-	Width           int                 // cell width for --print
-	Height          int                 // cell height for --print
-	ShowVersion     bool
-	ListPalettes    bool
-	ListBookmarks   bool
+	Width            int                 // cell width for --print
+	Height           int                 // cell height for --print
+	FromLastKeyframe bool                // --last: resume from last entry in keyframes.jsonl (demo authoring helper)
+	PlayFile         string              // --play: precompute and play back a keyframes.jsonl storyboard
+	CastFile         string              // --cast: export --play storyboard directly to an asciinema v2 .cast file
+	SetFlags         map[string]bool     // CLI flags explicitly provided on the command line
+	ShowVersion      bool
+	ListPalettes     bool
+	ListBookmarks    bool
 }
 
 // optionalPrintFlag implements flag.Value as a boolean-capable flag that also
@@ -217,6 +221,9 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 	bgFlag := fs.String("bg", "", "Terminal background color as hex RRGGBB for edge blending and dark/light scheme (default: auto-detect)")
 	var printOpt optionalPrintFlag
 	fs.Var(&printOpt, "print", "Render one frame and exit, optionally at WxH cells (e.g. --print 80x23)")
+	lastFlag := fs.Bool("last", false, "Resume from last keyframe in keyframes.jsonl")
+	playFlag := fs.String("play", "", "Precompute and play back a keyframes.jsonl storyboard")
+	castFlag := fs.String("cast", "", "Export --play storyboard directly to an asciinema v2 .cast file")
 	versionFlag := fs.Bool("version", false, "Print version information and exit")
 
 	fs.Usage = func() {
@@ -258,14 +265,21 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 	fs.Visit(func(f *flag.Flag) {
 		setFlags[f.Name] = true
 	})
+	if setFlags["colors"] {
+		setFlags["color"] = true
+	}
 
 	opts := Options{
-		ColorMode:    colorVal,
-		PaletteIndex: -1,
-		Zoom:         *zoomFlag,
-		RotateDeg:    *rotateFlag,
-		IterOverride: *iterFlag,
-		ShowVersion:  *versionFlag,
+		ColorMode:        colorVal,
+		PaletteIndex:     -1,
+		Zoom:             *zoomFlag,
+		RotateDeg:        *rotateFlag,
+		IterOverride:     *iterFlag,
+		FromLastKeyframe: *lastFlag,
+		PlayFile:         strings.TrimSpace(*playFlag),
+		CastFile:         strings.TrimSpace(*castFlag),
+		SetFlags:         setFlags,
+		ShowVersion:      *versionFlag,
 	}
 
 	if opts.ShowVersion {

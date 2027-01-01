@@ -53,6 +53,36 @@ func main() {
 		return
 	}
 
+	var playKeyframes []ui.Keyframe
+	if opts.PlayFile != "" {
+		var err error
+		playKeyframes, err = ui.LoadKeyframes(opts.PlayFile)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: cannot load %s: %v\n", opts.PlayFile, err)
+			os.Exit(1)
+		}
+		if opts.CastFile != "" {
+			cols, rows := ui.DefaultPrintWidth, ui.DefaultPrintHeight
+			if opts.HasSize {
+				cols, rows = opts.Width, opts.Height
+			} else if playKeyframes[0].ScreenW > 0 && playKeyframes[0].ScreenH > 0 {
+				cols, rows = playKeyframes[0].ScreenW, playKeyframes[0].ScreenH
+			}
+			nFrames, dur, err := ui.ExportCast(opts.CastFile, opts, playKeyframes, cols, rows)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+				os.Exit(1)
+			}
+			fmt.Fprintf(os.Stderr, "Wrote %s (%d frames, %dx%d, %.1fs)\n", opts.CastFile, nFrames, cols, rows, dur.Seconds())
+			return
+		}
+	} else if opts.FromLastKeyframe {
+		if _, err := ui.LoadLastKeyframe(ui.DefaultKeyframeFile); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: cannot load %s: %v\n", ui.DefaultKeyframeFile, err)
+			os.Exit(1)
+		}
+	}
+
 	stdoutFD := int(os.Stdout.Fd())
 	stdoutIsTTY := term.IsTerminal(stdoutFD)
 	printMode := opts.Print || !stdoutIsTTY
@@ -95,6 +125,10 @@ func main() {
 		}
 	}()
 
+	if opts.PlayFile != "" {
+		ui.RunPlay(s, opts, playKeyframes)
+		return
+	}
 	ui.Run(s, opts)
 }
 
