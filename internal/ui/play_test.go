@@ -141,3 +141,25 @@ func TestBuildPlayPlanAndPrecompute(t *testing.T) {
 	}
 	_ = time.Second
 }
+
+func TestPrecomputeLocksAutoColorScaleAcrossRotation(t *testing.T) {
+	kfs := []Keyframe{
+		{Index: 1, Re: "-0.159981715159505", Im: "1.034622069508045", Zoom: 128, AngleDeg: 38.2, ColorMode: "truecolor", Palette: "Ocean", Dither: "none", Glyphs: "quad", Attrs: true, Glow: "on", ColorScale: 1, Aspect: 0.5, HoldMs: 50, Snap: true},
+		{Index: 2, Re: "-0.159981715159505", Im: "1.034622069508045", Zoom: 128, AngleDeg: 83.2, ColorMode: "truecolor", Palette: "Ocean", Dither: "none", Glyphs: "quad", Attrs: true, Glow: "on", ColorScale: 1, Aspect: 0.5, HoldMs: 50, Snap: true},
+		{Index: 3, Re: "-0.159981715159505", Im: "1.034622069508045", Zoom: 128, AngleDeg: 128.2, ColorMode: "truecolor", Palette: "Ocean", Dither: "none", Glyphs: "quad", Attrs: true, Glow: "on", ColorScale: 1, Aspect: 0.5, HoldMs: 50, Snap: true},
+	}
+	specs := buildPlayPlan(kfs, 40, 12, palette.ModeTrueColor, palette.RGB{}, palette.SchemeDark)
+	frames, ok := precomputePlayFrames(specs, 40, 12, nil, nil)
+	if !ok || len(frames) != 3 {
+		t.Fatalf("precomputePlayFrames failed: ok=%v len=%d", ok, len(frames))
+	}
+	sc0 := frames[0].spec.shading.AutoColorScale
+	if sc0 <= 0 {
+		t.Fatalf("expected positive AutoColorScale, got %v", sc0)
+	}
+	for i := 1; i < len(frames); i++ {
+		if frames[i].spec.shading.AutoColorScale != sc0 {
+			t.Fatalf("frame %d AutoColorScale = %v, want locked %v", i, frames[i].spec.shading.AutoColorScale, sc0)
+		}
+	}
+}

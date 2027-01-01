@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	playFPS           = 15
+	playFPS           = 20
 	playFrameInterval = time.Second / playFPS
 	playHoldBeat      = 1000 * time.Millisecond
 	playSettleBeat    = 350 * time.Millisecond
@@ -157,12 +157,9 @@ func sameVisualStyle(a, b ShadingState) bool {
 		a.Invert == b.Invert
 }
 
-func sameCamera(a, b fractal.Viewport) bool {
-	if math.Abs(fractal.NormalizeAngleSigned(a.Angle-b.Angle)) > 1e-4 {
-		return false
-	}
+func samePositionAndZoom(a, b fractal.Viewport) bool {
 	if a.SpanY <= 0 || b.SpanY <= 0 {
-		return a == b
+		return a.CX == b.CX && a.CY == b.CY && a.SpanY == b.SpanY
 	}
 	if math.Abs(a.SpanY/b.SpanY-1.0) > 1e-4 {
 		return false
@@ -171,6 +168,13 @@ func sameCamera(a, b fractal.Viewport) bool {
 	dx := math.Abs(fractal.DDSub(a.CX, b.CX).Float64())
 	dy := math.Abs(fractal.DDSub(a.CY, b.CY).Float64())
 	return dx <= tol && dy <= tol
+}
+
+func sameCamera(a, b fractal.Viewport) bool {
+	if math.Abs(fractal.NormalizeAngleSigned(a.Angle-b.Angle)) > 1e-4 {
+		return false
+	}
+	return samePositionAndZoom(a, b)
 }
 
 // buildPlayPlan expands a sequence of Keyframes into an ordered list of
@@ -342,7 +346,11 @@ func precomputePlayFrames(specs []playFrameSpec, w, h int, onProgress func(done,
 	}
 
 	// Measure autoColorScale on each held keyframe so tweens interpolate smoothly.
+	// When consecutive keyframes share the same center and zoom (e.g. a pure
+	// rotation sequence), lock them to a single shared geometric-mean scale so
+	// color bands stay glued to the fractal instead of pumping as edges rotate.
 	kfScales := make(map[int]float64)
+	kfFrameIndices := make([]int, 0, len(frames))
 	for i := range frames {
 		if frames[i].buf == nil {
 			return nil, false
@@ -354,7 +362,35 @@ func precomputePlayFrames(specs []playFrameSpec, w, h int, onProgress func(done,
 			} else {
 				kfScales[frames[i].spec.keyframeID] = frames[i].spec.shading.AutoColorScale
 			}
+			kfFrameIndices = append(kfFrameIndices, i)
 		}
+	}
+	for start := 0; start < len(kfFrameIndices); {
+		end := start + 1
+		baseVP := frames[kfFrameIndices[start]].spec.vp
+		for end < len(kfFrameIndices) && samePositionAndZoom(baseVP, frames[kfFrameIndices[end]].spec.vp) {
+			end++
+		}
+		if end-start > 1 {
+			var logSum float64
+			var count int
+			for k := start; k < end; k++ {
+				sc := frames[kfFrameIndices[k]].spec.shading.AutoColorScale
+				if sc > 0 {
+					logSum += math.Log(sc)
+					count++
+				}
+			}
+			if count > 0 {
+				locked := math.Exp(logSum / float64(count))
+				for k := start; k < end; k++ {
+					fi := kfFrameIndices[k]
+					frames[fi].spec.shading.AutoColorScale = locked
+					kfScales[frames[fi].spec.keyframeID] = locked
+				}
+			}
+		}
+		start = end
 	}
 	for i := range frames {
 		sp := &frames[i].spec
@@ -369,7 +405,7 @@ func precomputePlayFrames(specs []playFrameSpec, w, h int, onProgress func(done,
 	return frames, true
 }
 
-// RunPlay precomputes all keyframes and smooth 30 FPS tween frames from kfs
+// RunPlay precomputes all keyframes and smooth 20 FPS tween frames from kfs
 // and plays them back cleanly on s. Controls: Space (pause/resume), r (replay),
 // q / Esc / Ctrl+C (quit).
 func RunPlay(s tcell.Screen, opts config.Options, kfs []Keyframe) {
