@@ -88,7 +88,6 @@ func TestModeMatrix(t *testing.T) {
 					continue // palette is unused in mono
 				}
 				for _, useAttrs := range []bool{false, true} {
-					var smoothTrueColorNone [2]*mockScreen
 					for _, dm := range ditherModes {
 						base := ShadingState{
 							PaletteIdx:   pc.idx,
@@ -140,23 +139,6 @@ func TestModeMatrix(t *testing.T) {
 										isShadeMix := gc.mode == palette.GlyphShade && (cm == palette.Mode16 || cm == palette.Mode256 || (cm == palette.ModeTrueColor && pc.name == "discrete"))
 										if gc.mode.IsRamp() && !isDimBG && !isShadeMix && ch == " " && !scr.locked[y*sw+x] && st != tcell.StyleDefault {
 											t.Fatalf("invert=%v ramp space (%d,%d) had style %v, want StyleDefault", inv, x, y, st)
-										}
-									}
-								}
-
-								// Smooth truecolor non-ramp modes ignore DitherMode so Quincunx AA is preserved.
-								if cm == palette.ModeTrueColor && pc.name == "smooth" && !gc.mode.IsRamp() {
-									if dm == palette.DitherNone {
-										smoothTrueColorNone[invIdx] = scr
-									} else if ref := smoothTrueColorNone[invIdx]; ref != nil {
-										for y := range sh {
-											for x := range sw {
-												ch1, st1, _ := ref.Get(x, y)
-												ch2, st2, _ := scr.Get(x, y)
-												if ch1 != ch2 || st1 != st2 {
-													t.Fatalf("invert=%v smooth truecolor dither=%v differed from none at (%d,%d)", inv, dm, x, y)
-												}
-											}
 										}
 									}
 								}

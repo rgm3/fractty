@@ -116,16 +116,21 @@ const trueColorLUTSize = 4096
 // and 16-color terminals.
 type Palette struct {
 	Name           string
-	discrete       bool // true for retro fixed-stop palettes (GameBoy, CGA, CRT, C64, PICO8)
+	discrete       bool // true for retro fixed-stop palettes (GameBoy, CGA, CRT, C64, PICO8, etc.)
 	monotonic      bool // true to map log2(smooth+1) monotonically across [lo, hi] without cyclic wrap
 	opaqueInterior bool // true to fill interior/edges from ramp endpoints instead of color.Default
 	stopsRGB       []rgbStop
 	lightStopsRGB  []rgbStop // optional light-mode stop variant for discrete palettes
+	ditherStopsRGB []rgbStop // deduplicated cycle stops for truecolor Bayer dithering on smooth palettes
 	reversed       bool      // true when palette stop order is flipped at runtime (v/V)
+	smoothDiscrete bool      // true when non-monotonic discrete palettes render as wide-stop smooth gradients
+	lightScheme    bool      // true when sampling light-mode variants in smoothDiscrete mode
 	stopsHSV       []hsvStop
 	ramp256        []int
 	ramp16         []color.Color
 	lut            *[trueColorLUTSize]rgbStop
+	wideLUT        *[trueColorLUTSize]rgbStop
+	wideLightLUT   *[trueColorLUTSize]rgbStop
 }
 
 // IsMonotonic reports whether p maps escape counts monotonically across the
@@ -140,13 +145,65 @@ func (p Palette) WithReversed(rev bool) Palette {
 	return p
 }
 
-// IsDiscrete reports whether p uses fixed discrete color stops (enabling
-// Bayer/mix dithering even on truecolor terminals).
+// WithSmoothDiscrete returns a copy of p that renders non-monotonic discrete
+// palettes as wide-stop (3x plateau) smooth gradients in truecolor when smooth is true.
+func (p Palette) WithSmoothDiscrete(smooth bool) Palette {
+	if smooth && p.discrete && !p.monotonic {
+		p.smoothDiscrete = true
+	} else {
+		p.smoothDiscrete = false
+	}
+	return p
+}
+
+// WithScheme returns a copy of p configured for scheme (selecting light-mode
+// wide-stop LUTs when smoothDiscrete is active on light terminals).
+func (p Palette) WithScheme(scheme ColorScheme) Palette {
+	p.lightScheme = scheme == SchemeLight
+	return p
+}
+
+// SupportsSmoothDiscrete reports whether p can toggle between discrete stops
+// and wide-stop smooth plateaus (true for non-monotonic discrete palettes).
+func (p Palette) SupportsSmoothDiscrete() bool {
+	return p.discrete && !p.monotonic
+}
+
+// IsDiscrete reports whether p currently uses fixed discrete color stops
+// (false when smoothDiscrete widens a discrete palette into a smooth gradient).
 func (p Palette) IsDiscrete() bool {
-	return p.discrete
+	return p.discrete && !p.smoothDiscrete
 }
 
 var allPalettes = []Palette{
+	// Smooth 24-bit gradients.
+	{
+		Name: "Sunset",
+		stopsHSV: []hsvStop{
+			{275, 0.82, 0.28}, // twilight plum
+			{340, 0.88, 0.75}, // rose crimson
+			{18, 0.92, 0.95},  // tangerine
+			{46, 0.72, 0.99},  // golden amber
+			{215, 0.65, 0.70}, // dusk cobalt
+			{275, 0.82, 0.28}, // wrap to twilight plum
+		},
+		ramp16: []color.Color{color.Maroon, color.Purple, color.Fuchsia, color.Red, color.Olive, color.Yellow, color.White, color.Silver, color.Aqua, color.Blue, color.Navy},
+	},
+	{
+		Name: "Twilight",
+		stopsRGB: []rgbStop{
+			{18, 12, 44},
+			{64, 24, 112},
+			{140, 44, 152},
+			{220, 88, 138},
+			{252, 168, 130},
+			{248, 228, 186},
+			{156, 128, 188},
+			{58, 48, 118},
+			{18, 12, 44},
+		},
+		ramp16: []color.Color{color.Navy, color.Blue, color.Purple, color.Fuchsia, color.Red, color.Olive, color.Yellow, color.White, color.Silver, color.Gray, color.Purple},
+	},
 	{
 		Name: "Ocean",
 		stopsRGB: []rgbStop{
@@ -177,21 +234,6 @@ var allPalettes = []Palette{
 		ramp16: []color.Color{color.Maroon, color.Red, color.Olive, color.Yellow, color.White, color.Silver, color.Yellow, color.Olive, color.Red, color.Gray},
 	},
 	{
-		Name: "Twilight",
-		stopsRGB: []rgbStop{
-			{18, 12, 44},
-			{64, 24, 112},
-			{140, 44, 152},
-			{220, 88, 138},
-			{252, 168, 130},
-			{248, 228, 186},
-			{156, 128, 188},
-			{58, 48, 118},
-			{18, 12, 44},
-		},
-		ramp16: []color.Color{color.Navy, color.Blue, color.Purple, color.Fuchsia, color.Red, color.Olive, color.Yellow, color.White, color.Silver, color.Gray, color.Purple},
-	},
-	{
 		Name: "Emerald",
 		stopsRGB: []rgbStop{
 			{6, 24, 18},
@@ -207,20 +249,6 @@ var allPalettes = []Palette{
 		ramp16: []color.Color{color.Navy, color.Green, color.Teal, color.Aqua, color.Lime, color.Yellow, color.White, color.Silver, color.Teal, color.Green},
 	},
 	{
-		Name: "Spectrum",
-		stopsRGB: []rgbStop{
-			{48, 64, 210},
-			{32, 180, 220},
-			{64, 216, 112},
-			{238, 220, 60},
-			{242, 110, 48},
-			{210, 44, 148},
-			{120, 56, 216},
-			{48, 64, 210},
-		},
-		ramp16: []color.Color{color.Navy, color.Blue, color.Teal, color.Aqua, color.Lime, color.Yellow, color.Olive, color.Red, color.Maroon, color.Fuchsia, color.Purple},
-	},
-	{
 		Name: "Grayscale",
 		stopsRGB: []rgbStop{
 			{24, 24, 28},
@@ -233,61 +261,99 @@ var allPalettes = []Palette{
 		},
 		ramp16: []color.Color{color.Gray, color.Silver, color.White, color.Silver},
 	},
+	// Perceptually uniform scientific palettes (smooth in truecolor).
 	{
-		Name: "Aurora",
-		stopsHSV: []hsvStop{
-			{235, 0.88, 0.36}, // midnight indigo (kept above black so set interior stays distinct)
-			{185, 0.90, 0.72}, // glacial cyan
-			{148, 0.85, 0.92}, // aurora mint
-			{280, 0.72, 0.82}, // solar violet
-			{312, 0.82, 0.48}, // deep magenta
-			{235, 0.88, 0.36}, // wrap to midnight indigo
-		},
-		ramp16: []color.Color{color.Navy, color.Teal, color.Green, color.Lime, color.Aqua, color.White, color.Silver, color.Fuchsia, color.Purple, color.Blue, color.Navy},
-	},
-	{
-		Name: "Sunset",
-		stopsHSV: []hsvStop{
-			{275, 0.82, 0.28}, // twilight plum
-			{340, 0.88, 0.75}, // rose crimson
-			{18, 0.92, 0.95},  // tangerine
-			{46, 0.72, 0.99},  // golden amber
-			{215, 0.65, 0.70}, // dusk cobalt
-			{275, 0.82, 0.28}, // wrap to twilight plum
-		},
-		ramp16: []color.Color{color.Maroon, color.Purple, color.Fuchsia, color.Red, color.Olive, color.Yellow, color.White, color.Silver, color.Aqua, color.Blue, color.Navy},
-	},
-	{
-		Name: "ANSI16",
+		Name: "Viridis",
 		stopsRGB: []rgbStop{
-			{0, 0, 128},     // Navy
-			{0, 0, 255},     // Blue
-			{0, 128, 128},   // Teal
-			{0, 255, 255},   // Aqua
-			{0, 128, 0},     // Green
-			{0, 255, 0},     // Lime
-			{255, 255, 0},   // Yellow
-			{255, 255, 255}, // White
-			{192, 192, 192}, // Silver
-			{128, 128, 128}, // Gray
-			{128, 128, 0},   // Olive
-			{255, 0, 0},     // Red
-			{128, 0, 0},     // Maroon
-			{255, 0, 255},   // Fuchsia
-			{128, 0, 128},   // Purple
-			{0, 0, 128},     // wrap to Navy
+			{68, 1, 84},
+			{59, 82, 139},
+			{33, 145, 140},
+			{94, 201, 98},
+			{253, 231, 37},
+			{68, 1, 84},
 		},
-		ramp256: []int{18, 21, 30, 51, 28, 46, 226, 231, 250, 244, 100, 196, 88, 201, 90},
-		// All 15 non-black ANSI colors; Black is reserved for interior and edge shading
-		// so all 16 ANSI colors appear together on screen.
-		ramp16: []color.Color{
-			color.Navy, color.Blue, color.Teal, color.Aqua,
-			color.Green, color.Lime, color.Yellow, color.White,
-			color.Silver, color.Gray, color.Olive, color.Red,
-			color.Maroon, color.Fuchsia, color.Purple,
-		},
+		ramp16: []color.Color{color.Navy, color.Purple, color.Blue, color.Teal, color.Green, color.Lime, color.Yellow, color.Purple},
 	},
-	// Classic discrete retro palettes (ditherable even in truecolor).
+	{
+		Name: "Inferno",
+		stopsRGB: []rgbStop{
+			{0, 0, 4},
+			{87, 16, 110},
+			{188, 55, 84},
+			{249, 142, 9},
+			{252, 255, 164},
+			{0, 0, 4},
+		},
+		ramp16: []color.Color{color.Black, color.Purple, color.Maroon, color.Red, color.Olive, color.Yellow, color.White, color.Purple},
+	},
+	{
+		Name: "Plasma",
+		stopsRGB: []rgbStop{
+			{13, 8, 135},
+			{126, 3, 168},
+			{204, 71, 120},
+			{248, 149, 64},
+			{240, 249, 33},
+			{13, 8, 135},
+		},
+		ramp16: []color.Color{color.Navy, color.Purple, color.Fuchsia, color.Red, color.Olive, color.Yellow, color.Blue},
+	},
+	// Dark-trough and white-bookended high-contrast cyclic palettes.
+	{
+		Name: "Toxic",
+		stopsRGB: []rgbStop{
+			{0, 0, 0},
+			{92, 86, 30},
+			{238, 224, 78},
+			{46, 43, 15},
+			{7, 13, 4},
+			{83, 162, 47},
+			{83, 162, 47},
+			{7, 13, 4},
+			{22, 42, 43},
+			{116, 217, 224},
+			{45, 84, 86},
+			{0, 0, 0},
+		},
+		ramp16: []color.Color{color.Black, color.Olive, color.Yellow, color.Black, color.Green, color.Lime, color.Black, color.Teal, color.Aqua, color.Black},
+	},
+	{
+		Name: "Rainbow",
+		stopsRGB: []rgbStop{
+			{0, 0, 0},
+			{59, 33, 3},
+			{10, 11, 0},
+			{18, 41, 4},
+			{75, 222, 102},
+			{1, 31, 23},
+			{8, 128, 203},
+			{2, 6, 20},
+			{50, 11, 146},
+			{8, 1, 9},
+			{90, 5, 49},
+			{0, 0, 0},
+		},
+		ramp16: []color.Color{color.Black, color.Olive, color.Black, color.Lime, color.Black, color.Aqua, color.Black, color.Blue, color.Black, color.Purple, color.Black},
+	},
+	{
+		Name: "Flat3D",
+		stopsRGB: []rgbStop{
+			{255, 255, 255},
+			{116, 82, 218},
+			{104, 74, 197},
+			{92, 65, 174},
+			{81, 57, 152},
+			{69, 49, 131},
+			{58, 41, 109},
+			{46, 33, 88},
+			{35, 25, 66},
+			{23, 16, 43},
+			{11, 8, 22},
+			{255, 255, 255},
+		},
+		ramp16: []color.Color{color.White, color.Fuchsia, color.Purple, color.Blue, color.Navy, color.Black, color.White},
+	},
+	// Classic discrete retro hardware palettes (ditherable even in truecolor).
 	{
 		Name:           "GameBoy",
 		discrete:       true,
@@ -305,6 +371,62 @@ var allPalettes = []Palette{
 		ramp16:  []color.Color{color.Lime, color.Olive, color.Green, color.Black},
 	},
 	{
+		Name:           "VirtualBoy",
+		discrete:       true,
+		monotonic:      true,
+		opaqueInterior: true,
+		stopsRGB: []rgbStop{
+			{239, 0, 0}, // #ef0000 bright red (outer field / light interior)
+			{164, 0, 0}, // #a40000 mid red
+			{85, 0, 0},  // #550000 dark crimson
+			{0, 0, 0},   // #000000 void black (halo / dark interior)
+		},
+		ramp256: []int{196, 124, 52, 16},
+		ramp16:  []color.Color{color.Red, color.Maroon, color.Gray, color.Black},
+	},
+	{
+		Name:     "GreenCRT",
+		discrete: true,
+		stopsRGB: []rgbStop{
+			{14, 24, 1},     // #0e1801 darkest phosphor shadow
+			{39, 68, 4},     // #274404 muted scanline green
+			{0, 100, 0},     // #006400 P39 dark phosphor
+			{0, 255, 0},     // #00ff00 pure P1 phosphor
+			{102, 255, 102}, // #66ff66 bright phosphor glow
+		},
+		lightStopsRGB: []rgbStop{
+			{232, 250, 232}, // #e8fae8 pale glow mint paper
+			{108, 214, 108}, // #6cd66c fresh P1 green
+			{28, 140, 28},   // #1c8c1c P39 forest green
+			{39, 68, 4},     // #274404 muted scanline olive
+			{14, 24, 1},     // #0e1801 deep phosphor ink
+		},
+		// Hand-tuned 5-stop green cube ramp so auto-quantization doesn't fall into neutral charcoal grayscale.
+		ramp256: []int{16, 22, 28, 46, 83},
+		ramp16:  []color.Color{color.Black, color.Green, color.Teal, color.Lime},
+	},
+	{
+		Name:     "AmberCRT",
+		discrete: true,
+		stopsRGB: []rgbStop{
+			{20, 13, 4},     // #140d04 warm screen shadow
+			{61, 38, 0},     // #3d2600 dim amber scanline
+			{153, 96, 0},    // #996000 muted amber
+			{255, 176, 0},   // #ffb000 classic phosphor amber
+			{255, 236, 179}, // #ffecb3 warm phosphor bloom
+		},
+		lightStopsRGB: []rgbStop{
+			{255, 246, 224}, // #fff6e0 warm bloom paper
+			{242, 186, 68},  // #f2ba44 bright amber
+			{184, 118, 12},  // #b8760c rich mid amber
+			{102, 62, 6},    // #663e06 deep bronze
+			{32, 20, 6},     // #201406 warm espresso ink
+		},
+		// Hand-tuned 5-stop amber cube ramp so auto-quantization doesn't fall into neutral charcoal grayscale.
+		ramp256: []int{16, 94, 172, 214, 229},
+		ramp16:  []color.Color{color.Black, color.Maroon, color.Olive, color.Yellow},
+	},
+	{
 		Name:     "CGA",
 		discrete: true,
 		stopsRGB: []rgbStop{
@@ -320,40 +442,6 @@ var allPalettes = []Palette{
 			{20, 20, 28},    // #14141c ink black
 		},
 		ramp16: []color.Color{color.Black, color.Aqua, color.Fuchsia, color.White},
-	},
-	{
-		Name:     "AmberCRT",
-		discrete: true,
-		stopsRGB: []rgbStop{
-			{24, 11, 0},   // #180b00
-			{110, 51, 0},  // #6e3300
-			{200, 109, 0}, // #c86d00
-			{255, 176, 0}, // #ffb000
-		},
-		lightStopsRGB: []rgbStop{
-			{250, 240, 218}, // #faf0da warm parchment
-			{218, 154, 48},  // #da9a30 amber
-			{156, 82, 0},    // #9c5200 burnt sienna
-			{58, 26, 0},     // #3a1a00 espresso ink
-		},
-		ramp16: []color.Color{color.Black, color.Maroon, color.Olive, color.Yellow},
-	},
-	{
-		Name:     "GreenCRT",
-		discrete: true,
-		stopsRGB: []rgbStop{
-			{0, 24, 0},    // #001800
-			{0, 90, 0},    // #005a00
-			{24, 184, 24}, // #18b818
-			{51, 255, 51}, // #33ff33
-		},
-		lightStopsRGB: []rgbStop{
-			{232, 245, 232}, // #e8f5e8 mint paper
-			{104, 178, 104}, // #68b268 sage
-			{26, 120, 42},   // #1a782a forest
-			{8, 48, 14},     // #08300e deep pine ink
-		},
-		ramp16: []color.Color{color.Black, color.Green, color.Teal, color.Lime},
 	},
 	{
 		Name:     "C64",
@@ -447,42 +535,112 @@ var allPalettes = []Palette{
 			color.Aqua, color.Blue, color.Fuchsia, color.White,
 		},
 	},
-	// Perceptually uniform scientific palettes (smooth in truecolor).
+	// Classic terminal theme discrete palettes (with light-mode variants).
 	{
-		Name: "Viridis",
+		Name:     "Nord",
+		discrete: true,
 		stopsRGB: []rgbStop{
-			{68, 1, 84},
-			{59, 82, 139},
-			{33, 145, 140},
-			{94, 201, 98},
-			{253, 231, 37},
-			{68, 1, 84},
+			{46, 52, 64},    // #2e3440 polar night
+			{59, 66, 82},    // #3b4252 polar night
+			{76, 86, 106},   // #4c566a polar night
+			{94, 129, 172},  // #5e81ac frost blue
+			{129, 161, 193}, // #81a1c1 frost ice
+			{136, 192, 208}, // #88c0d0 frost cyan
+			{143, 188, 187}, // #8fbcbb frost teal
+			{236, 239, 244}, // #eceff4 snow storm
 		},
-		ramp16: []color.Color{color.Navy, color.Purple, color.Blue, color.Teal, color.Green, color.Lime, color.Yellow, color.Purple},
+		lightStopsRGB: []rgbStop{
+			{236, 239, 244}, // #eceff4 snow storm
+			{216, 222, 233}, // #d8dee9 snow storm
+			{143, 188, 187}, // #8fbcbb frost teal
+			{136, 192, 208}, // #88c0d0 frost cyan
+			{129, 161, 193}, // #81a1c1 frost ice
+			{94, 129, 172},  // #5e81ac frost blue
+			{76, 86, 106},   // #4c566a polar night
+			{46, 52, 64},    // #2e3440 polar night
+		},
+		ramp16: []color.Color{color.Black, color.Gray, color.Blue, color.Teal, color.Aqua, color.Silver, color.White},
 	},
 	{
-		Name: "Inferno",
+		Name:     "Solarized",
+		discrete: true,
 		stopsRGB: []rgbStop{
-			{0, 0, 4},
-			{87, 16, 110},
-			{188, 55, 84},
-			{249, 142, 9},
-			{252, 255, 164},
-			{0, 0, 4},
+			{0, 43, 54},    // #002b36 base03
+			{7, 54, 66},    // #073642 base02
+			{38, 139, 210}, // #268bd2 blue
+			{42, 161, 152}, // #2aa198 cyan
+			{133, 153, 0},  // #859900 green
+			{181, 137, 0},  // #b58900 yellow
+			{203, 75, 22},  // #cb4b16 orange
+			{211, 54, 130}, // #d33682 magenta
 		},
-		ramp16: []color.Color{color.Black, color.Purple, color.Maroon, color.Red, color.Olive, color.Yellow, color.White, color.Purple},
+		lightStopsRGB: []rgbStop{
+			{253, 246, 227}, // #fdf6e3 base3
+			{238, 232, 213}, // #eee8d5 base2
+			{181, 137, 0},   // #b58900 yellow
+			{203, 75, 22},   // #cb4b16 orange
+			{220, 50, 47},   // #dc322f red
+			{108, 113, 196}, // #6c71c4 violet
+			{38, 139, 210},  // #268bd2 blue
+			{7, 54, 66},     // #073642 base02
+		},
+		ramp16: []color.Color{color.Black, color.Navy, color.Blue, color.Teal, color.Green, color.Olive, color.Red, color.Fuchsia},
 	},
 	{
-		Name: "Plasma",
+		Name:     "Gruvbox",
+		discrete: true,
 		stopsRGB: []rgbStop{
-			{13, 8, 135},
-			{126, 3, 168},
-			{204, 71, 120},
-			{248, 149, 64},
-			{240, 249, 33},
-			{13, 8, 135},
+			{40, 40, 40},    // #282828 bg0
+			{60, 56, 54},    // #3c3836 bg1
+			{204, 36, 29},   // #cc241d red
+			{214, 93, 14},   // #d65d0e orange
+			{215, 153, 33},  // #d79921 yellow
+			{152, 151, 26},  // #98971a green
+			{104, 157, 106}, // #689d6a aqua
+			{235, 219, 178}, // #ebdbb2 fg1
 		},
-		ramp16: []color.Color{color.Navy, color.Purple, color.Fuchsia, color.Red, color.Olive, color.Yellow, color.Blue},
+		lightStopsRGB: []rgbStop{
+			{251, 241, 199}, // #fbf1c7 bg0 light
+			{235, 219, 178}, // #ebdbb2 bg1 light
+			{215, 153, 33},  // #d79921 yellow
+			{214, 93, 14},   // #d65d0e orange
+			{204, 36, 29},   // #cc241d red
+			{177, 98, 134},  // #b16286 purple
+			{69, 133, 136},  // #458588 blue
+			{60, 56, 54},    // #3c3836 fg1 light
+		},
+		ramp16: []color.Color{color.Black, color.Gray, color.Maroon, color.Red, color.Olive, color.Yellow, color.Green, color.White},
+	},
+	// 16-color compatibility palette.
+	{
+		Name: "ANSI16",
+		stopsRGB: []rgbStop{
+			{0, 0, 128},     // Navy
+			{0, 0, 255},     // Blue
+			{0, 128, 128},   // Teal
+			{0, 255, 255},   // Aqua
+			{0, 128, 0},     // Green
+			{0, 255, 0},     // Lime
+			{255, 255, 0},   // Yellow
+			{255, 255, 255}, // White
+			{192, 192, 192}, // Silver
+			{128, 128, 128}, // Gray
+			{128, 128, 0},   // Olive
+			{255, 0, 0},     // Red
+			{128, 0, 0},     // Maroon
+			{255, 0, 255},   // Fuchsia
+			{128, 0, 128},   // Purple
+			{0, 0, 128},     // wrap to Navy
+		},
+		ramp256: []int{18, 21, 30, 51, 28, 46, 226, 231, 250, 244, 100, 196, 88, 201, 90},
+		// All 15 non-black ANSI colors; Black is reserved for interior and edge shading
+		// so all 16 ANSI colors appear together on screen.
+		ramp16: []color.Color{
+			color.Navy, color.Blue, color.Teal, color.Aqua,
+			color.Green, color.Lime, color.Yellow, color.White,
+			color.Silver, color.Gray, color.Olive, color.Red,
+			color.Maroon, color.Fuchsia, color.Purple,
+		},
 	},
 }
 
@@ -649,12 +807,58 @@ func buildTrueColorLUT(p Palette) *[trueColorLUTSize]rgbStop {
 	return lut
 }
 
+func buildDitherStopsRGB(p Palette) []rgbStop {
+	var raw []rgbStop
+	if len(p.stopsHSV) > 0 {
+		raw = make([]rgbStop, len(p.stopsHSV))
+		for i, s := range p.stopsHSV {
+			r, g, b := hsvToRGB(s.h, s.s, s.v)
+			raw[i] = rgbStop{r: uint8(r), g: uint8(g), b: uint8(b)}
+		}
+	} else {
+		raw = p.stopsRGB
+	}
+	out := make([]rgbStop, 0, len(raw))
+	for _, s := range raw {
+		if len(out) == 0 || out[len(out)-1] != s {
+			out = append(out, s)
+		}
+	}
+	if len(out) > 1 && out[len(out)-1] == out[0] {
+		out = out[:len(out)-1]
+	}
+	return out
+}
+
+func buildPlateauRGBLUT(stops []rgbStop, width float64) *[trueColorLUTSize]rgbStop {
+	lut := new([trueColorLUTSize]rgbStop)
+	for i := range lut {
+		r, g, b := samplePlateauRGBValues(stops, width, (float64(i)+0.5)/float64(trueColorLUTSize))
+		lut[i] = rgbStop{r: uint8(r), g: uint8(g), b: uint8(b)}
+	}
+	return lut
+}
+
+// wideStopWidth sets the plateau width used when Smooth is toggled on for
+// discrete palettes: 2.8 gives ~64% flat band and ~36% smoothstep/dither
+// transition between adjacent stops.
+const wideStopWidth = 2.8
+
 func init() {
 	for i := range allPalettes {
 		if len(allPalettes[i].ramp256) == 0 {
 			allPalettes[i].ramp256 = buildRamp256(allPalettes[i])
 		}
+		if !allPalettes[i].discrete && len(allPalettes[i].ditherStopsRGB) == 0 {
+			allPalettes[i].ditherStopsRGB = buildDitherStopsRGB(allPalettes[i])
+		}
 		allPalettes[i].lut = buildTrueColorLUT(allPalettes[i])
+		if allPalettes[i].discrete && !allPalettes[i].monotonic && len(allPalettes[i].stopsRGB) > 0 {
+			allPalettes[i].wideLUT = buildPlateauRGBLUT(allPalettes[i].stopsRGB, wideStopWidth)
+			if len(allPalettes[i].lightStopsRGB) > 0 {
+				allPalettes[i].wideLightLUT = buildPlateauRGBLUT(allPalettes[i].lightStopsRGB, wideStopWidth)
+			}
+		}
 	}
 }
 
@@ -702,7 +906,7 @@ func FindIndex(name string) (int, bool) {
 // DefaultIndexForMode returns the recommended default palette index for mode.
 func DefaultIndexForMode(mode ColorMode) int {
 	if mode != Mode16 {
-		return IndexByName("Aurora")
+		return IndexByName("Sunset")
 	}
 	return IndexByName("ANSI16")
 }
@@ -835,7 +1039,15 @@ func (p Palette) ColorForSmoothShaded(smooth float32, shade float64, mode ColorM
 		r, g, b := p.sampleTrueColor(p.paletteT(smooth, colorScale))
 		r, g, b = dimRGBToward(r, g, b, shade, bg)
 		return color.NewRGBColor(r, g, b)
-	case Mode256, Mode16:
+	case Mode256:
+		if p.smoothDiscrete {
+			r, g, b := p.sampleTrueColor(p.paletteT(smooth, colorScale))
+			return NearestXTerm256(uint8(r), uint8(g), uint8(b))
+		}
+		n := p.rampLen(mode, SchemeUnknown)
+		idx := p.orderedStopIdx(int(smoothToT(smooth, colorScale)*float64(n)), n)
+		return p.rampColorAt(idx, mode, SchemeUnknown)
+	case Mode16:
 		n := p.rampLen(mode, SchemeUnknown)
 		idx := p.orderedStopIdx(int(smoothToT(smooth, colorScale)*float64(n)), n)
 		return p.rampColorAt(idx, mode, SchemeUnknown)
@@ -854,11 +1066,47 @@ func (p Palette) evalTrueColor(t float64) (int32, int32, int32) {
 }
 
 func (p Palette) sampleTrueColor(t float64) (int32, int32, int32) {
+	if p.smoothDiscrete {
+		lut := p.wideLUT
+		if p.lightScheme && p.wideLightLUT != nil {
+			lut = p.wideLightLUT
+		}
+		if lut != nil {
+			s := lut[int(t*trueColorLUTSize)&(trueColorLUTSize-1)]
+			return int32(s.r), int32(s.g), int32(s.b)
+		}
+	}
 	if p.lut != nil {
 		s := p.lut[int(t*trueColorLUTSize)&(trueColorLUTSize-1)]
 		return int32(s.r), int32(s.g), int32(s.b)
 	}
 	return p.evalTrueColor(t)
+}
+
+// SwatchColor samples p at normalized position t in [0, 1) for rendering
+// palette preview bars in the active color mode and scheme, respecting p.reversed.
+func (p Palette) SwatchColor(t float64, mode ColorMode, scheme ColorScheme) color.Color {
+	t -= math.Floor(t)
+	if p.reversed {
+		t = 1.0 - t
+		if t >= 1.0 {
+			t = math.Nextafter(1.0, 0.0)
+		}
+	}
+	if mode == ModeTrueColor && !p.IsDiscrete() {
+		r, g, b := p.WithScheme(scheme).sampleTrueColor(t)
+		return color.NewRGBColor(r, g, b)
+	}
+	if mode == Mode256 && p.smoothDiscrete {
+		r, g, b := p.WithScheme(scheme).sampleTrueColor(t)
+		return NearestXTerm256(uint8(r), uint8(g), uint8(b))
+	}
+	n := p.rampLen(mode, scheme)
+	if n <= 0 {
+		return color.Default
+	}
+	idx := min(int(t*float64(n)), n-1)
+	return p.rampColorAt(idx, mode, scheme)
 }
 
 func (p Palette) rgbForSmooth(smooth float32, colorScale float64) (int32, int32, int32) {
@@ -911,6 +1159,37 @@ func (p Palette) ColorForSmoothQuincunx(center float32, centerShade float64, cor
 		return color.Default
 	}
 	return color.NewRGBColor((sr+4)/8, (sg+4)/8, (sb+4)/8)
+}
+
+// samplePlateauRGBValues samples cyclic stops with fractional plateau width >= 1:
+// the first (width-1)/width of each stop stays flat, and the final 1/width
+// smoothsteps to the next stop (wrapping back to stops[0]).
+func samplePlateauRGBValues(stops []rgbStop, width, t float64) (int32, int32, int32) {
+	n := len(stops)
+	if n == 0 {
+		return 255, 255, 255
+	}
+	if n == 1 {
+		s := stops[0]
+		return int32(s.r), int32(s.g), int32(s.b)
+	}
+	if width < 1 {
+		width = 1
+	}
+	pos := (t - math.Floor(t)) * float64(n)
+	i := int(math.Floor(pos)) % n
+	frac := pos - math.Floor(pos)
+	sub := frac * width
+	if sub < width-1.0 {
+		s := stops[i]
+		return int32(s.r), int32(s.g), int32(s.b)
+	}
+	u := smoothstep(sub - (width - 1.0))
+	a, b := stops[i], stops[(i+1)%n]
+	r := int32(math.Round(float64(a.r) + (float64(b.r)-float64(a.r))*u))
+	g := int32(math.Round(float64(a.g) + (float64(b.g)-float64(a.g))*u))
+	bl := int32(math.Round(float64(a.b) + (float64(b.b)-float64(a.b))*u))
+	return r, g, bl
 }
 
 func sampleRGBValues(stops []rgbStop, t float64) (int32, int32, int32) {

@@ -7,7 +7,7 @@ Or more likely pseudo-TTY.
 
 | | |
 | :---: | :---: |
-| <img src="img/help.png" width="420" alt="Help overlay in Ocean palette" /><br>**Help Overlay** (`Ocean`) | <img src="img/seahorse.png" width="420" alt="Seahorse Valley in Aurora palette" /><br>**Seahorse Valley** (`--bookmark seahorse`) |
+| <img src="img/help.png" width="420" alt="Help overlay in Ocean palette" /><br>**Help Overlay** (`Ocean`) | <img src="img/seahorse.png" width="420" alt="Seahorse Valley" /><br>**Seahorse Valley** (`--bookmark seahorse`) |
 | <img src="img/elephant.png" width="420" alt="Elephant Valley in Sunset palette" /><br>**Elephant Valley** (`--bookmark elephant`) | <img src="img/spiral.png" width="420" alt="Triple Spiral Valley" /><br>**Triple Spiral** (`--bookmark triple-spiral`) |
 | <img src="img/minibrot.png" width="420" alt="Period-3 Minibrot in Emerald palette" /><br>**Antenna Minibrot** (`--bookmark minibrot`) | <img src="img/deep.png" width="420" alt="High-resolution deep zoom in Ocean palette" /><br>**High-Res Deep Zoom** (`Ocean`, small font) |
 

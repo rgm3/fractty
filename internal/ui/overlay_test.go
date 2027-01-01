@@ -54,6 +54,109 @@ func TestOverlayKindTransitions(t *testing.T) {
 		t.Fatalf("after 'b' from help: dirty=%v quit=%v overlay=%v", dirty, quit, app.ActiveOverlay())
 	}
 
+	// Switch directly from Bookmarks -> Palettes via 'c'.
+	dirty, quit = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "c", tcell.ModNone), w, h)
+	if dirty != DirtyChrome || quit || app.ActiveOverlay() != OverlayPalettes {
+		t.Fatalf("after 'c' from bookmarks: dirty=%v quit=%v overlay=%v", dirty, quit, app.ActiveOverlay())
+	}
+
+	// Clicking the Reverse checkbox toggles reverse without closing the picker,
+	// and held-button jitter motion does not double-toggle it.
+	ry, rx0, _, ok := paletteReverseRect(w, h, app.ShadingSnapshot().PaletteIdx, palette.Count())
+	if !ok {
+		t.Fatal("expected paletteReverseRect to fit on 80x24")
+	}
+	wasRev := app.ShadingSnapshot().ReversePalette
+	dirty = app.HandleMouseEvent(tcell.NewEventMouse(rx0+2, ry, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	if dirty != DirtyShading|DirtyChrome || app.ActiveOverlay() != OverlayPalettes {
+		t.Fatalf("clicking Reverse checkbox: dirty=%v overlay=%v", dirty, app.ActiveOverlay())
+	}
+	if app.ShadingSnapshot().ReversePalette == wasRev {
+		t.Fatal("clicking Reverse checkbox did not toggle ReversePalette")
+	}
+	// Simulated jitter while primary button stays held must be swallowed.
+	dirty = app.HandleMouseEvent(tcell.NewEventMouse(rx0+3, ry, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	if dirty != DirtyNone || app.ShadingSnapshot().ReversePalette == wasRev {
+		t.Fatalf("jitter while holding on Reverse should be swallowed: dirty=%v rev=%v", dirty, app.ShadingSnapshot().ReversePalette)
+	}
+	// Release button, then click again to restore.
+	app.HandleMouseEvent(tcell.NewEventMouse(rx0+3, ry, tcell.ButtonNone, tcell.ModNone), w, h)
+	app.HandleMouseEvent(tcell.NewEventMouse(rx0+2, ry, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	app.HandleMouseEvent(tcell.NewEventMouse(rx0+2, ry, tcell.ButtonNone, tcell.ModNone), w, h)
+
+	// Clicking the Smooth checkbox toggles SmoothDiscrete without closing the picker
+	// or altering DitherMode.
+	fmy, fmx0, _, ok := paletteSmoothRect(w, h, app.ShadingSnapshot().PaletteIdx, palette.Count())
+	if !ok {
+		t.Fatal("expected paletteSmoothRect to fit on 80x24")
+	}
+	wasSmooth := app.ShadingSnapshot().SmoothDiscrete
+	wasDither := app.ShadingSnapshot().DitherMode
+	dirty = app.HandleMouseEvent(tcell.NewEventMouse(fmx0+2, fmy, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	if dirty != DirtyShading|DirtyChrome || app.ActiveOverlay() != OverlayPalettes {
+		t.Fatalf("clicking Smooth checkbox: dirty=%v overlay=%v", dirty, app.ActiveOverlay())
+	}
+	if app.ShadingSnapshot().SmoothDiscrete == wasSmooth {
+		t.Fatal("clicking Smooth checkbox did not toggle SmoothDiscrete")
+	}
+	if app.ShadingSnapshot().DitherMode != wasDither {
+		t.Fatalf("toggling Smooth changed DitherMode: got %v, want %v", app.ShadingSnapshot().DitherMode, wasDither)
+	}
+	app.HandleMouseEvent(tcell.NewEventMouse(fmx0+2, fmy, tcell.ButtonNone, tcell.ModNone), w, h)
+	// Pressing 's' toggles SmoothDiscrete back off.
+	dirty, quit = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "s", tcell.ModNone), w, h)
+	if dirty != DirtyShading|DirtyChrome || quit || app.ShadingSnapshot().SmoothDiscrete != wasSmooth {
+		t.Fatalf("pressing 's' did not restore SmoothDiscrete: dirty=%v smooth=%v", dirty, app.ShadingSnapshot().SmoothDiscrete)
+	}
+
+	// Clicking the Dither checkbox toggles DitherMode without closing the picker.
+	dy, dx0, _, ok := paletteDitherRect(w, h, app.ShadingSnapshot().PaletteIdx, palette.Count())
+	if !ok {
+		t.Fatal("expected paletteDitherRect to fit on 80x24")
+	}
+	dirty = app.HandleMouseEvent(tcell.NewEventMouse(dx0+2, dy, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	if dirty != DirtyShading|DirtyChrome || app.ActiveOverlay() != OverlayPalettes {
+		t.Fatalf("clicking Dither checkbox: dirty=%v overlay=%v", dirty, app.ActiveOverlay())
+	}
+	if app.ShadingSnapshot().DitherMode == wasDither {
+		t.Fatal("clicking Dither checkbox did not toggle DitherMode")
+	}
+	app.HandleMouseEvent(tcell.NewEventMouse(dx0+2, dy, tcell.ButtonNone, tcell.ModNone), w, h)
+	dirty, quit = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "d", tcell.ModNone), w, h)
+	if dirty != DirtyShading|DirtyChrome || quit || app.ShadingSnapshot().DitherMode != wasDither {
+		t.Fatalf("pressing 'd' in picker did not restore DitherMode: dirty=%v dither=%v", dirty, app.ShadingSnapshot().DitherMode)
+	}
+
+	// Dragging the Density slider updates colorScale across multiple motion
+	// events even after moving vertically off the slider row.
+	sy, tx0, tx1, ok := paletteDensitySliderRect(w, h, app.ShadingSnapshot().PaletteIdx, palette.Count())
+	if !ok {
+		t.Fatal("expected paletteDensitySliderRect to fit on 80x24")
+	}
+	mid := (tx0 + tx1 - 1) / 2
+	app.HandleMouseEvent(tcell.NewEventMouse(mid, sy, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	if !app.ChromeSnapshot().DraggingDensity {
+		t.Fatal("expected DraggingDensity=true on slider press")
+	}
+	s1 := app.OverlaySnapshot().ColorScale
+	app.HandleMouseEvent(tcell.NewEventMouse(mid+2, sy-3, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	s2 := app.OverlaySnapshot().ColorScale
+	app.HandleMouseEvent(tcell.NewEventMouse(mid+4, sy-5, tcell.ButtonPrimary, tcell.ModNone), w, h)
+	s3 := app.OverlaySnapshot().ColorScale
+	if !(s2 > s1 && s3 > s2) {
+		t.Fatalf("expected density to keep increasing across off-row drag: s1=%v s2=%v s3=%v", s1, s2, s3)
+	}
+	app.HandleMouseEvent(tcell.NewEventMouse(mid+4, sy-5, tcell.ButtonNone, tcell.ModNone), w, h)
+	if app.ChromeSnapshot().DraggingDensity {
+		t.Fatal("expected DraggingDensity=false after release")
+	}
+
+	// Switch directly from Palettes -> Bookmarks via 'b'.
+	dirty, quit = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "b", tcell.ModNone), w, h)
+	if dirty != DirtyChrome || quit || app.ActiveOverlay() != OverlayBookmarks {
+		t.Fatalf("after 'b' from palettes: dirty=%v quit=%v overlay=%v", dirty, quit, app.ActiveOverlay())
+	}
+
 	// Switch directly from Bookmarks -> Help via F1.
 	dirty, quit = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyF1, "", tcell.ModNone), w, h)
 	if dirty != DirtyChrome || quit || app.ActiveOverlay() != OverlayHelp {

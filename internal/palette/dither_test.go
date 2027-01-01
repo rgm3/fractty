@@ -338,3 +338,83 @@ func TestQuadrantBlockCell(t *testing.T) {
 		t.Fatalf("light-bg quadrant = (%q, bg=%v, fg=%v), want (▄, Default, darkBlue)", ch, bg, fg)
 	}
 }
+
+func TestColorForSmoothBayerQuincunx(t *testing.T) {
+	pal := At(IndexByName("Ocean"))
+	bg := RGB{10, 20, 30}
+	allOnes := [4]float64{1, 1, 1, 1}
+
+	// All 5 samples in-set -> color.Default.
+	if got := pal.ColorForSmoothBayerQuincunx(-1, 1, [4]float32{-1, -1, -1, -1}, allOnes, 2, 3, DefaultColorScale, bg, SchemeDark); got != color.Default {
+		t.Fatalf("all in-set = %v, want Default", got)
+	}
+
+	// All 5 samples escaped -> matches center ColorForSmoothBayerScheme directly (no blur).
+	wantEsc := pal.ColorForSmoothBayerScheme(12.5, 1, 2, 3, ModeTrueColor, DefaultColorScale, bg, SchemeDark)
+	gotEsc := pal.ColorForSmoothBayerQuincunx(12.5, 1, [4]float32{25, 30, 35, 40}, allOnes, 2, 3, DefaultColorScale, bg, SchemeDark)
+	if gotEsc != wantEsc {
+		t.Fatalf("all escaped = %v, want center Bayer color %v", gotEsc, wantEsc)
+	}
+
+	// Mixed boundary (center escaped weight 4/8, all 4 corners in-set weight 4/8) -> midpoint toward bg.
+	gotMix := pal.ColorForSmoothBayerQuincunx(12.5, 1, [4]float32{-1, -1, -1, -1}, allOnes, 2, 3, DefaultColorScale, bg, SchemeDark)
+	er, eg, eb := wantEsc.RGB()
+	mr, mg, mb := gotMix.RGB()
+	wantR, wantG, wantB := (er*4+bg.R*4+4)/8, (eg*4+bg.G*4+4)/8, (eb*4+bg.B*4+4)/8
+	if mr != wantR || mg != wantG || mb != wantB {
+		t.Fatalf("mixed boundary RGB = (%d,%d,%d), want (%d,%d,%d)", mr, mg, mb, wantR, wantG, wantB)
+	}
+}
+
+func TestColorForSmoothDiscreteAndMonotonicQuincunx(t *testing.T) {
+	cga := At(IndexByName("CGA"))
+	bg := RGB{12, 12, 18}
+	allOnes := [4]float64{1, 1, 1, 1}
+
+	if got := cga.ColorForSmoothDiscreteQuincunx(-1, 1, [4]float32{-1, -1, -1, -1}, allOnes, DefaultColorScale, bg, SchemeDark); got != color.Default {
+		t.Fatalf("discrete all in-set = %v, want Default", got)
+	}
+	wantDisc := cga.ColorForSmoothDiscreteScheme(10.0, DefaultColorScale, SchemeDark)
+	if got := cga.ColorForSmoothDiscreteQuincunx(10.0, 1, [4]float32{20, 30, 40, 50}, allOnes, DefaultColorScale, bg, SchemeDark); got != wantDisc {
+		t.Fatalf("discrete all escaped = %v, want %v", got, wantDisc)
+	}
+
+	gb := At(IndexByName("GameBoy"))
+	wantIn := gb.InteriorColor(ModeTrueColor, SchemeDark)
+	if got := gb.ColorForSmoothMonotonicQuincunx(-1, 1, [4]float32{-1, -1, -1, -1}, allOnes, 0, 0, 0, 8, true, bg, SchemeDark); got != wantIn {
+		t.Fatalf("GameBoy all in-set = %v, want interior %v", got, wantIn)
+	}
+	wantGB := gb.ColorForSmoothMonotonic(4.0, 1, 0, 0, 0, 8, false, ModeTrueColor, SchemeDark)
+	if got := gb.ColorForSmoothMonotonicQuincunx(4.0, 1, [4]float32{5, 6, 7, 8}, allOnes, 0, 0, 0, 8, false, bg, SchemeDark); got != wantGB {
+		t.Fatalf("GameBoy all escaped = %v, want %v", got, wantGB)
+	}
+}
+
+func TestSmoothDiscreteBayerUsesFlatPlateaus(t *testing.T) {
+	nord := At(IndexByName("Nord"))
+	nordWide := nord.WithSmoothDiscrete(true)
+	bg := RGB{0, 0, 0}
+
+	// Pick a smooth value whose fractional position inside a stop is ~0.2 (inside
+	// the flat 1/3 plateau band at wideStopWidth = 1.5, where wide mode must not
+	// dither regardless of Bayer threshold, while discrete mode does).
+	n := float64(nord.rampLen(ModeTrueColor, SchemeDark))
+	targetT := 0.2 / n // inside flat third of stop 0
+	smooth := float32(math.Exp2(targetT/LogColorFreq) - 1.0)
+
+	stop0 := nord.rampColorAt(0, ModeTrueColor, SchemeDark)
+	var sawDiscreteDither bool
+	for y := range 8 {
+		for x := range 8 {
+			if got := nordWide.ColorForSmoothBayerScheme(smooth, 1.0, x, y, ModeTrueColor, DefaultColorScale, bg, SchemeDark); got != stop0 {
+				t.Fatalf("smoothDiscrete Bayer at (%d,%d) inside flat plateau = %v, want stop0 %v", x, y, got, stop0)
+			}
+			if got := nord.ColorForSmoothBayerScheme(smooth, 1.0, x, y, ModeTrueColor, DefaultColorScale, bg, SchemeDark); got != stop0 {
+				sawDiscreteDither = true
+			}
+		}
+	}
+	if !sawDiscreteDither {
+		t.Fatal("expected discrete Nord Bayer to dither at mid-stop position")
+	}
+}

@@ -596,28 +596,47 @@ func TestPaletteCyclingColorDensityIterationsAndStartupOptions(t *testing.T) {
 	app := NewState()
 	app.SetCaps(palette.TerminalCaps{Colors: 1 << 24, ColorMode: palette.ModeTrueColor})
 	gen0 := app.Generation()
-	auroraIdx := palette.IndexByName("Aurora")
-	if app.OverlaySnapshot().PaletteIdx != auroraIdx {
-		t.Fatalf("expected truecolor default palette Aurora (%d), got %d", auroraIdx, app.OverlaySnapshot().PaletteIdx)
+	sunsetIdx := palette.IndexByName("Sunset")
+	if app.OverlaySnapshot().PaletteIdx != sunsetIdx {
+		t.Fatalf("expected truecolor default palette Sunset (%d), got %d", sunsetIdx, app.OverlaySnapshot().PaletteIdx)
 	}
 
 	dirty, quit := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "c", tcell.ModNone), 80, 24)
-	if dirty != DirtyShading|DirtyChrome || quit {
-		t.Fatalf("expected 'c' to trigger shading+chrome redraw without quitting, got dirty=%v quit=%v", dirty, quit)
+	if dirty != DirtyChrome || quit || app.ActiveOverlay() != OverlayPalettes {
+		t.Fatalf("expected 'c' to open OverlayPalettes without quitting, got dirty=%v quit=%v overlay=%v", dirty, quit, app.ActiveOverlay())
 	}
 	if app.Generation() != gen0 {
-		t.Fatalf("cycling palette should not bump viewport generation")
-	}
-	wantNext := (auroraIdx + 1) % palette.Count()
-	ov := app.OverlaySnapshot()
-	wantStatus := "Palette: " + palette.At(wantNext).Name
-	if ov.PaletteIdx != wantNext || ov.ColorMode != palette.ModeTrueColor || ov.Status != wantStatus {
-		t.Fatalf("after 'c': status=%q want %q (%+v)", ov.Status, wantStatus, ov)
+		t.Fatalf("opening palette picker should not bump viewport generation")
 	}
 
+	dirty, quit = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone), 80, 24)
+	if dirty != DirtyShading|DirtyChrome || quit {
+		t.Fatalf("expected Down in picker to trigger shading+chrome live preview, got dirty=%v quit=%v", dirty, quit)
+	}
+	wantNext := (sunsetIdx + 1) % palette.Count()
+	if ov := app.OverlaySnapshot(); ov.PaletteIdx != wantNext || ov.ColorMode != palette.ModeTrueColor {
+		t.Fatalf("after Down in picker: palIdx=%d want %d (%+v)", ov.PaletteIdx, wantNext, ov)
+	}
+
+	// Esc closes the picker and keeps the selected palette.
+	dirty, quit = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone), 80, 24)
+	if dirty != DirtyChrome || quit || app.ActiveOverlay() != OverlayNone {
+		t.Fatalf("after Esc: dirty=%v quit=%v overlay=%v", dirty, quit, app.ActiveOverlay())
+	}
+	if app.OverlaySnapshot().PaletteIdx != wantNext {
+		t.Fatalf("after Esc: palIdx=%d, want %d", app.OverlaySnapshot().PaletteIdx, wantNext)
+	}
+
+	// Re-open, step back to the original palette, and confirm with Enter.
 	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "C", tcell.ModNone), 80, 24)
-	if app.OverlaySnapshot().PaletteIdx != auroraIdx {
-		t.Fatalf("after 'C': palIdx=%d, want %d", app.OverlaySnapshot().PaletteIdx, auroraIdx)
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyUp, "", tcell.ModNone), 80, 24)
+	dirty, quit = app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone), 80, 24)
+	wantStatus := "Palette: " + palette.At(sunsetIdx).Name
+	if dirty != DirtyChrome || quit || app.ActiveOverlay() != OverlayNone {
+		t.Fatalf("after Enter: dirty=%v quit=%v overlay=%v", dirty, quit, app.ActiveOverlay())
+	}
+	if ov := app.OverlaySnapshot(); ov.PaletteIdx != sunsetIdx || ov.Status != wantStatus {
+		t.Fatalf("after Enter: status=%q want %q (%+v)", ov.Status, wantStatus, ov)
 	}
 
 	// '.' increases color density without bumping viewport generation.
@@ -1279,15 +1298,19 @@ func TestDitherModes(t *testing.T) {
 		t.Fatalf("toggling dither should not bump viewport generation")
 	}
 
-	// Truecolor defaults to none, ignores --dither, and treats d/D as a status-only no-op.
+	// Truecolor defaults to none, honors --dither, and lets d/D toggle Bayer dithering on smooth palettes.
 	app.SetCaps(palette.TerminalCaps{Colors: 1 << 24, ColorMode: palette.ModeTrueColor})
 	app.ApplyStartupOptions(w, h, config.Options{PaletteIndex: -1, DitherMode: palette.DitherBayer, HasDitherMode: true})
-	if got := app.OverlaySnapshot().DitherMode; got != palette.DitherNone {
-		t.Fatalf("truecolor should ignore --dither, got %v", got)
+	if got := app.OverlaySnapshot().DitherMode; got != palette.DitherBayer {
+		t.Fatalf("truecolor should honor --dither bayer, got %v", got)
 	}
 	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "d", tcell.ModNone), w, h)
-	if ov := app.OverlaySnapshot(); ov.DitherMode != palette.DitherNone || !strings.Contains(ov.Status, "smooth palette") {
+	if ov := app.OverlaySnapshot(); ov.DitherMode != palette.DitherNone || !strings.Contains(ov.Status, "Dither:") {
 		t.Fatalf("after 'd' in truecolor: %+v", ov)
+	}
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "d", tcell.ModNone), w, h)
+	if ov := app.OverlaySnapshot(); ov.DitherMode != palette.DitherBayer || !strings.Contains(ov.Status, "Dither:") {
+		t.Fatalf("after second 'd' in truecolor: %+v", ov)
 	}
 }
 
@@ -2020,9 +2043,15 @@ func TestDirtyFlagsClassification(t *testing.T) {
 		t.Fatalf("box zoom release dirty = %v, want DirtyView|DirtyChrome", d)
 	}
 
-	// Shading-only interactions (plus status pill): palette, invert, density.
-	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "c", tcell.ModNone), w, h); d != DirtyShading|DirtyChrome {
-		t.Fatalf("'c' dirty = %v, want DirtyShading|DirtyChrome", d)
+	// Shading-only interactions (plus status pill): palette picker preview, invert, density.
+	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "c", tcell.ModNone), w, h); d != DirtyChrome {
+		t.Fatalf("'c' dirty = %v, want DirtyChrome", d)
+	}
+	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone), w, h); d != DirtyShading|DirtyChrome {
+		t.Fatalf("picker Down dirty = %v, want DirtyShading|DirtyChrome", d)
+	}
+	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone), w, h); d != DirtyChrome {
+		t.Fatalf("picker Enter dirty = %v, want DirtyChrome", d)
 	}
 	if d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "i", tcell.ModNone), w, h); d != DirtyShading|DirtyChrome {
 		t.Fatalf("'i' dirty = %v, want DirtyShading|DirtyChrome", d)
@@ -2822,7 +2851,7 @@ func TestSetMaxCapsPreservesExplicitHigherColorOverride(t *testing.T) {
 	}
 }
 
-func TestDiscretePaletteSkipsSupersamplingAndTriggersOnSwitchToSmooth(t *testing.T) {
+func TestDiscretePaletteRunsSupersampling(t *testing.T) {
 	const w, h = 20, 10
 	app := NewState()
 	app.SetCaps(palette.TerminalCaps{Colors: 1 << 24, ColorMode: palette.ModeTrueColor})
@@ -2846,27 +2875,8 @@ func TestDiscretePaletteSkipsSupersamplingAndTriggersOnSwitchToSmooth(t *testing
 	if !worker.renderStaticFrame(snap, w, h*2) {
 		t.Fatal("renderStaticFrame did not complete")
 	}
-	if worker.curBuf.SSDone || len(worker.curBuf.HasSS) > 0 {
-		t.Fatal("expected SupersampleEdges to be skipped for discrete truecolor palette")
-	}
-
-	// Cycle palettes until we land on a smooth palette; the transition discrete -> smooth
-	// must include DirtyView so SupersampleEdges runs.
-	var sawDirtyView bool
-	for range palette.Count() {
-		wasDiscrete := palette.At(app.ShadingSnapshot().PaletteIdx).IsDiscrete()
-		d, _ := app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "c", tcell.ModNone), w, h)
-		nowDiscrete := palette.At(app.ShadingSnapshot().PaletteIdx).IsDiscrete()
-		if wasDiscrete && !nowDiscrete {
-			if !d.Has(DirtyView) {
-				t.Fatalf("switching discrete -> smooth in truecolor half mode returned dirty=%v, want DirtyView", d)
-			}
-			sawDirtyView = true
-			break
-		}
-	}
-	if !sawDirtyView {
-		t.Fatal("did not observe a discrete -> smooth palette transition")
+	if !worker.curBuf.SSDone {
+		t.Fatal("expected SupersampleEdges to run for discrete truecolor palette")
 	}
 }
 

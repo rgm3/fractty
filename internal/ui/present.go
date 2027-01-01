@@ -23,8 +23,8 @@ func shadedPixelColor(val, distPx float32, state fractal.PixelState, pal palette
 
 // bufferPixelColor colors subpixel (x, y) at linear index i of buf, preferring
 // Quincunx supersampled values on truecolor terminals.
-func usesQuincunxSS(mode palette.ColorMode, palIdx int, gm palette.GlyphMode) bool {
-	return mode == palette.ModeTrueColor && !palette.At(palIdx).IsDiscrete() &&
+func usesQuincunxSS(mode palette.ColorMode, _ int, gm palette.GlyphMode) bool {
+	return mode == palette.ModeTrueColor &&
 		(gm == palette.GlyphHalf || gm == palette.GlyphQuad || gm == palette.GlyphMosaic)
 }
 
@@ -173,9 +173,40 @@ func pixelColor(buf *fractal.FrameBuffer, i, x, y, offX, offY int, monoLo, monoH
 		if invertBlock {
 			scheme = flippedScheme(scheme)
 		}
+		if shading.ColorMode == palette.ModeTrueColor && len(buf.HasSS) > 0 && buf.HasSS[i] {
+			cVals, cDists := buf.PixelCorners(x, y)
+			var cShades [4]float64
+			for k, d := range cDists {
+				if noEdgeDropout {
+					cShades[k] = 1.0
+				} else {
+					cShades[k] = palette.EdgeShade(d)
+				}
+			}
+			return pal.ColorForSmoothMonotonicQuincunx(v, shade, cVals, cShades, x+offX, y+offY, monoLo, monoHi, shading.DitherMode == palette.DitherBayer, effShading.Background, scheme)
+		}
 		return pal.ColorForSmoothMonotonic(v, shade, x+offX, y+offY, monoLo, monoHi, shading.DitherMode == palette.DitherBayer, shading.ColorMode, scheme)
-	case shading.ColorMode == palette.ModeTrueColor && pal.IsDiscrete():
-		if buf.States[i] == fractal.PixelEmpty {
+	case shading.ColorMode == palette.ModeTrueColor && (pal.IsDiscrete() || shading.DitherMode == palette.DitherBayer):
+		if len(buf.HasSS) > 0 && buf.HasSS[i] {
+			centerShade := palette.EdgeShade(buf.Dists[i])
+			cVals, cDists := buf.PixelCorners(x, y)
+			var cShades [4]float64
+			for k, d := range cDists {
+				if noEdgeDropout {
+					cShades[k] = 1.0
+				} else {
+					cShades[k] = palette.EdgeShade(d)
+				}
+			}
+			if noEdgeDropout {
+				centerShade = 1.0
+			}
+			if shading.DitherMode == palette.DitherBayer {
+				c = pal.ColorForSmoothBayerQuincunx(buf.Vals[i], centerShade, cVals, cShades, x+offX, y+offY, scale, effShading.Background, shading.ColorScheme)
+			} else {
+				c = pal.ColorForSmoothDiscreteQuincunx(buf.Vals[i], centerShade, cVals, cShades, scale, effShading.Background, shading.ColorScheme)
+			}
+		} else if buf.States[i] == fractal.PixelEmpty {
 			c = pal.InteriorColor(shading.ColorMode, shading.ColorScheme)
 		} else if shading.DitherMode == palette.DitherBayer {
 			shade := palette.EdgeShade(buf.Dists[i])
@@ -240,6 +271,13 @@ func (s ShadingState) wideRamp() int {
 	return 1
 }
 
+func (s ShadingState) palette() palette.Palette {
+	return palette.At(s.PaletteIdx).
+		WithReversed(s.ReversePalette).
+		WithSmoothDiscrete(s.SmoothDiscrete).
+		WithScheme(s.ColorScheme)
+}
+
 // supportsGlow reports whether the active color and glyph mode support subtle
 // tinted cell backgrounds (256-color and truecolor ramps, Braille, and line,
 // excluding indexed/discrete shade blocks which already fill bg with palette
@@ -248,7 +286,7 @@ func (s ShadingState) supportsGlow() bool {
 	if s.ColorMode != palette.Mode256 && s.ColorMode != palette.ModeTrueColor {
 		return false
 	}
-	if s.GlyphMode == palette.GlyphShade && (s.ColorMode == palette.Mode256 || palette.At(s.PaletteIdx).IsDiscrete()) {
+	if s.GlyphMode == palette.GlyphShade && (s.ColorMode == palette.Mode256 || s.palette().IsDiscrete()) {
 		return false
 	}
 	return s.GlyphMode == palette.GlyphBraille || s.GlyphMode == palette.GlyphLine || s.GlyphMode.IsRamp()
@@ -596,7 +634,7 @@ func renderFractalLayerCellsDirty(s tcell.Screen, layer *fractalLayer, buf *frac
 		return 0
 	}
 	sx, sy := shading.GlyphMode.SubpixelScale()
-	pal := palette.At(shading.PaletteIdx)
+	pal := shading.palette()
 	isTrueColor := shading.ColorMode == palette.ModeTrueColor
 	isMono := shading.ColorMode == palette.ModeMono
 	if !layer.valid || layer.w != sw || layer.h != sh ||
@@ -607,7 +645,7 @@ func renderFractalLayerCellsDirty(s tcell.Screen, layer *fractalLayer, buf *frac
 	}
 	needMonoRange := (isMono && shading.DitherMode == palette.DitherBayer) ||
 		(shading.GlyphMode == palette.GlyphBraille && ((isTrueColor && !pal.IsDiscrete()) || shading.DitherMode == palette.DitherBayer))
-	needBayerOff := needMonoRange || (isTrueColor && pal.IsDiscrete() && shading.DitherMode == palette.DitherBayer)
+	needBayerOff := needMonoRange || (isTrueColor && shading.DitherMode == palette.DitherBayer)
 	if needMonoRange {
 		lo, hi, _ := buf.LogEscapeRange()
 		offX, offY := worldBayerOffset(buf.VP, buf.W, buf.H)
@@ -813,7 +851,7 @@ func renderFractalCellsDirty(s cellSink, buf *fractal.FrameBuffer, shading Shadi
 	}
 	sx, sy := shading.GlyphMode.SubpixelScale()
 
-	pal := palette.At(shading.PaletteIdx).WithReversed(shading.ReversePalette)
+	pal := shading.palette()
 	userScale := shading.ColorScale
 	if shading.AutoColorScale > 0 {
 		userScale *= shading.AutoColorScale
@@ -939,7 +977,7 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 	s.LockRegion(0, 0, sw, sh, false)
 
 	st := tcell.StyleDefault
-	pal := palette.At(shading.PaletteIdx).WithReversed(shading.ReversePalette)
+	pal := shading.palette()
 	userScale := shading.ColorScale
 	if shading.AutoColorScale > 0 {
 		userScale *= shading.AutoColorScale
@@ -947,7 +985,7 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 	effScale := palette.EffectiveColorScale(buf.VP.SpanX, buf.VP.SpanY, userScale)
 
 	var offX, offY int
-	if ((shading.ColorMode != palette.ModeTrueColor || pal.IsDiscrete()) && shading.DitherMode == palette.DitherBayer) ||
+	if shading.DitherMode == palette.DitherBayer ||
 		(shading.GlyphMode == palette.GlyphBraille && (shading.ColorMode != palette.ModeMono || shading.DitherMode == palette.DitherBayer)) {
 		offX, offY = worldBayerOffset(buf.VP, buf.W, buf.H)
 	}

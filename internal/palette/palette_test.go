@@ -28,12 +28,31 @@ func TestPalettesAcrossColorModes(t *testing.T) {
 		t.Fatalf("FindIndex('sunset') = (%d, %v)", idx, ok)
 	}
 
-	// Verify 16-color terminals default to ANSI16, 256/truecolor default to Aurora.
+	// Verify 16-color terminals default to ANSI16, 256/truecolor default to Sunset.
 	if DefaultIndexForMode(Mode16) != IndexByName("ANSI16") {
 		t.Fatalf("expected Mode16 default palette ANSI16")
 	}
-	if DefaultIndexForMode(ModeTrueColor) != IndexByName("Aurora") {
-		t.Fatalf("expected ModeTrueColor default palette Aurora")
+	if DefaultIndexForMode(ModeTrueColor) != IndexByName("Sunset") {
+		t.Fatalf("expected ModeTrueColor default palette Sunset")
+	}
+
+	// Verify WithSmoothDiscrete widens non-monotonic discrete palettes and respects light scheme.
+	nord := At(IndexByName("Nord"))
+	if !nord.IsDiscrete() {
+		t.Fatalf("expected Nord to be discrete by default")
+	}
+	nordWide := nord.WithSmoothDiscrete(true)
+	if nordWide.IsDiscrete() {
+		t.Fatalf("expected Nord with SmoothDiscrete to report IsDiscrete()=false")
+	}
+	darkC := nordWide.WithScheme(SchemeDark).ColorForSmoothShaded(0.5, 1.0, ModeTrueColor, DefaultColorScale, RGB{})
+	lightC := nordWide.WithScheme(SchemeLight).ColorForSmoothShaded(0.5, 1.0, ModeTrueColor, DefaultColorScale, RGB{})
+	if darkC == lightC {
+		t.Fatalf("expected Nord wide-stop dark and light schemes to differ, both got %v", darkC)
+	}
+	// Monotonic discrete palettes stay discrete even when SmoothDiscrete is toggled on.
+	if !At(IndexByName("GameBoy")).WithSmoothDiscrete(true).IsDiscrete() {
+		t.Fatalf("expected GameBoy to stay discrete when SmoothDiscrete is enabled")
 	}
 
 	// RandomIndexForMode keeps Mode16 on ANSI16 and excludes Grayscale otherwise.

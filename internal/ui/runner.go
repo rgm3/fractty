@@ -795,8 +795,7 @@ func (c *computeWorker) cancelledForSS(gen uint64, scaleKey uint32) func() bool 
 		default:
 			return c.app.Generation() != gen ||
 				c.app.SubpixelScaleKey() != scaleKey ||
-				c.app.ColorMode() != palette.ModeTrueColor ||
-				c.app.IsDiscretePalette()
+				c.app.ColorMode() != palette.ModeTrueColor
 		}
 	}
 }

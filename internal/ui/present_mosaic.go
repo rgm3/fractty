@@ -53,7 +53,7 @@ func putBagCell(
 	if shading.Invert {
 		effBG = invBG
 	}
-	isSmoothTC := shading.ColorMode == palette.ModeTrueColor && !pal.IsDiscrete()
+	isSmoothTC := shading.ColorMode == palette.ModeTrueColor && !pal.IsDiscrete() && shading.DitherMode != palette.DitherBayer
 
 	var targetLin [8][3]float64
 	var qs [8]color.Color
@@ -277,7 +277,7 @@ func precomputeMosaicFrame(
 	if shading.Invert {
 		effShading.Background = invBG
 	}
-	isSmoothTC := shading.ColorMode == palette.ModeTrueColor && !pal.IsDiscrete()
+	isSmoothTC := shading.ColorMode == palette.ModeTrueColor && !pal.IsDiscrete() && shading.DitherMode != palette.DitherBayer
 	noDitherShading := shading
 	noDitherShading.DitherMode = palette.DitherNone
 	for sy := range buf.H {
@@ -451,7 +451,7 @@ func putMosaicCell(
 	}
 	effShading := shading
 	effShading.Background = effBG
-	isSmoothTC := shading.ColorMode == palette.ModeTrueColor && !pal.IsDiscrete()
+	isSmoothTC := shading.ColorMode == palette.ModeTrueColor && !pal.IsDiscrete() && shading.DitherMode != palette.DitherBayer
 	hasSSBuf := isSmoothTC && len(buf.HasSS) > 0
 	noDitherShading := shading
 	noDitherShading.DitherMode = palette.DitherNone

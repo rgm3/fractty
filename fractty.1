@@ -91,9 +91,10 @@ Invert ramp density or set interior and edge-blend polarity.
 Initial color palette name (or
 .B list
 to print available palettes):
-.BR Ocean ", " Fire ", " Twilight ", " Emerald ", " Spectrum ", " Grayscale ,
-.BR Aurora ", " Sunset ", " ANSI16 ", " GameBoy ", " CGA ", " AmberCRT ,
-.BR GreenCRT ", " C64 ", " PICO8 ", " Viridis ", " Inferno ", or " Plasma .
+.BR Sunset ", " Twilight ", " Ocean ", " Fire ", " Emerald ", " Grayscale ,
+.BR Viridis ", " Inferno ", " Plasma ", " Toxic ", " Rainbow ", " Flat3D ,
+.BR GameBoy ", " VirtualBoy ", " GreenCRT ", " AmberCRT ", " CGA ", " C64 ,
+.BR PICO8 ", " Nord ", " Solarized ", " Gruvbox ", or " ANSI16 .
 Default: random palette at startup (or
 .B ANSI16
 in 16-color mode).
@@ -177,7 +178,11 @@ Zoom out at the center.
 Rotate the plane clockwise or counter-clockwise by 15 degrees around the center.
 .TP
 .BR c " / " C
-Cycle forward or backward through color palettes.
+Open the interactive color palette picker.
+.TP
+.BR s " / " S
+Toggle smooth wide-stop transitions on non-monotonic discrete palettes
+(256-color and truecolor).
 .TP
 .BR v " / " V
 Reverse the active palette's stop order.
@@ -283,9 +288,9 @@ Launch the default overview:
 fractty
 .EE
 .TP
-Open Seahorse Valley in the Aurora palette:
+Open Seahorse Valley in the Twilight palette:
 .EX
-fractty \-\-bookmark seahorse \-\-palette Aurora
+fractty \-\-bookmark seahorse \-\-palette Twilight
 .EE
 .TP
 Jump to custom coordinates with a dark gray background blend:

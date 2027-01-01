@@ -98,6 +98,7 @@ type ShadingState struct {
 	Background     palette.RGB         // terminal background (--bg or OSC 11) that edges blend toward in truecolor
 	ColorScheme    palette.ColorScheme // detected terminal dark/light polarity
 	ReversePalette bool                // true when palette stop order is reversed (v/V)
+	SmoothDiscrete bool                // true when non-monotonic discrete palettes render as wide-stop smooth gradients
 }
 
 // OverlayKind identifies which modal overlay, if any, is currently open.
@@ -107,6 +108,7 @@ const (
 	OverlayNone OverlayKind = iota
 	OverlayHelp
 	OverlayBookmarks
+	OverlayPalettes
 )
 
 // ActivityPhase identifies the active background compute stage shown in the
@@ -144,7 +146,8 @@ type ChromeState struct {
 	Status       string
 	HUD          string // pinned coordinate & zoom readout when showHUD is enabled
 	Selection    SelectionBox
-	Rotating     bool          // true while actively dragging to rotate around the viewport center
+	Rotating        bool          // true while actively dragging to rotate around the viewport center
+	DraggingDensity bool          // true while actively dragging the palette density slider
 	Activity     ActivityPhase // active background compute stage for the bottom-right spinner
 	SpinnerFrame int           // braille spinner animation frame index while Activity != ActivityIdle
 }
@@ -184,6 +187,7 @@ const (
 	dragBoxPrimary
 	dragBoxSecondary
 	dragRotate
+	dragDensitySlider
 )
 
 // dragSession tracks a single active mouse gesture so drag state, anchor
@@ -238,13 +242,14 @@ type State struct {
 	autoColor       autoColorState
 	background      palette.RGB
 	colorScheme     palette.ColorScheme
-	reversePalette  bool
-	iterBonus       int
-	charAspect      float64
-	scrW, scrH      int // last known terminal size in cells (iteration limits depend on resolution)
-	activeOverlay   OverlayKind
-	bookmarkIdx     int
-	helpScroll      int
+	reversePalette      bool
+	smoothDiscrete      bool
+	iterBonus           int
+	charAspect          float64
+	scrW, scrH          int // last known terminal size in cells (iteration limits depend on resolution)
+	activeOverlay  OverlayKind
+	bookmarkIdx    int
+	helpScroll     int
 	showHUD         bool
 	unfocused       bool
 	focusGainedAt   time.Time
@@ -281,10 +286,9 @@ type State struct {
 	statusUntil     time.Time
 	activity        ActivityPhase
 	userMoved       bool
-	gen             atomic.Uint64
-	subpixelKey     atomic.Uint32
-	colorMode       atomic.Uint32
-	discretePalette atomic.Bool
+	gen         atomic.Uint64
+	subpixelKey atomic.Uint32
+	colorMode   atomic.Uint32
 
 	drag                dragSession
 	swallowMouseRelease bool
@@ -337,13 +341,6 @@ func (s *State) setColorModeLocked(m palette.ColorMode) {
 
 func (s *State) setPaletteIdxLocked(idx int) {
 	s.paletteIdx = idx
-	s.discretePalette.Store(palette.At(idx).IsDiscrete())
-}
-
-// IsDiscretePalette reports lock-free whether the active palette uses fixed
-// discrete stops (which never use Quincunx supersampling).
-func (s *State) IsDiscretePalette() bool {
-	return s.discretePalette.Load()
 }
 
 // ColorMode returns the active terminal color mode lock-free so render workers
@@ -512,9 +509,9 @@ func (s *State) ApplyStartupOptions(w, h int, opts config.Options) {
 			s.customGlyphMode = opts.GlyphMode
 		}
 	}
-	if opts.HasDitherMode && (s.caps.ColorMode != palette.ModeTrueColor || palette.At(s.paletteIdx).IsDiscrete()) {
+	if opts.HasDitherMode {
 		s.ditherMode = opts.DitherMode
-	} else if !opts.HasDitherMode && s.caps.ColorMode == palette.ModeTrueColor && palette.At(s.paletteIdx).IsDiscrete() {
+	} else if s.caps.ColorMode == palette.ModeTrueColor && palette.At(s.paletteIdx).IsDiscrete() {
 		s.ditherMode = palette.DitherBayer
 	}
 	s.useAttrs = opts.AttrMode != palette.AttrOff
@@ -673,6 +670,7 @@ func (s *State) shadingLocked() ShadingState {
 		Background:     s.background,
 		ColorScheme:    s.colorScheme,
 		ReversePalette: s.reversePalette,
+		SmoothDiscrete: s.smoothDiscrete,
 	}
 }
 
@@ -695,7 +693,8 @@ func (s *State) chromeLocked(now time.Time) ChromeState {
 		Status:      s.activeStatusLocked(now),
 		HUD:         hud,
 		Selection:   s.drag.selectionBox(),
-		Rotating:    s.drag.mode == dragRotate,
+		Rotating:        s.drag.mode == dragRotate,
+		DraggingDensity: s.drag.mode == dragDensitySlider,
 		Activity:    s.activity,
 	}
 }
@@ -1213,10 +1212,18 @@ func (s *State) adjustColorDensityWheelLocked(dir int, now time.Time) {
 		factor = wheelDensityBaseFactor + (wheelDensityMaxFactor-wheelDensityBaseFactor)*p
 	}
 
+	prev := s.colorScale
+	var next float64
 	if dir < 0 {
-		s.colorScale = min(max(s.colorScale/factor, palette.MinColorScale), palette.MaxColorScale)
+		next = min(max(prev/factor, palette.MinColorScale), palette.MaxColorScale)
 	} else {
-		s.colorScale = min(max(s.colorScale*factor, palette.MinColorScale), palette.MaxColorScale)
+		next = min(max(prev*factor, palette.MinColorScale), palette.MaxColorScale)
 	}
+	// Detent at DefaultColorScale (1.00x) so scrolling across 1.00 lands cleanly on it.
+	if (prev < palette.DefaultColorScale && next > palette.DefaultColorScale) ||
+		(prev > palette.DefaultColorScale && next < palette.DefaultColorScale) {
+		next = palette.DefaultColorScale
+	}
+	s.colorScale = next
 	s.setStatusLocked(fmt.Sprintf("Color density: %.2fx", s.colorScale))
 }

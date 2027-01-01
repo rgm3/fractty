@@ -97,38 +97,19 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 				s.setStatusLocked("Palette: not used in mono")
 				return DirtyChrome, false
 			}
-			wasDiscrete := palette.At(s.paletteIdx).IsDiscrete()
-			if str == "c" {
-				s.setPaletteIdxLocked((s.paletteIdx + 1) % palette.Count())
-			} else {
-				s.setPaletteIdxLocked((s.paletteIdx - 1 + palette.Count()) % palette.Count())
-			}
-			dirty := DirtyShading | DirtyChrome
-			if s.caps.ColorMode == palette.ModeTrueColor {
-				if palette.At(s.paletteIdx).IsDiscrete() {
-					s.ditherMode = palette.DitherBayer
-				} else {
-					s.ditherMode = palette.DitherNone
-					if wasDiscrete && usesQuincunxSS(s.caps.ColorMode, s.paletteIdx, s.glyphMode) {
-						dirty |= DirtyView
-					}
-				}
-			}
-			s.setStatusLocked(fmt.Sprintf("Palette: %s", palette.At(s.paletteIdx).Name))
-			return dirty, false
+			s.openOverlayLocked(OverlayPalettes)
+			return DirtyChrome, false
 		case "d", "D":
-			if s.caps.ColorMode == palette.ModeTrueColor && !palette.At(s.paletteIdx).IsDiscrete() {
-				s.setStatusLocked("Dither: n/a (smooth palette)")
+			if str == "d" {
+				return s.cycleDitherModeLocked(1), false
+			}
+			return s.cycleDitherModeLocked(-1), false
+		case "s", "S":
+			if s.caps.ColorMode != palette.ModeTrueColor && s.caps.ColorMode != palette.Mode256 {
+				s.setStatusLocked(fmt.Sprintf("Smooth stops: n/a in %s", s.caps.ColorMode))
 				return DirtyChrome, false
 			}
-			n := palette.DitherMode(palette.DitherCount())
-			if str == "d" {
-				s.ditherMode = (s.ditherMode + 1) % n
-			} else {
-				s.ditherMode = (s.ditherMode - 1 + n) % n
-			}
-			s.setStatusLocked(fmt.Sprintf("Dither: %s", s.ditherMode.Description()))
-			return DirtyShading | DirtyChrome, false
+			return s.toggleSmoothDiscreteLocked(), false
 		case "g", "G":
 			oldScaleKey := s.subpixelKey.Load()
 			hadSS := usesQuincunxSS(s.caps.ColorMode, s.paletteIdx, s.glyphMode)
@@ -210,13 +191,7 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 				s.setStatusLocked("Palette: not used in mono")
 				return DirtyChrome, false
 			}
-			s.reversePalette = !s.reversePalette
-			if s.reversePalette {
-				s.setStatusLocked("Palette order: reversed")
-			} else {
-				s.setStatusLocked("Palette order: normal")
-			}
-			return DirtyShading | DirtyChrome, false
+			return s.toggleReversePaletteLocked(), false
 		case "i", "I":
 			s.invert = !s.invert
 			if s.invert {
@@ -252,25 +227,37 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 			}
 		}
 	case tcell.KeyUp:
-		s.vp = fractal.PanViewport(s.vp, 0, -stepMult, w, h)
-		s.showViewStatusLocked()
-		s.markViewportChangedLocked()
-		return DirtyView | DirtyChrome, false
+		if next := fractal.PanViewport(s.vp, 0, -stepMult, w, h); next != s.vp {
+			s.vp = next
+			s.showViewStatusLocked()
+			s.markViewportChangedLocked()
+			return DirtyView | DirtyChrome, false
+		}
+		return DirtyNone, false
 	case tcell.KeyDown:
-		s.vp = fractal.PanViewport(s.vp, 0, stepMult, w, h)
-		s.showViewStatusLocked()
-		s.markViewportChangedLocked()
-		return DirtyView | DirtyChrome, false
+		if next := fractal.PanViewport(s.vp, 0, stepMult, w, h); next != s.vp {
+			s.vp = next
+			s.showViewStatusLocked()
+			s.markViewportChangedLocked()
+			return DirtyView | DirtyChrome, false
+		}
+		return DirtyNone, false
 	case tcell.KeyLeft:
-		s.vp = fractal.PanViewport(s.vp, -stepMult, 0, w, h)
-		s.showViewStatusLocked()
-		s.markViewportChangedLocked()
-		return DirtyView | DirtyChrome, false
+		if next := fractal.PanViewport(s.vp, -stepMult, 0, w, h); next != s.vp {
+			s.vp = next
+			s.showViewStatusLocked()
+			s.markViewportChangedLocked()
+			return DirtyView | DirtyChrome, false
+		}
+		return DirtyNone, false
 	case tcell.KeyRight:
-		s.vp = fractal.PanViewport(s.vp, stepMult, 0, w, h)
-		s.showViewStatusLocked()
-		s.markViewportChangedLocked()
-		return DirtyView | DirtyChrome, false
+		if next := fractal.PanViewport(s.vp, stepMult, 0, w, h); next != s.vp {
+			s.vp = next
+			s.showViewStatusLocked()
+			s.markViewportChangedLocked()
+			return DirtyView | DirtyChrome, false
+		}
+		return DirtyNone, false
 	case tcell.KeyHome:
 		if len(config.BuiltinBookmarks) > 0 {
 			s.bookmarkIdx = 0
@@ -294,6 +281,8 @@ func (s *State) handleOverlayKeyLocked(ev *tcell.EventKey, w, h int) (DirtyFlags
 		return s.handleHelpKeyLocked(ev)
 	case OverlayBookmarks:
 		return s.handleBookmarksKeyLocked(ev, w, h)
+	case OverlayPalettes:
+		return s.handlePalettesKeyLocked(ev)
 	default:
 		return DirtyNone, false
 	}
@@ -339,6 +328,13 @@ func (s *State) handleHelpKeyLocked(ev *tcell.EventKey) (DirtyFlags, bool) {
 			return scrollBy(1), false
 		case "b", "B":
 			s.openOverlayLocked(OverlayBookmarks)
+			return DirtyChrome, false
+		case "c", "C":
+			if s.caps.ColorMode == palette.ModeMono {
+				s.setStatusLocked("Palette: not used in mono")
+				return DirtyChrome, false
+			}
+			s.openOverlayLocked(OverlayPalettes)
 			return DirtyChrome, false
 		case "q":
 			return DirtyNone, true
@@ -421,6 +417,13 @@ func (s *State) handleBookmarksKeyLocked(ev *tcell.EventKey, w, h int) (DirtyFla
 		case "b", "B":
 			s.openOverlayLocked(OverlayNone)
 			return DirtyChrome, false
+		case "c", "C":
+			if s.caps.ColorMode == palette.ModeMono {
+				s.setStatusLocked("Palette: not used in mono")
+				return DirtyChrome, false
+			}
+			s.openOverlayLocked(OverlayPalettes)
+			return DirtyChrome, false
 		case "?", "h", "H":
 			s.openOverlayLocked(OverlayHelp)
 			return DirtyChrome, false
@@ -454,6 +457,124 @@ func (s *State) handleBookmarksKeyLocked(ev *tcell.EventKey, w, h int) (DirtyFla
 	return DirtyNone, false
 }
 
+func (s *State) applyPaletteIdxLocked(idx int) DirtyFlags {
+	wasDiscrete := palette.At(s.paletteIdx).WithSmoothDiscrete(s.smoothDiscrete).IsDiscrete()
+	s.setPaletteIdxLocked(idx)
+	dirty := DirtyShading | DirtyChrome
+	if s.caps.ColorMode == palette.ModeTrueColor {
+		if palette.At(s.paletteIdx).WithSmoothDiscrete(s.smoothDiscrete).IsDiscrete() {
+			s.ditherMode = palette.DitherBayer
+		} else if wasDiscrete {
+			s.ditherMode = palette.DitherNone
+			if usesQuincunxSS(s.caps.ColorMode, s.paletteIdx, s.glyphMode) {
+				dirty |= DirtyView
+			}
+		}
+	}
+	return dirty
+}
+
+func (s *State) cycleDitherModeLocked(dir int) DirtyFlags {
+	n := palette.DitherMode(palette.DitherCount())
+	if dir >= 0 {
+		s.ditherMode = (s.ditherMode + 1) % n
+	} else {
+		s.ditherMode = (s.ditherMode - 1 + n) % n
+	}
+	s.setStatusLocked(fmt.Sprintf("Dither: %s", s.ditherMode.Description()))
+	return DirtyShading | DirtyChrome
+}
+
+func (s *State) toggleReversePaletteLocked() DirtyFlags {
+	s.reversePalette = !s.reversePalette
+	if s.reversePalette {
+		s.setStatusLocked("Palette order: reversed")
+	} else {
+		s.setStatusLocked("Palette order: normal")
+	}
+	return DirtyShading | DirtyChrome
+}
+
+func (s *State) toggleSmoothDiscreteLocked() DirtyFlags {
+	s.smoothDiscrete = !s.smoothDiscrete
+	if s.smoothDiscrete {
+		s.setStatusLocked("Smooth stops: on")
+	} else {
+		s.setStatusLocked("Smooth stops: off")
+	}
+	return DirtyShading | DirtyChrome
+}
+
+func (s *State) closePalettesOverlayLocked() DirtyFlags {
+	s.setStatusLocked(fmt.Sprintf("Palette: %s", palette.At(s.paletteIdx).Name))
+	s.openOverlayLocked(OverlayNone)
+	return DirtyChrome
+}
+
+func (s *State) handlePalettesKeyLocked(ev *tcell.EventKey) (DirtyFlags, bool) {
+	switch ev.Key() {
+	case tcell.KeyLeft:
+		s.adjustColorDensityLocked(-1, ev.Repeat(), ev.When())
+		return DirtyShading | DirtyChrome, false
+	case tcell.KeyRight:
+		s.adjustColorDensityLocked(1, ev.Repeat(), ev.When())
+		return DirtyShading | DirtyChrome, false
+	case tcell.KeyRune:
+		if ev.Modifiers()&tcell.ModCtrl == 0 {
+			switch ev.Str() {
+			case "c", "C":
+				s.setStatusLocked(fmt.Sprintf("Palette: %s", palette.At(s.paletteIdx).Name))
+				s.openOverlayLocked(OverlayNone)
+				return DirtyChrome, false
+			case "b", "B":
+				s.openOverlayLocked(OverlayBookmarks)
+				return DirtyChrome, false
+			case "?", "h", "H":
+				s.openOverlayLocked(OverlayHelp)
+				return DirtyChrome, false
+			case "v", "V":
+				return s.toggleReversePaletteLocked(), false
+			case "s", "S":
+				return s.toggleSmoothDiscreteLocked(), false
+			case "d", "D":
+				if ev.Str() == "d" {
+					return s.cycleDitherModeLocked(1), false
+				}
+				return s.cycleDitherModeLocked(-1), false
+			case ",", "<":
+				s.adjustColorDensityLocked(-1, ev.Repeat(), ev.When())
+				return DirtyShading | DirtyChrome, false
+			case ".", ">":
+				s.adjustColorDensityLocked(1, ev.Repeat(), ev.When())
+				return DirtyShading | DirtyChrome, false
+			case "q":
+				return DirtyNone, true
+			}
+		}
+	}
+
+	n := palette.Count()
+	nextIdx, action := handleListKey(ev, s.paletteIdx, n)
+	switch action {
+	case listActionCancel:
+		return s.closePalettesOverlayLocked(), false
+	case listActionMove:
+		if n > 0 && nextIdx != s.paletteIdx {
+			return s.applyPaletteIdxLocked(nextIdx), false
+		}
+		return DirtyNone, false
+	case listActionConfirm:
+		dirty := DirtyChrome
+		if n > 0 && nextIdx != s.paletteIdx {
+			dirty |= s.applyPaletteIdxLocked(nextIdx)
+		}
+		s.setStatusLocked(fmt.Sprintf("Palette: %s", palette.At(s.paletteIdx).Name))
+		s.openOverlayLocked(OverlayNone)
+		return dirty, false
+	}
+	return DirtyNone, false
+}
+
 // HandleMouseEvent processes a mouse event and returns the resulting DirtyFlags.
 func (s *State) HandleMouseEvent(ev *tcell.EventMouse, w, h int) DirtyFlags {
 	s.mu.Lock()
@@ -464,14 +585,34 @@ func (s *State) HandleMouseEvent(ev *tcell.EventMouse, w, h int) DirtyFlags {
 	buttons := ev.Buttons()
 	mods := ev.Modifiers()
 
+	// Ignore wheel events while the terminal window is unfocused.
+	if s.unfocused && buttons&(tcell.WheelUp|tcell.WheelDown|tcell.WheelLeft|tcell.WheelRight) != 0 {
+		return DirtyNone
+	}
+
 	// If an overlay is open, wheel events scroll it, left-clicking a bookmark
 	// row selects it, and clicking elsewhere dismisses the dialog.
 	if s.activeOverlay != OverlayNone {
+		if s.swallowMouseRelease {
+			if buttons&(tcell.ButtonPrimary|tcell.ButtonSecondary|tcell.ButtonMiddle) == 0 {
+				s.swallowMouseRelease = false
+			}
+			return DirtyNone
+		}
 		if buttons&(tcell.WheelUp|tcell.WheelDown) != 0 {
-			return s.handleOverlayWheelLocked(buttons, ev.When())
+			return s.handleOverlayWheelLocked(x, y, buttons, ev.When())
 		}
 		if buttons&(tcell.ButtonPrimary|tcell.ButtonSecondary) != 0 {
 			if s.inFocusGraceLocked(ev.When()) {
+				return DirtyNone
+			}
+			if s.activeOverlay == OverlayPalettes && buttons&tcell.ButtonPrimary != 0 && s.drag.mode == dragDensitySlider {
+				if sy, tx0, tx1, ok := paletteDensitySliderRect(s.scrW, s.scrH, s.paletteIdx, palette.Count()); ok && sy >= 0 {
+					next := paletteDensityFromX(x, tx0, tx1)
+					s.colorScale = next
+					s.setStatusLocked(fmt.Sprintf("Color density: %.2f×", next))
+					return DirtyShading | DirtyChrome
+				}
 				return DirtyNone
 			}
 			s.swallowMouseRelease = true
@@ -483,6 +624,37 @@ func (s *State) HandleMouseEvent(ev *tcell.EventMouse, w, h int) DirtyFlags {
 					}
 					return DirtyChrome
 				}
+			}
+			if s.activeOverlay == OverlayPalettes {
+				if buttons&tcell.ButtonPrimary != 0 {
+					if sy, tx0, tx1, ok := paletteDensitySliderRect(s.scrW, s.scrH, s.paletteIdx, palette.Count()); ok && y == sy && x >= tx0 && x < tx1 {
+						s.drag = dragSession{mode: dragDensitySlider, startX: x, startY: y, curX: x, curY: y}
+						s.swallowMouseRelease = false
+						next := paletteDensityFromX(x, tx0, tx1)
+						s.colorScale = next
+						s.setStatusLocked(fmt.Sprintf("Color density: %.2f×", next))
+						return DirtyShading | DirtyChrome
+					}
+					if ry, rx0, rx1, ok := paletteReverseRect(s.scrW, s.scrH, s.paletteIdx, palette.Count()); ok && y == ry && x >= rx0 && x < rx1 {
+						return s.toggleReversePaletteLocked()
+					}
+					if sy, sx0, sx1, ok := paletteSmoothRect(s.scrW, s.scrH, s.paletteIdx, palette.Count()); ok && y == sy && x >= sx0 && x < sx1 {
+						return s.toggleSmoothDiscreteLocked()
+					}
+					if dy, dx0, dx1, ok := paletteDitherRect(s.scrW, s.scrH, s.paletteIdx, palette.Count()); ok && y == dy && x >= dx0 && x < dx1 {
+						return s.cycleDitherModeLocked(1)
+					}
+					if idx, ok := paletteAt(s.scrW, s.scrH, s.paletteIdx, palette.Count(), x, y); ok {
+						if idx != s.paletteIdx {
+							return s.applyPaletteIdxLocked(idx)
+						}
+						return DirtyNone
+					}
+				}
+				s.setStatusLocked(fmt.Sprintf("Palette: %s", palette.At(s.paletteIdx).Name))
+				s.openOverlayLocked(OverlayNone)
+				s.drag = dragSession{}
+				return DirtyChrome
 			}
 			s.openOverlayLocked(OverlayNone)
 			s.drag = dragSession{}
@@ -733,7 +905,7 @@ func (s *State) allowOverlayWheelLocked(overlay OverlayKind, dir int, now time.T
 	return true
 }
 
-func (s *State) handleOverlayWheelLocked(buttons tcell.ButtonMask, now time.Time) DirtyFlags {
+func (s *State) handleOverlayWheelLocked(x, y int, buttons tcell.ButtonMask, now time.Time) DirtyFlags {
 	delta := 0
 	if buttons&tcell.WheelUp != 0 {
 		delta = -1
@@ -742,6 +914,13 @@ func (s *State) handleOverlayWheelLocked(buttons tcell.ButtonMask, now time.Time
 	}
 	if delta == 0 {
 		return DirtyNone
+	}
+	if s.activeOverlay == OverlayPalettes {
+		if layout, sliderY, ok := computePaletteModalLayout(s.scrW, s.scrH, palette.Count(), s.paletteIdx); ok && !layout.compact && y == sliderY && x > layout.x0 && x < layout.x0+layout.w-1 {
+			// Wheel up increases density, wheel down decreases (matching Alt+wheel).
+			s.adjustColorDensityWheelLocked(-delta, now)
+			return DirtyShading | DirtyChrome
+		}
 	}
 	if !s.allowOverlayWheelLocked(s.activeOverlay, delta, now) {
 		return DirtyNone
@@ -765,6 +944,16 @@ func (s *State) handleOverlayWheelLocked(buttons tcell.ButtonMask, now time.Time
 		}
 		s.bookmarkIdx = next
 		return DirtyChrome
+	case OverlayPalettes:
+		n := palette.Count()
+		if n <= 0 {
+			return DirtyNone
+		}
+		next := min(max(s.paletteIdx+delta, 0), n-1)
+		if next == s.paletteIdx {
+			return DirtyNone
+		}
+		return s.applyPaletteIdxLocked(next)
 	default:
 		return DirtyNone
 	}
