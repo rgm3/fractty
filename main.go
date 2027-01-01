@@ -117,7 +117,7 @@ func runPrintMode(opts config.Options, stdoutFD int, stdoutIsTTY bool) error {
 		}
 	}
 	if stdoutIsTTY && (effMode != palette.ModeMono || opts.AttrMode == palette.AttrOn) {
-		if restore := enableStdoutVT(os.Stdout); restore != nil {
+		if restore := termbg.EnableStdoutVT(os.Stdout); restore != nil {
 			defer restore()
 		}
 	}

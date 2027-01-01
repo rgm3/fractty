@@ -1,7 +1,7 @@
 # How frac`tty` Works
 
 This document covers the mathematics, coloring, and rendering techniques behind
-[fractty](README.md).
+[fractty](../README.md).
 
 - [The Mandelbrot set](#the-mandelbrot-set)
 - [Escape time and smooth coloring](#escape-time-and-smooth-coloring)

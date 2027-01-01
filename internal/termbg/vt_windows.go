@@ -3,7 +3,7 @@
 
 //go:build windows
 
-package main
+package termbg
 
 import (
 	"os"
@@ -11,12 +11,12 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// enableStdoutVT turns on Virtual Terminal (ANSI escape) processing for f so
+// EnableStdoutVT turns on Virtual Terminal (ANSI escape) processing for f so
 // --print mode renders colors and attributes instead of literal escape codes
 // in legacy Windows consoles. Interactive mode relies on tcell for this.
 // The returned function restores the previous console mode, or nil if no
 // change was needed or possible.
-func enableStdoutVT(f *os.File) func() {
+func EnableStdoutVT(f *os.File) func() {
 	h := windows.Handle(f.Fd())
 	var mode uint32
 	if err := windows.GetConsoleMode(h, &mode); err != nil {

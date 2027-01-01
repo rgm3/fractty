@@ -28,7 +28,7 @@ Press `?` or `h` in the app for the full list of controls.
 | Coords HUD | `Space` (pin / hide) | |
 | Help / quit | `?` or `h` / `q` | |
 
-Iterations are tuned automatically (see [MATH.md](MATH.md#iteration-limits));
+Iterations are tuned automatically (see [MATH.md](docs/MATH.md#iteration-limits));
 `n` / `N` or `--iter` take manual control until you reset or jump to a bookmark.
 
 ### Command-Line Flags
@@ -66,7 +66,7 @@ fractty --bookmark seahorse
 fractty --center -0.088,0.654 --zoom 250 --palette Sunset
 ```
 
-See [EXAMPLES.md](EXAMPLES.md) for retro line-printer recreations, custom
+See [EXAMPLES.md](docs/EXAMPLES.md) for retro line-printer recreations, custom
 Unicode/emoji character sets, and more command-line examples.
 
 ## Install & Build
@@ -112,7 +112,7 @@ go test ./...
 
 ## How It Works
 
-See [MATH.md](MATH.md) for the math and rendering details—smooth coloring,
+See [MATH.md](docs/MATH.md) for the math and rendering details—smooth coloring,
 distance estimation, automatic iteration limits, Mariani–Silver subdivision,
 Brent's cycle detection, and double-double deep-zoom arithmetic.
 
@@ -130,14 +130,14 @@ On truecolor terminals, fractty runs a Quincunx anti-aliasing pass after the
 initial preview, which can be noticeably slow in large windows. If a frame
 still looks under-iterated, fractty also doubles the iteration limit and
 recomputes only the pixels that had not escaped. See
-[Iteration limits](MATH.md#iteration-limits).
+[Iteration limits](docs/MATH.md#iteration-limits).
 
 ### Why do deep zooms get slower?
 
 Deep zooms need more iterations per pixel (each nested minibrot multiplies
 escape times). Below a 10⁻¹² view span every iteration also uses software
 double-double arithmetic, which is several times slower than hardware float64.
-See [Rendering shortcuts](MATH.md#rendering-shortcuts).
+See [Rendering shortcuts](docs/MATH.md#rendering-shortcuts).
 
 ## Thanks & Inspiration
 
