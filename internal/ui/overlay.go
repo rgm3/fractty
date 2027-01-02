@@ -227,7 +227,7 @@ func PresentOverlays(s tcell.Screen, overlay OverlayState) {
 	if sw <= 0 || sh <= 0 {
 		return
 	}
-	drawOverlays(s, overlay, overlay.ShadingState.wideRamp(), false)
+	drawOverlays(s, overlay, overlay.wideRamp(), false)
 	s.Show()
 }
 
@@ -1023,10 +1023,6 @@ func logSliderKnobOffset(val, minVal, defVal, maxVal float64, trackW int) int {
 
 func paletteDensityFromX(x, trackX0, trackX1 int) float64 {
 	return logSliderValueFromX(x, trackX0, trackX1, palette.MinColorScale, palette.DefaultColorScale, palette.MaxColorScale)
-}
-
-func paletteDensityKnobOffset(scale float64, trackW int) int {
-	return logSliderKnobOffset(scale, palette.MinColorScale, palette.DefaultColorScale, palette.MaxColorScale, trackW)
 }
 
 type pickerSliderSpec struct {

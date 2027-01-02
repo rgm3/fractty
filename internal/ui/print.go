@@ -198,13 +198,14 @@ func writeCaptureScreen(w io.Writer, cs *captureScreen, mode palette.ColorMode, 
 }
 
 func writeSGRDiff(bw *bufio.Writer, resetWeight, bold, dim bool, fg color.Color, emitFG bool, bg color.Color, emitBG bool, mode palette.ColorMode) {
-	bw.WriteString("\x1b[")
+	// bufio.Writer retains any write error and surfaces it on the caller's Flush.
+	_, _ = bw.WriteString("\x1b[")
 	needSep := false
 	writeCode := func(code string) {
 		if needSep {
-			bw.WriteByte(';')
+			_ = bw.WriteByte(';')
 		}
-		bw.WriteString(code)
+		_, _ = bw.WriteString(code)
 		needSep = true
 	}
 	if resetWeight {
@@ -218,41 +219,41 @@ func writeSGRDiff(bw *bufio.Writer, resetWeight, bold, dim bool, fg color.Color,
 	}
 	if emitFG {
 		if needSep {
-			bw.WriteByte(';')
+			_ = bw.WriteByte(';')
 		}
 		writeColorParam(bw, fg, false, mode)
 		needSep = true
 	}
 	if emitBG {
 		if needSep {
-			bw.WriteByte(';')
+			_ = bw.WriteByte(';')
 		}
 		writeColorParam(bw, bg, true, mode)
 	}
-	bw.WriteByte('m')
+	_ = bw.WriteByte('m')
 }
 
 func writeColorParam(bw *bufio.Writer, c color.Color, isBG bool, mode palette.ColorMode) {
 	if c == color.Default || c == color.None || !c.Valid() {
 		if isBG {
-			bw.WriteString("49")
+			_, _ = bw.WriteString("49")
 		} else {
-			bw.WriteString("39")
+			_, _ = bw.WriteString("39")
 		}
 		return
 	}
 	if mode == palette.ModeTrueColor && c.IsRGB() {
 		r, g, b := c.RGB()
 		if isBG {
-			bw.WriteString("48;2;")
+			_, _ = bw.WriteString("48;2;")
 		} else {
-			bw.WriteString("38;2;")
+			_, _ = bw.WriteString("38;2;")
 		}
-		bw.WriteString(strconv.Itoa(int(r)))
-		bw.WriteByte(';')
-		bw.WriteString(strconv.Itoa(int(g)))
-		bw.WriteByte(';')
-		bw.WriteString(strconv.Itoa(int(b)))
+		_, _ = bw.WriteString(strconv.Itoa(int(r)))
+		_ = bw.WriteByte(';')
+		_, _ = bw.WriteString(strconv.Itoa(int(g)))
+		_ = bw.WriteByte(';')
+		_, _ = bw.WriteString(strconv.Itoa(int(b)))
 		return
 	}
 	// Check the 16 standard ANSI slots before 38;5;N / 48;5;N: indices 0-15
@@ -274,31 +275,31 @@ func writeColorParam(bw *bufio.Writer, c color.Color, isBG bool, mode palette.Co
 				code = 90 + (idx - 8)
 			}
 		}
-		bw.WriteString(strconv.Itoa(code))
+		_, _ = bw.WriteString(strconv.Itoa(code))
 		return
 	}
 	if mode == palette.Mode256 {
 		if c >= color.XTerm0 && c < color.XTerm0+256 {
 			idx := int(c - color.XTerm0)
 			if isBG {
-				bw.WriteString("48;5;")
+				_, _ = bw.WriteString("48;5;")
 			} else {
-				bw.WriteString("38;5;")
+				_, _ = bw.WriteString("38;5;")
 			}
-			bw.WriteString(strconv.Itoa(idx))
+			_, _ = bw.WriteString(strconv.Itoa(idx))
 			return
 		}
 	}
 	// Fallback for RGB colors in indexed modes.
 	r, g, b := c.RGB()
 	if isBG {
-		bw.WriteString("48;2;")
+		_, _ = bw.WriteString("48;2;")
 	} else {
-		bw.WriteString("38;2;")
+		_, _ = bw.WriteString("38;2;")
 	}
-	bw.WriteString(strconv.Itoa(int(r)))
-	bw.WriteByte(';')
-	bw.WriteString(strconv.Itoa(int(g)))
-	bw.WriteByte(';')
-	bw.WriteString(strconv.Itoa(int(b)))
+	_, _ = bw.WriteString(strconv.Itoa(int(r)))
+	_ = bw.WriteByte(';')
+	_, _ = bw.WriteString(strconv.Itoa(int(g)))
+	_ = bw.WriteByte(';')
+	_, _ = bw.WriteString(strconv.Itoa(int(b)))
 }

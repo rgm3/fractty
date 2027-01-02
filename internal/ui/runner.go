@@ -456,7 +456,6 @@ func (u *uiPresenter) run() {
 		fromTimer := false
 		if pending != nil {
 			ev := pending
-			pending = nil
 			var quitNow bool
 			pending, quitNow = u.processEventBurst(evCh, ev)
 			if quitNow {

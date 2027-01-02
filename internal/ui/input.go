@@ -1123,7 +1123,7 @@ func (s *State) handleOverlayWheelLocked(x, y int, buttons tcell.ButtonMask, now
 		return s.applyPaletteIdxLocked(next)
 	case OverlayGlyphs:
 		modes := s.availableGlyphModesLocked()
-		if len(modes) <= 0 {
+		if len(modes) == 0 {
 			return DirtyNone
 		}
 		curIdx := glyphModeIndex(modes, s.glyphMode)

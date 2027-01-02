@@ -343,7 +343,7 @@ func TestAdaptiveMaxIter(t *testing.T) {
 
 	// Higher resolution (smaller font) behaves like extra zoom.
 	hiRes := BaseMaxIter(DefaultViewport(), 800, 480)
-	if !(hiRes > baseIter) {
+	if hiRes <= baseIter {
 		t.Fatalf("expected higher resolution to increase maxIter: hiRes=%d <= base=%d", hiRes, baseIter)
 	}
 

@@ -220,28 +220,32 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 	versionFlag := fs.Bool("version", false, "Print version information and exit")
 
 	fs.Usage = func() {
-		fmt.Fprintf(stderr, "fractty - interactive Mandelbrot set explorer in your terminal\n\n")
-		fmt.Fprintf(stderr, "Usage: fractty [options]\n\n")
-		fmt.Fprintf(stderr, "Options:\n")
-		fmt.Fprintf(stderr, "  --color <mode>     auto|mono|16|256|truecolor (default: auto)\n")
-		fmt.Fprintf(stderr, "  --dither <mode>    auto|none|bayer dithering for <=256 colors\n")
-		fmt.Fprintf(stderr, "  --glyphs <mode>    auto, half, quad, mosaic, braille, shade, ascii,\n")
-		fmt.Fprintf(stderr, "                     ascii-fine, ascii-hd, line, \"[...]\", \"{...}\"\n")
-		fmt.Fprintf(stderr, "  --attrs <mode>     Dim/bold SGR attributes: auto|on|off\n")
-		fmt.Fprintf(stderr, "  --glow <mode>      Tinted cell backgrounds: auto|on|off\n")
-		fmt.Fprintf(stderr, "  --invert           Invert ramp density or interior/edge polarity\n")
-		fmt.Fprintf(stderr, "  --palette <name>   Initial palette (default: random; \"list\" to show)\n")
-		fmt.Fprintf(stderr, "  --center <re,im>   Center coordinate (e.g. -0.088,0.654)\n")
-		fmt.Fprintf(stderr, "  --zoom <factor>    Zoom magnification (e.g. 1e4)\n")
-		fmt.Fprintf(stderr, "  --rotate <deg>     Clockwise rotation in degrees (e.g. 45)\n")
-		fmt.Fprintf(stderr, "  --bookmark <name>  Jump to a built-in location (\"list\" to show)\n")
-		fmt.Fprintf(stderr, "  --iter <n>         Fix max iterations (%d..%d)\n", fractal.MinManualIter, fractal.MaxMaxIter)
-		fmt.Fprintf(stderr, "  --aspect <ratio>   Cell width:height ratio (%.2f..%.2f; default %.2f)\n", fractal.MinCharAspect, fractal.MaxCharAspect, fractal.DefaultCharAspect)
-		fmt.Fprintf(stderr, "  --bg <RRGGBB>      Terminal background color (default: auto-detect)\n")
-		fmt.Fprintf(stderr, "  --print [WxH]      Render one frame (e.g. 80x23)\n")
-		fmt.Fprintf(stderr, "  --version          Print version information\n")
-		fmt.Fprintf(stderr, "  --help, -h         Show this help message\n")
-		fmt.Fprintf(stderr, "\nPress '?' or 'h' inside fractty for keyboard and mouse controls.\n")
+		_, _ = fmt.Fprintf(stderr, `fractty - interactive Mandelbrot set explorer in your terminal
+
+Usage: fractty [options]
+
+Options:
+  --color <mode>     auto|mono|16|256|truecolor (default: auto)
+  --dither <mode>    auto|none|bayer dithering for <=256 colors
+  --glyphs <mode>    auto, half, quad, mosaic, braille, shade, ascii,
+                     ascii-fine, ascii-hd, line, "[...]", "{...}"
+  --attrs <mode>     Dim/bold SGR attributes: auto|on|off
+  --glow <mode>      Tinted cell backgrounds: auto|on|off
+  --invert           Invert ramp density or interior/edge polarity
+  --palette <name>   Initial palette (default: random; "list" to show)
+  --center <re,im>   Center coordinate (e.g. -0.088,0.654)
+  --zoom <factor>    Zoom magnification (e.g. 1e4)
+  --rotate <deg>     Clockwise rotation in degrees (e.g. 45)
+  --bookmark <name>  Jump to a built-in location ("list" to show)
+  --iter <n>         Fix max iterations (%d..%d)
+  --aspect <ratio>   Cell width:height ratio (%.2f..%.2f; default %.2f)
+  --bg <RRGGBB>      Terminal background color (default: auto-detect)
+  --print [WxH]      Render one frame (e.g. 80x23)
+  --version          Print version information
+  --help, -h         Show this help message
+
+Press '?' or 'h' inside fractty for keyboard and mouse controls.
+`, fractal.MinManualIter, fractal.MaxMaxIter, fractal.MinCharAspect, fractal.MaxCharAspect, fractal.DefaultCharAspect)
 	}
 
 	if err := fs.Parse(normalizePrintFlag(args)); err != nil {

@@ -725,7 +725,7 @@ func TestAutoIterations(t *testing.T) {
 	// A bigger terminal (smaller font) resolves finer detail and gets more iterations.
 	big := NewState()
 	big.ApplyStartupOptions(320, 100, config.Options{PaletteIndex: -1})
-	if got := big.Snapshot().MaxIter; !(got > fractal.DefaultMaxIter) {
+	if got := big.Snapshot().MaxIter; got <= fractal.DefaultMaxIter {
 		t.Fatalf("high-res launch maxIter = %d, want > %d", got, fractal.DefaultMaxIter)
 	}
 
@@ -1168,7 +1168,7 @@ func TestAutoColorScaleAdaptsToSpreadAndStaysPanInvariant(t *testing.T) {
 	shallowVP := fractal.ViewportFromCenterZoom(-1.768, 0.0, 50, w, h, fractal.DefaultCharAspect)
 	dShallow := bookmarkFlightDuration(defVP, defVP, shallowVP)
 	dDeep := bookmarkFlightDuration(defVP, defVP, deepVP)
-	if !(dDeep > dShallow && dDeep <= bookmarkAnimMaxDuration && dShallow >= bookmarkAnimMinDuration) {
+	if dDeep <= dShallow || dDeep > bookmarkAnimMaxDuration || dShallow < bookmarkAnimMinDuration {
 		t.Fatalf("flight durations: shallow=%v deep=%v", dShallow, dDeep)
 	}
 }

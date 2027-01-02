@@ -51,12 +51,12 @@ func query(timeout time.Duration) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer windows.CloseHandle(in)
+	defer func() { _ = windows.CloseHandle(in) }()
 	out, err := openConsole("CONOUT$")
 	if err != nil {
 		return nil, err
 	}
-	defer windows.CloseHandle(out)
+	defer func() { _ = windows.CloseHandle(out) }()
 
 	var inMode, outMode uint32
 	if err := windows.GetConsoleMode(in, &inMode); err != nil {
@@ -70,11 +70,11 @@ func query(timeout time.Duration) ([]byte, error) {
 	if err := windows.SetConsoleMode(in, windows.ENABLE_VIRTUAL_TERMINAL_INPUT); err != nil {
 		return nil, err
 	}
-	defer windows.SetConsoleMode(in, inMode)
+	defer func() { _ = windows.SetConsoleMode(in, inMode) }()
 	if err := windows.SetConsoleMode(out, outMode|windows.ENABLE_PROCESSED_OUTPUT|windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING); err != nil {
 		return nil, err
 	}
-	defer windows.SetConsoleMode(out, outMode)
+	defer func() { _ = windows.SetConsoleMode(out, outMode) }()
 
 	var written uint32
 	if err := windows.WriteFile(out, []byte(querySeq), &written, nil); err != nil {
