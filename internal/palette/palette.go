@@ -115,7 +115,7 @@ type Palette struct {
 	lightStopsRGB  []rgbStop // optional light-mode stop variant for discrete palettes
 	ditherStopsRGB []rgbStop // deduplicated cycle stops for truecolor Bayer dithering on smooth palettes
 	reversed       bool      // true when palette stop order is flipped at runtime (v/V)
-	smoothDiscrete bool      // true when non-monotonic discrete palettes render as wide-stop smooth gradients
+	smoothDiscrete bool      // true when discrete palettes render as wide-stop smooth gradients
 	lightScheme    bool      // true when sampling light-mode variants in smoothDiscrete mode
 	stopsHSV       []hsvStop
 	ramp256        []int
@@ -123,6 +123,7 @@ type Palette struct {
 	lut            *[trueColorLUTSize]rgbStop
 	wideLUT        *[trueColorLUTSize]rgbStop
 	wideLightLUT   *[trueColorLUTSize]rgbStop
+	symmetricStops bool // true when stopsRGB is palindromic (dual-freq samples [0, 0.5))
 }
 
 // IsMonotonic reports whether p maps escape counts monotonically across the
@@ -137,14 +138,10 @@ func (p Palette) WithReversed(rev bool) Palette {
 	return p
 }
 
-// WithSmoothDiscrete returns a copy of p that renders non-monotonic discrete
-// palettes as wide-stop (3x plateau) smooth gradients in truecolor when smooth is true.
+// WithSmoothDiscrete returns a copy of p that renders discrete palettes as
+// smooth gradients in truecolor (and 256-color) when smooth is true.
 func (p Palette) WithSmoothDiscrete(smooth bool) Palette {
-	if smooth && p.discrete && !p.monotonic {
-		p.smoothDiscrete = true
-	} else {
-		p.smoothDiscrete = false
-	}
+	p.smoothDiscrete = smooth && p.discrete
 	return p
 }
 
@@ -156,9 +153,9 @@ func (p Palette) WithScheme(scheme ColorScheme) Palette {
 }
 
 // SupportsSmoothDiscrete reports whether p can toggle between discrete stops
-// and wide-stop smooth plateaus (true for non-monotonic discrete palettes).
+// and smooth gradients (true for all discrete palettes).
 func (p Palette) SupportsSmoothDiscrete() bool {
-	return p.discrete && !p.monotonic
+	return p.discrete
 }
 
 // IsDiscrete reports whether p currently uses fixed discrete color stops
@@ -243,13 +240,9 @@ var allPalettes = []Palette{
 	{
 		Name: "Grayscale",
 		stopsRGB: []rgbStop{
-			{24, 24, 28},
-			{90, 92, 98},
-			{172, 174, 180},
-			{244, 244, 248},
-			{156, 158, 164},
-			{68, 70, 76},
-			{24, 24, 28},
+			{17, 17, 17},
+			{255, 255, 255},
+			{17, 17, 17},
 		},
 		ramp16: []color.Color{color.Gray, color.Silver, color.White, color.Silver},
 	},
@@ -668,29 +661,33 @@ func nearestXTerm256Index(r, g, b int32) int {
 	}
 	lr, lg, lb := srgbToLin[clamp(r)], srgbToLin[clamp(g)], srgbToLin[clamp(b)]
 
-	bestIdx := 16
-	bestDist := math.MaxFloat64
-
-	check := func(idx int, cr, cg, cb int32) {
-		dr := lr - srgbToLin[uint8(cr)]
-		dg := lg - srgbToLin[uint8(cg)]
-		db := lb - srgbToLin[uint8(cb)]
-		if d := dr*dr + dg*dg + db*db; d < bestDist {
-			bestDist = d
-			bestIdx = idx
-		}
-	}
-
-	for ri, rv := range xtermCubeLevels {
-		for gi, gv := range xtermCubeLevels {
-			for bi, bv := range xtermCubeLevels {
-				check(16+ri*36+gi*6+bi, rv, gv, bv)
+	// Squared Euclidean distance in linear RGB is separable across axes, so the
+	// nearest 6x6x6 cube entry is the Cartesian product of each axis's nearest stop.
+	nearestAxis := func(lv float64) (int, float64) {
+		bestI := 0
+		bestD := math.MaxFloat64
+		for i, cv := range xtermCubeLevels {
+			d := lv - srgbToLin[uint8(cv)]
+			if d2 := d * d; d2 < bestD {
+				bestD = d2
+				bestI = i
 			}
 		}
+		return bestI, bestD
 	}
+	ri, dr := nearestAxis(lr)
+	gi, dg := nearestAxis(lg)
+	bi, db := nearestAxis(lb)
+	bestIdx := 16 + ri*36 + gi*6 + bi
+	bestDist := dr + dg + db
+
 	for i := range 24 {
-		v := int32(8 + 10*i)
-		check(232+i, v, v, v)
+		gl := srgbToLin[uint8(8+10*i)]
+		gr, gg, gb := lr-gl, lg-gl, lb-gl
+		if d := gr*gr + gg*gg + gb*gb; d < bestDist {
+			bestDist = d
+			bestIdx = 232 + i
+		}
 	}
 	return bestIdx
 }
@@ -831,10 +828,16 @@ func buildDitherStopsRGB(p Palette) []rgbStop {
 	return out
 }
 
-func buildPlateauRGBLUT(stops []rgbStop, width float64) *[trueColorLUTSize]rgbStop {
+func buildPlateauRGBLUT(stops []rgbStop, width float64, monotonic bool) *[trueColorLUTSize]rgbStop {
 	lut := new([trueColorLUTSize]rgbStop)
 	for i := range lut {
-		r, g, b := samplePlateauOklabValues(stops, width, (float64(i)+0.5)/float64(trueColorLUTSize))
+		t := (float64(i) + 0.5) / float64(trueColorLUTSize)
+		var r, g, b int32
+		if monotonic {
+			r, g, b = samplePlateauOklabMonotonic(stops, width, t)
+		} else {
+			r, g, b = samplePlateauOklabValues(stops, width, t)
+		}
 		lut[i] = rgbStop{r: uint8(r), g: uint8(g), b: uint8(b)}
 	}
 	return lut
@@ -854,10 +857,11 @@ func init() {
 			allPalettes[i].ditherStopsRGB = buildDitherStopsRGB(allPalettes[i])
 		}
 		allPalettes[i].lut = buildTrueColorLUT(allPalettes[i])
-		if allPalettes[i].discrete && !allPalettes[i].monotonic && len(allPalettes[i].stopsRGB) > 0 {
-			allPalettes[i].wideLUT = buildPlateauRGBLUT(allPalettes[i].stopsRGB, wideStopWidth)
+		allPalettes[i].symmetricStops = isSymmetricStopsRGB(allPalettes[i].stopsRGB)
+		if allPalettes[i].discrete && len(allPalettes[i].stopsRGB) > 0 {
+			allPalettes[i].wideLUT = buildPlateauRGBLUT(allPalettes[i].stopsRGB, wideStopWidth, allPalettes[i].monotonic)
 			if len(allPalettes[i].lightStopsRGB) > 0 {
-				allPalettes[i].wideLightLUT = buildPlateauRGBLUT(allPalettes[i].lightStopsRGB, wideStopWidth)
+				allPalettes[i].wideLightLUT = buildPlateauRGBLUT(allPalettes[i].lightStopsRGB, wideStopWidth, allPalettes[i].monotonic)
 			}
 		}
 	}
@@ -961,6 +965,16 @@ func AutoColorScaleForSpread(spanX, spanY, logSpread float64) float64 {
 
 func smoothstep(t float64) float64 {
 	return t * t * (3.0 - 2.0*t)
+}
+
+// normLogEscape normalizes a positive smooth escape value into [0, 1] across
+// the frame's [lo, hi] log2(smooth+1) range.
+func normLogEscape(smooth float32, lo, hi float64) float64 {
+	if hi <= lo {
+		return 0
+	}
+	t := (math.Log2(float64(smooth)+1.0) - lo) / (hi - lo)
+	return min(max(t, 0.0), 1.0)
 }
 
 // smoothToT maps a positive smooth escape count to a cyclic palette position in [0, 1).
@@ -1084,6 +1098,20 @@ func (p Palette) sampleTrueColor(t float64) (int32, int32, int32) {
 	return p.evalTrueColor(t)
 }
 
+// wideMonotonicScale returns the fraction of a cyclic wideLUT that precedes
+// the final wrap-back transition from stops[n-1] to stops[0]. Scaling a
+// monotonic t in [0, 1) by this factor ends cleanly on the flat final stop.
+func (p Palette) wideMonotonicScale(scheme ColorScheme) float64 {
+	if !p.smoothDiscrete || p.monotonic {
+		return 1.0
+	}
+	n := p.rampLen(ModeTrueColor, scheme)
+	if n <= 1 {
+		return 1.0
+	}
+	return 1.0 - 1.0/(float64(n)*wideStopWidth)
+}
+
 // SwatchColor samples p at normalized position t in [0, 1) for rendering
 // palette preview bars in the active color mode and scheme, respecting p.reversed.
 func (p Palette) SwatchColor(t float64, mode ColorMode, scheme ColorScheme) color.Color {
@@ -1095,11 +1123,11 @@ func (p Palette) SwatchColor(t float64, mode ColorMode, scheme ColorScheme) colo
 		}
 	}
 	if mode == ModeTrueColor && !p.IsDiscrete() {
-		r, g, b := p.WithScheme(scheme).sampleTrueColor(t)
+		r, g, b := p.WithScheme(scheme).sampleTrueColor(t * p.wideMonotonicScale(scheme))
 		return color.NewRGBColor(r, g, b)
 	}
 	if mode == Mode256 && p.smoothDiscrete {
-		r, g, b := p.WithScheme(scheme).sampleTrueColor(t)
+		r, g, b := p.WithScheme(scheme).sampleTrueColor(t * p.wideMonotonicScale(scheme))
 		return NearestXTerm256(uint8(r), uint8(g), uint8(b))
 	}
 	n := p.rampLen(mode, scheme)
@@ -1117,24 +1145,48 @@ func (p Palette) rgbForSmooth(smooth float32, colorScale float64) (int32, int32,
 	return p.sampleTrueColor(p.paletteT(smooth, colorScale))
 }
 
-// ColorForSmoothQuincunx blends a pixel's center sample (weight 4/8) with its
-// 4 shared corner samples (weight 1/8 each) in RGB space for smooth anti-aliased
-// edges on truecolor terminals, applying per-sample edge shading and blending
-// in-set samples toward bg. A pixel whose 5 samples are all in-set uses
-// color.Default to match the unsupersampled interior.
-func (p Palette) ColorForSmoothQuincunx(center float32, centerShade float64, corners [4]float32, cornerShades [4]float64, colorScale float64, bg RGB) color.Color {
-	var sr, sg, sb int32
+// quincunxBlend averages a pixel's center sample (weight 4/8) with its 4
+// shared corner samples (weight 1/8 each) in RGB space. All-in-set pixels
+// return interior. When skipInteriorFree is true and all 5 samples escaped,
+// the center sample is returned directly so crisp discrete/Bayer bands stay
+// sharp across open escaped regions.
+func quincunxBlend(
+	center float32, centerShade float64,
+	corners [4]float32, cornerShades [4]float64,
+	interior color.Color, bg RGB,
+	skipInteriorFree bool,
+	sample func(v float32, shade float64) (int32, int32, int32),
+) color.Color {
 	inSet := 0
-	addSample := func(v float32, shade float64, weight int32) {
+	if center < 0 {
+		inSet++
+	}
+	for _, v := range corners {
 		if v < 0 {
 			inSet++
-			sr += bg.R * weight
-			sg += bg.G * weight
-			sb += bg.B * weight
+		}
+	}
+	if inSet == 5 {
+		return interior
+	}
+	if skipInteriorFree && inSet == 0 {
+		r, g, b := sample(center, centerShade)
+		return color.NewRGBColor(r, g, b)
+	}
+	inRGB := bg
+	if interior != color.Default {
+		ir, ig, ib := interior.RGB()
+		inRGB = RGB{R: ir, G: ig, B: ib}
+	}
+	var sr, sg, sb int32
+	addSample := func(v float32, shade float64, weight int32) {
+		if v < 0 {
+			sr += inRGB.R * weight
+			sg += inRGB.G * weight
+			sb += inRGB.B * weight
 			return
 		}
-		r, g, b := p.rgbForSmooth(v, colorScale)
-		r, g, b = dimRGBToward(r, g, b, shade, bg)
+		r, g, b := sample(v, shade)
 		sr += r * weight
 		sg += g * weight
 		sb += b * weight
@@ -1143,8 +1195,17 @@ func (p Palette) ColorForSmoothQuincunx(center float32, centerShade float64, cor
 	for i, v := range corners {
 		addSample(v, cornerShades[i], 1)
 	}
-	if inSet == 5 {
-		return color.Default
-	}
 	return color.NewRGBColor((sr+4)/8, (sg+4)/8, (sb+4)/8)
+}
+
+// ColorForSmoothQuincunx blends a pixel's center sample (weight 4/8) with its
+// 4 shared corner samples (weight 1/8 each) in RGB space for smooth anti-aliased
+// edges on truecolor terminals, applying per-sample edge shading and blending
+// in-set samples toward bg. A pixel whose 5 samples are all in-set uses
+// color.Default to match the unsupersampled interior.
+func (p Palette) ColorForSmoothQuincunx(center float32, centerShade float64, corners [4]float32, cornerShades [4]float64, colorScale float64, bg RGB) color.Color {
+	return quincunxBlend(center, centerShade, corners, cornerShades, color.Default, bg, false, func(v float32, shade float64) (int32, int32, int32) {
+		r, g, b := p.rgbForSmooth(v, colorScale)
+		return dimRGBToward(r, g, b, shade, bg)
+	})
 }

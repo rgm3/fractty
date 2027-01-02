@@ -1165,7 +1165,7 @@ func (c *computeWorker) renderStaticFrame(snap RenderSnapshot, w, subH int) bool
 	}
 	if completed && !c.curBuf.SSDone && !isCancelled() {
 		sh := c.app.ShadingSnapshot()
-		if usesQuincunxSS(sh.ColorMode, sh.PaletteIdx, sh.GlyphMode) {
+		if usesQuincunxSS(sh.ColorMode, sh.GlyphMode) {
 			if c.app.SetActivity(ActivitySmoothing) {
 				c.notifyUI()
 			}

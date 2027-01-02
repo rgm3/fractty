@@ -97,11 +97,7 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 			}
 			return s.cycleDitherModeLocked(-1), false
 		case "s", "S":
-			if s.caps.ColorMode != palette.ModeTrueColor && s.caps.ColorMode != palette.Mode256 {
-				s.setStatusLocked(fmt.Sprintf("Smooth stops: n/a in %s", s.caps.ColorMode))
-				return DirtyChrome, false
-			}
-			return s.toggleSmoothDiscreteLocked(), false
+			return s.applyModalToggleLocked(paletteModalToggles[paletteToggleSmooth]), false
 		case "g", "G":
 			s.openOverlayLocked(OverlayGlyphs)
 			return DirtyChrome, false
@@ -125,6 +121,7 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 			}
 			next := modes[curIdx]
 			s.setColorModeLocked(next)
+			s.ditherExplicit = false
 			if next == palette.ModeTrueColor && palette.At(s.paletteIdx).IsDiscrete() {
 				s.ditherMode = palette.DitherBayer
 			} else {
@@ -132,7 +129,7 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 			}
 			s.setStatusLocked(fmt.Sprintf("Color mode: %s", next))
 			dirty := DirtyShading | DirtyChrome
-			if usesQuincunxSS(next, s.paletteIdx, s.glyphMode) {
+			if usesQuincunxSS(next, s.glyphMode) {
 				dirty |= DirtyView
 			}
 			return dirty, false
@@ -144,13 +141,11 @@ func (s *State) HandleKeyEvent(ev *tcell.EventKey, w, h int) (DirtyFlags, bool) 
 			}
 			return s.resetGlowAutoLocked(), false
 		case "v", "V":
-			if s.caps.ColorMode == palette.ModeMono {
-				s.setStatusLocked("Palette: not used in mono")
-				return DirtyChrome, false
-			}
-			return s.toggleReversePaletteLocked(), false
+			return s.applyModalToggleLocked(paletteModalToggles[paletteToggleReverse]), false
 		case "i", "I":
 			return s.toggleInvertLocked(), false
+		case "f", "F":
+			return s.applyModalToggleLocked(paletteModalToggles[paletteToggleDualFreq]), false
 		case ",", "<":
 			s.adjustColorDensityLocked(-1, ev.Repeat(), ev.When())
 			return DirtyShading | DirtyChrome, false
@@ -418,11 +413,11 @@ func (s *State) handleBookmarksKeyLocked(ev *tcell.EventKey, w, h int) (DirtyFla
 
 func (s *State) applyGlyphModeLocked(gm palette.GlyphMode) DirtyFlags {
 	oldScaleKey := s.subpixelKey.Load()
-	hadSS := usesQuincunxSS(s.caps.ColorMode, s.paletteIdx, s.glyphMode)
+	hadSS := usesQuincunxSS(s.caps.ColorMode, s.glyphMode)
 	s.setGlyphModeLocked(gm)
 	s.setStatusLocked(fmt.Sprintf("Glyphs: %s", s.glyphMode.Description()))
 	dirty := DirtyShading | DirtyChrome
-	if s.subpixelKey.Load() != oldScaleKey || (!hadSS && usesQuincunxSS(s.caps.ColorMode, s.paletteIdx, s.glyphMode)) {
+	if s.subpixelKey.Load() != oldScaleKey || (!hadSS && usesQuincunxSS(s.caps.ColorMode, s.glyphMode)) {
 		dirty |= DirtyView
 	}
 	return dirty
@@ -493,18 +488,14 @@ func (s *State) toggleInvertLocked() DirtyFlags {
 func (s *State) applyPaletteIdxLocked(idx int) DirtyFlags {
 	wasDiscrete := palette.At(s.paletteIdx).WithSmoothDiscrete(s.smoothDiscrete).IsDiscrete()
 	s.setPaletteIdxLocked(idx)
-	dirty := DirtyShading | DirtyChrome
-	if s.caps.ColorMode == palette.ModeTrueColor {
+	if s.caps.ColorMode == palette.ModeTrueColor && !s.ditherExplicit {
 		if palette.At(s.paletteIdx).WithSmoothDiscrete(s.smoothDiscrete).IsDiscrete() {
 			s.ditherMode = palette.DitherBayer
 		} else if wasDiscrete {
 			s.ditherMode = palette.DitherNone
-			if usesQuincunxSS(s.caps.ColorMode, s.paletteIdx, s.glyphMode) {
-				dirty |= DirtyView
-			}
 		}
 	}
-	return dirty
+	return DirtyShading | DirtyChrome
 }
 
 func (s *State) cycleDitherModeLocked(dir int) DirtyFlags {
@@ -514,6 +505,7 @@ func (s *State) cycleDitherModeLocked(dir int) DirtyFlags {
 	} else {
 		s.ditherMode = (s.ditherMode - 1 + n) % n
 	}
+	s.ditherExplicit = true
 	s.setStatusLocked(fmt.Sprintf("Dither: %s", s.ditherMode.Description()))
 	return DirtyShading | DirtyChrome
 }
@@ -534,6 +526,16 @@ func (s *State) toggleSmoothDiscreteLocked() DirtyFlags {
 		s.setStatusLocked("Smooth stops: on")
 	} else {
 		s.setStatusLocked("Smooth stops: off")
+	}
+	return DirtyShading | DirtyChrome
+}
+
+func (s *State) toggleDualFreqLocked() DirtyFlags {
+	s.dualFreq = !s.dualFreq
+	if s.dualFreq {
+		s.setStatusLocked("Dual-freq: on (LF hue, HF lum)")
+	} else {
+		s.setStatusLocked("Dual-freq: off")
 	}
 	return DirtyShading | DirtyChrome
 }
@@ -569,9 +571,11 @@ func (s *State) handlePalettesKeyLocked(ev *tcell.EventKey) (DirtyFlags, bool) {
 				s.openOverlayLocked(OverlayHelp)
 				return DirtyChrome, false
 			case "v", "V":
-				return s.toggleReversePaletteLocked(), false
+				return s.applyModalToggleLocked(paletteModalToggles[paletteToggleReverse]), false
 			case "s", "S":
-				return s.toggleSmoothDiscreteLocked(), false
+				return s.applyModalToggleLocked(paletteModalToggles[paletteToggleSmooth]), false
+			case "f", "F":
+				return s.applyModalToggleLocked(paletteModalToggles[paletteToggleDualFreq]), false
 			case "d", "D":
 				if ev.Str() == "d" {
 					return s.cycleDitherModeLocked(1), false
@@ -761,14 +765,12 @@ func (s *State) HandleMouseEvent(ev *tcell.EventMouse, w, h int) DirtyFlags {
 						s.setStatusLocked(fmt.Sprintf("Color density: %.2f×", next))
 						return DirtyShading | DirtyChrome
 					}
-					if ry, rx0, rx1, ok := paletteReverseRect(s.scrW, s.scrH, s.paletteIdx, palette.Count()); ok && y == ry && x >= rx0 && x < rx1 {
-						return s.toggleReversePaletteLocked()
-					}
-					if sy, sx0, sx1, ok := paletteSmoothRect(s.scrW, s.scrH, s.paletteIdx, palette.Count()); ok && y == sy && x >= sx0 && x < sx1 {
-						return s.toggleSmoothDiscreteLocked()
-					}
-					if dy, dx0, dx1, ok := paletteDitherRect(s.scrW, s.scrH, s.paletteIdx, palette.Count()); ok && y == dy && x >= dx0 && x < dx1 {
-						return s.cycleDitherModeLocked(1)
+					if rects, ok := paletteToggleRects(s.scrW, s.scrH, s.paletteIdx, palette.Count()); ok {
+						for i, r := range rects {
+							if y == r.y && x >= r.x0 && x < r.x1 {
+								return s.applyModalToggleLocked(paletteModalToggles[i])
+							}
+						}
 					}
 					if idx, ok := paletteAt(s.scrW, s.scrH, s.paletteIdx, palette.Count(), x, y); ok {
 						if idx != s.paletteIdx {

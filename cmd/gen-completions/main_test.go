@@ -77,7 +77,7 @@ func TestGeneratedCompletionsMatchCLI(t *testing.T) {
 		"list",
 		"auto", "mono", "16", "256", "truecolor",
 		"none", "bayer",
-		"half", "quad", "mosaic", "braille", "shade", "ascii", "ascii-fine", "ascii-hd", "line",
+		"half", "quad", "mosaic", "braille", "shade", "ascii", "ascii-fine", "ascii-hd", "metro", "pcb", "halftone", "hatch", "bars",
 		"on", "off",
 	)
 

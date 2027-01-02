@@ -94,12 +94,13 @@ type ShadingState struct {
 	UseAttrs        bool
 	GlowMode       palette.GlowMode
 	Invert         bool
+	DualFreq       bool
 	ColorScale     float64
 	AutoColorScale float64
 	Background     palette.RGB         // terminal background (--bg or OSC 11) that edges blend toward in truecolor
 	ColorScheme    palette.ColorScheme // detected terminal dark/light polarity
 	ReversePalette bool                // true when palette stop order is reversed (v/V)
-	SmoothDiscrete bool                // true when non-monotonic discrete palettes render as wide-stop smooth gradients
+	SmoothDiscrete bool                // true when discrete palettes render as wide-stop smooth gradients
 }
 
 // OverlayKind identifies which modal overlay, if any, is currently open.
@@ -236,12 +237,14 @@ type State struct {
 	caps            palette.TerminalCaps
 	maxCaps         palette.TerminalCaps // detected terminal ceiling for runtime mode switching
 	ditherMode      palette.DitherMode
+	ditherExplicit  bool // true once user explicitly chose --dither or toggled Dither
 	glyphMode       palette.GlyphMode
 	customGlyphs    string
 	customGlyphMode palette.GlyphMode
 	useAttrs        bool
 	glowMode        palette.GlowMode
 	invert          bool
+	dualFreq        bool
 	paletteIdx      int
 	colorScale      float64
 	autoColor       autoColorState
@@ -526,12 +529,17 @@ func (s *State) ApplyStartupOptions(w, h int, opts config.Options) {
 	}
 	if opts.HasDitherMode {
 		s.ditherMode = opts.DitherMode
+		s.ditherExplicit = true
 	} else if s.caps.ColorMode == palette.ModeTrueColor && palette.At(s.paletteIdx).IsDiscrete() {
 		s.ditherMode = palette.DitherBayer
+		s.ditherExplicit = false
+	} else {
+		s.ditherExplicit = false
 	}
 	s.useAttrs = opts.AttrMode != palette.AttrOff
 	s.glowMode = opts.GlowMode
 	s.invert = opts.Invert
+	s.dualFreq = opts.DualFreq
 	s.gen.Add(1)
 	s.mu.Unlock()
 }
@@ -681,6 +689,7 @@ func (s *State) shadingLocked() ShadingState {
 		UseAttrs:        s.useAttrs,
 		GlowMode:       s.glowMode,
 		Invert:         s.invert,
+		DualFreq:       s.dualFreq,
 		ColorScale:     s.colorScale,
 		AutoColorScale: s.autoColor.scale,
 		Background:     s.background,

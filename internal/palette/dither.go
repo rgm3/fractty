@@ -454,17 +454,12 @@ func RampCellRange(smooth float32, maxIter int, lo, hi float64, ramp []string, i
 			t = 0.0
 		}
 	} else {
-		lv := math.Log2(float64(smooth) + 1.0)
 		if hi > lo {
-			t = (lv - lo) / (hi - lo)
+			t = normLogEscape(smooth, lo, hi)
 		} else {
+			lv := math.Log2(float64(smooth) + 1.0)
 			denom := math.Log2(float64(max(maxIter, 2)) + 1.0)
-			t = lv / denom
-		}
-		if t < 0 {
-			t = 0
-		} else if t > 1 {
-			t = 1
+			t = min(max(lv/denom, 0.0), 1.0)
 		}
 		if invert {
 			t = 1.0 - t
@@ -555,11 +550,10 @@ func MonoCellTier(tAvg float64) (attr CellAttr, scale float64) {
 	}
 }
 
-// DitherMode selects how indexed-color terminals (16-color and 256-color)
-// quantize smooth gradients. All modes are pan-stable: each pixel depends
-// only on its world-space subpixel coordinate, never on scanline error state.
-// On truecolor terminals dithering is a no-op so Quincunx edge anti-aliasing is
-// always preserved.
+// DitherMode selects how gradients are quantized into discrete palette stops.
+// All modes are pan-stable: each pixel depends only on its world-space subpixel
+// coordinate, never on scanline error state. On truecolor terminals, Bayer
+// dithering composes orthogonally with Quincunx edge anti-aliasing.
 type DitherMode uint8
 
 const (
@@ -637,6 +631,18 @@ var bayer8x8 = [8][8]float64{
 // integer coordinates (x, y). Masking with &7 wraps negative coordinates cleanly.
 func BayerThreshold(x, y int) float64 {
 	return bayer8x8[y&7][x&7]
+}
+
+// ditherStepUp reports whether an ordered-dithered stop position with
+// fractional part frac should step up to the next stop. When wide is true,
+// the first (wideStopWidth-1)/wideStopWidth of each stop stays flat and
+// Bayer dithering occurs only across the final 1/wideStopWidth band.
+func ditherStepUp(frac, threshold float64, wide bool) bool {
+	if wide {
+		sub := frac * wideStopWidth
+		return sub >= wideStopWidth-1.0 && (sub-(wideStopWidth-1.0)) >= threshold
+	}
+	return frac >= threshold
 }
 
 func (p Palette) rampColorAt(idx int, mode ColorMode, scheme ColorScheme) color.Color {
@@ -746,10 +752,21 @@ func (p Palette) ColorForSmoothMonotonic(smooth float32, shade float64, x, y int
 	if !smoothEdge && dither && shade < BayerThreshold(x+4, y+4) {
 		return edge
 	}
-	var t float64
-	if hi > lo {
-		t = (math.Log2(float64(smooth)+1.0) - lo) / (hi - lo)
-		t = min(max(t, 0.0), 1.0)
+	t := normLogEscape(smooth, lo, hi)
+	if p.smoothDiscrete && mode == ModeTrueColor && !dither {
+		sampleT := t
+		if invert {
+			sampleT = 1.0 - sampleT
+		}
+		if sampleT >= 1.0 {
+			sampleT = math.Nextafter(1.0, 0.0)
+		}
+		r, g, b := p.sampleTrueColor(sampleT)
+		if smoothEdge && shade < 1 && edge != color.Default {
+			er, eg, eb := edge.RGB()
+			r, g, b = dimRGBToward(r, g, b, shade, RGB{R: er, G: eg, B: eb})
+		}
+		return color.NewRGBColor(r, g, b)
 	}
 	n := p.rampLen(mode, scheme)
 	if n <= 1 {
@@ -759,7 +776,8 @@ func (p Palette) ColorForSmoothMonotonic(smooth float32, shade float64, x, y int
 	if dither {
 		pos := t * float64(n-1)
 		i = int(math.Floor(pos))
-		if i < n-1 && (pos-float64(i)) >= BayerThreshold(x, y) {
+		frac := pos - float64(i)
+		if i < n-1 && ditherStepUp(frac, BayerThreshold(x, y), p.smoothDiscrete) {
 			i++
 		}
 	} else {
@@ -787,45 +805,9 @@ func (p Palette) ColorForSmoothMonotonic(smooth float32, shade float64, x, y int
 // truecolor terminals).
 func (p Palette) ColorForSmoothMonotonicQuincunx(center float32, centerShade float64, corners [4]float32, cornerShades [4]float64, x, y int, lo, hi float64, dither bool, bg RGB, scheme ColorScheme) color.Color {
 	_, interior, _ := p.monotonicEndpoints(ModeTrueColor, scheme)
-	inSet := 0
-	if center < 0 {
-		inSet++
-	}
-	for _, v := range corners {
-		if v < 0 {
-			inSet++
-		}
-	}
-	if inSet == 5 {
-		return interior
-	}
-	if inSet == 0 {
-		return p.ColorForSmoothMonotonic(center, centerShade, x, y, lo, hi, dither, ModeTrueColor, scheme)
-	}
-	inRGB := bg
-	if interior != color.Default {
-		ir, ig, ib := interior.RGB()
-		inRGB = RGB{R: ir, G: ig, B: ib}
-	}
-	var sr, sg, sb int32
-	addSample := func(v float32, shade float64, weight int32) {
-		if v < 0 {
-			sr += inRGB.R * weight
-			sg += inRGB.G * weight
-			sb += inRGB.B * weight
-			return
-		}
-		c := p.ColorForSmoothMonotonic(v, shade, x, y, lo, hi, dither, ModeTrueColor, scheme)
-		r, g, b := c.RGB()
-		sr += r * weight
-		sg += g * weight
-		sb += b * weight
-	}
-	addSample(center, centerShade, 4)
-	for i, v := range corners {
-		addSample(v, cornerShades[i], 1)
-	}
-	return color.NewRGBColor((sr+4)/8, (sg+4)/8, (sb+4)/8)
+	return quincunxBlend(center, centerShade, corners, cornerShades, interior, bg, true, func(v float32, shade float64) (int32, int32, int32) {
+		return p.ColorForSmoothMonotonic(v, shade, x, y, lo, hi, dither, ModeTrueColor, scheme).RGB()
+	})
 }
 
 // ColorForSmoothDiscreteScheme maps a smooth escape value to a discrete RGB
@@ -847,49 +829,13 @@ func (p Palette) ColorForSmoothDiscreteScheme(smooth float32, colorScale float64
 // escaped regions while applying smooth EdgeShade dimming on thin filaments
 // and 5-sample Quincunx coverage anti-aliasing at set boundaries.
 func (p Palette) ColorForSmoothDiscreteQuincunx(center float32, centerShade float64, corners [4]float32, cornerShades [4]float64, colorScale float64, bg RGB, scheme ColorScheme) color.Color {
-	inSet := 0
-	if center < 0 {
-		inSet++
-	}
-	for _, v := range corners {
-		if v < 0 {
-			inSet++
-		}
-	}
-	if inSet == 5 {
-		return p.InteriorColor(ModeTrueColor, scheme)
-	}
-	sample := func(v float32, shade float64) color.Color {
-		c := p.ColorForSmoothDiscreteScheme(v, colorScale, scheme)
+	return quincunxBlend(center, centerShade, corners, cornerShades, p.InteriorColor(ModeTrueColor, scheme), bg, true, func(v float32, shade float64) (int32, int32, int32) {
+		r, g, b := p.ColorForSmoothDiscreteScheme(v, colorScale, scheme).RGB()
 		if shade < 1 {
-			r, g, b := c.RGB()
-			r, g, b = dimRGBToward(r, g, b, shade, bg)
-			return color.NewRGBColor(r, g, b)
+			return dimRGBToward(r, g, b, shade, bg)
 		}
-		return c
-	}
-	if inSet == 0 {
-		return sample(center, centerShade)
-	}
-	var sr, sg, sb int32
-	addSample := func(v float32, shade float64, weight int32) {
-		if v < 0 {
-			sr += bg.R * weight
-			sg += bg.G * weight
-			sb += bg.B * weight
-			return
-		}
-		c := sample(v, shade)
-		r, g, b := c.RGB()
-		sr += r * weight
-		sg += g * weight
-		sb += b * weight
-	}
-	addSample(center, centerShade, 4)
-	for i, v := range corners {
-		addSample(v, cornerShades[i], 1)
-	}
-	return color.NewRGBColor((sr+4)/8, (sg+4)/8, (sb+4)/8)
+		return r, g, b
+	})
 }
 
 // ColorForSmoothBayerScheme maps a smooth escape value to a discrete palette
@@ -906,7 +852,6 @@ func (p Palette) ColorForSmoothBayerScheme(smooth float32, shade float64, x, y i
 			return p.InteriorColor(mode, scheme)
 		}
 	}
-	threshold := BayerThreshold(x, y)
 	t := smoothToT(smooth, colorScale)
 	n := p.rampLen(mode, scheme)
 	if n == 0 {
@@ -915,14 +860,8 @@ func (p Palette) ColorForSmoothBayerScheme(smooth float32, shade float64, x, y i
 	pos := t * float64(n)
 	i := int(math.Floor(pos))
 	frac := pos - float64(i)
-	if (mode == ModeTrueColor || mode == Mode256) && p.smoothDiscrete {
-		// Mirror samplePlateauOklabValues(..., wideStopWidth, ...): flat for the
-		// first (width-1)/width of each stop, Bayer-dithered on the final 1/width.
-		sub := frac * wideStopWidth
-		if sub >= wideStopWidth-1.0 && (sub-(wideStopWidth-1.0)) >= threshold {
-			i++
-		}
-	} else if frac >= threshold {
+	wide := (mode == ModeTrueColor || mode == Mode256) && p.smoothDiscrete
+	if ditherStepUp(frac, BayerThreshold(x, y), wide) {
 		i++
 	}
 	c := p.rampColorAt(p.orderedStopIdx(i, n), mode, scheme)
@@ -938,40 +877,9 @@ func (p Palette) ColorForSmoothBayerScheme(smooth float32, shade float64, x, y i
 // escaped regions while applying 5-sample Quincunx coverage anti-aliasing at
 // set boundaries (where in-set and escaped samples mix).
 func (p Palette) ColorForSmoothBayerQuincunx(center float32, centerShade float64, corners [4]float32, cornerShades [4]float64, x, y int, colorScale float64, bg RGB, scheme ColorScheme) color.Color {
-	inSet := 0
-	if center < 0 {
-		inSet++
-	}
-	for _, v := range corners {
-		if v < 0 {
-			inSet++
-		}
-	}
-	if inSet == 5 {
-		return color.Default
-	}
-	if inSet == 0 {
-		return p.ColorForSmoothBayerScheme(center, centerShade, x, y, ModeTrueColor, colorScale, bg, scheme)
-	}
-	var sr, sg, sb int32
-	addSample := func(v float32, shade float64, weight int32) {
-		if v < 0 {
-			sr += bg.R * weight
-			sg += bg.G * weight
-			sb += bg.B * weight
-			return
-		}
-		c := p.ColorForSmoothBayerScheme(v, shade, x, y, ModeTrueColor, colorScale, bg, scheme)
-		r, g, b := c.RGB()
-		sr += r * weight
-		sg += g * weight
-		sb += b * weight
-	}
-	addSample(center, centerShade, 4)
-	for i, v := range corners {
-		addSample(v, cornerShades[i], 1)
-	}
-	return color.NewRGBColor((sr+4)/8, (sg+4)/8, (sb+4)/8)
+	return quincunxBlend(center, centerShade, corners, cornerShades, p.InteriorColor(ModeTrueColor, scheme), bg, true, func(v float32, shade float64) (int32, int32, int32) {
+		return p.ColorForSmoothBayerScheme(v, shade, x, y, ModeTrueColor, colorScale, bg, scheme).RGB()
+	})
 }
 
 // PairForSmooth returns the adjacent ramp stop pair (bg, fg) bracketing the
@@ -1011,11 +919,7 @@ func (p Palette) PairForSmoothMonotonic(smooth float32, lo, hi float64, mode Col
 		c := p.rampColorAt(0, mode, scheme)
 		return c, c, 0
 	}
-	var t float64
-	if hi > lo {
-		t = (math.Log2(float64(smooth)+1.0) - lo) / (hi - lo)
-		t = min(max(t, 0.0), 1.0)
-	}
+	t := normLogEscape(smooth, lo, hi)
 	pos := t * float64(n-1)
 	i := min(int(math.Floor(pos)), n-1)
 	next := min(i+1, n-1)

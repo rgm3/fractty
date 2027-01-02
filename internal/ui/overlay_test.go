@@ -85,8 +85,9 @@ func TestOverlayKindTransitions(t *testing.T) {
 	app.HandleMouseEvent(tcell.NewEventMouse(rx0+2, ry, tcell.ButtonPrimary, tcell.ModNone), w, h)
 	app.HandleMouseEvent(tcell.NewEventMouse(rx0+2, ry, tcell.ButtonNone, tcell.ModNone), w, h)
 
-	// Clicking the Smooth checkbox toggles SmoothDiscrete without closing the picker
-	// or altering DitherMode.
+	// Clicking the Smooth checkbox on a non-monotonic discrete palette (Nord)
+	// toggles SmoothDiscrete without closing the picker or altering DitherMode.
+	app.applyPaletteIdxLocked(palette.IndexByName("Nord"))
 	fmy, fmx0, _, ok := paletteSmoothRect(w, h, app.ShadingSnapshot().PaletteIdx, palette.Count())
 	if !ok {
 		t.Fatal("expected paletteSmoothRect to fit on 80x24")
@@ -1151,5 +1152,127 @@ func TestGlyphOverlayCustomModesAndRenderingVariants(t *testing.T) {
 	drawGlyphsOverlay(monoScr, monoSh, 0.50, true, 1, overlayThemeForMode(palette.ModeMono, palette.SchemeLight))
 	if !strings.Contains(screenRow(monoScr, 1), "Glyphs") {
 		t.Fatal("mono light-scheme glyph overlay missing title")
+	}
+}
+
+func TestPaletteModalDividerDoesNotOverwriteSlider(t *testing.T) {
+	w, h := 80, 24
+	scr := newMockScreen(w, h, 1<<24)
+	scr.Clear()
+	sh := ShadingState{
+		PaletteIdx: 0,
+		ColorMode:  palette.ModeTrueColor,
+		ColorScale: palette.DefaultColorScale,
+	}
+	drawPalettesOverlay(scr, sh, false, 1, defaultOverlayTheme)
+
+	layout, sliderY, ok := computePaletteModalLayout(w, h, palette.Count(), sh.PaletteIdx)
+	if !ok || sliderY < 0 {
+		t.Fatalf("expected palette modal layout with slider, ok=%v sliderY=%d", ok, sliderY)
+	}
+	divY := sliderY - 1
+	if got := scr.cells[divY*w+layout.x0].str; got != "├" {
+		t.Fatalf("divider left border at y=%d got %q, want ├", divY, got)
+	}
+	if got := scr.cells[divY*w+layout.x0+layout.w-1].str; got != "┤" {
+		t.Fatalf("divider right border at y=%d got %q, want ┤", divY, got)
+	}
+	if got := scr.cells[sliderY*w+layout.x0].str; got != "│" {
+		t.Fatalf("slider row left border at y=%d got %q, want │ (divider overwrote slider)", sliderY, got)
+	}
+	if got := scr.cells[sliderY*w+layout.x0+layout.w-1].str; got != "│" {
+		t.Fatalf("slider row right border at y=%d got %q, want │ (divider overwrote slider)", sliderY, got)
+	}
+}
+
+func TestExplicitDitherSurvivesPaletteScroll(t *testing.T) {
+	w, h := 80, 24
+	app := NewState()
+	app.SetCaps(palette.TerminalCaps{Colors: 1 << 24, ColorMode: palette.ModeTrueColor})
+	app.ApplyStartupOptions(w, h, config.Options{PaletteIndex: palette.IndexByName("Sunset")})
+
+	// User explicitly enables Dither on a smooth palette.
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "d", tcell.ModNone), w, h)
+	if app.ShadingSnapshot().DitherMode != palette.DitherBayer {
+		t.Fatal("expected DitherBayer after pressing 'd'")
+	}
+
+	// Open palette picker and move to a discrete palette, then back to a smooth one.
+	app.HandleKeyEvent(tcell.NewEventKey(tcell.KeyRune, "c", tcell.ModNone), w, h)
+	app.mu.Lock()
+	app.applyPaletteIdxLocked(palette.IndexByName("GameBoy"))
+	app.applyPaletteIdxLocked(palette.IndexByName("Viridis"))
+	app.mu.Unlock()
+
+	if got := app.ShadingSnapshot().DitherMode; got != palette.DitherBayer {
+		t.Fatalf("explicit DitherBayer was overwritten when scrolling palettes: got %v", got)
+	}
+}
+
+func TestDualFreqAppliesToMosaicAndPCB(t *testing.T) {
+	w, h := 24, 12
+	for _, gm := range []palette.GlyphMode{palette.GlyphMosaic, palette.GlyphPCB} {
+		sx, sy := gm.SubpixelScale()
+		vp := fractal.DefaultViewportForSize(w, h, fractal.DefaultCharAspect)
+		buf := fractal.NewFrameBufferWithIter(w*sx, h*sy, vp, 128)
+		fractal.RefineBuffer(buf, nil, nil)
+
+		base := ShadingState{
+			PaletteIdx: palette.IndexByName("Viridis"),
+			ColorMode:  palette.ModeTrueColor,
+			GlyphMode:  gm,
+			ColorScale: 1.0,
+		}
+		df := base
+		df.DualFreq = true
+
+		sBase := newMockScreen(w, h, 1<<24)
+		sDF := newMockScreen(w, h, 1<<24)
+		PresentBuffer(sBase, buf, OverlayState{ShadingState: base})
+		PresentBuffer(sDF, buf, OverlayState{ShadingState: df})
+
+		diffs := 0
+		for i := range sBase.cells {
+			if sBase.cells[i] != sDF.cells[i] {
+				diffs++
+			}
+		}
+		if diffs == 0 {
+			t.Fatalf("glyph mode %s produced identical output with DualFreq=false vs DualFreq=true", gm)
+		}
+	}
+}
+
+func TestDirtyBlockRenderInvalidatesOnDualFreqRangeShift(t *testing.T) {
+	w, h := 16, 8
+	gm := palette.GlyphHalf
+	sx, sy := gm.SubpixelScale()
+	vp := fractal.DefaultViewportForSize(w, h, fractal.DefaultCharAspect)
+	buf := fractal.NewFrameBufferWithIter(w*sx, h*sy, vp, 128)
+	fractal.RefineBuffer(buf, nil, nil)
+
+	sh := ShadingState{
+		PaletteIdx: palette.IndexByName("Viridis"),
+		ColorMode:  palette.ModeTrueColor,
+		GlyphMode:  gm,
+		DualFreq:   true,
+		ColorScale: 1.0,
+	}
+	scr := newMockScreen(w, h, 1<<24)
+	layer := &fractalLayer{}
+	renderFractalLayerCells(scr, layer, buf, sh)
+
+	// Simulate a new high-escape pixel shifting buf.LogEscapeRange() on a dirty update.
+	origHi := layer.monoHi
+	buf.Vals[0] = 50000
+	buf.States[0] = fractal.PixelExact
+	dirtyW := (buf.W + fractal.DirtyBlockSize - 1) / fractal.DirtyBlockSize
+	dirtyH := (buf.H + fractal.DirtyBlockSize - 1) / fractal.DirtyBlockSize
+	dirty := make([]bool, dirtyW*dirtyH)
+	dirty[0] = true
+
+	renderFractalLayerCellsDirty(scr, layer, buf, sh, dirty, dirtyW, dirtyH)
+	if layer.monoHi == origHi {
+		t.Fatalf("expected dirty render to detect LogEscapeRange shift in DualFreq mode (monoHi stayed %.3f)", layer.monoHi)
 	}
 }

@@ -33,16 +33,16 @@ Default:
 .BR auto .
 .TP
 .BI \-\-dither " mode"
-Dithering mode for monochrome, 16-, and 256-color terminals (and discrete retro
-palettes in truecolor):
+Dithering mode:
 .BR auto ", " none ", or " bayer
-(8x8 pan-stable Bayer ordered dithering).
+(8x8 pan-stable Bayer ordered dithering; composes with smooth and dual-freq
+palettes in truecolor).
 Default:
 .BR auto .
 .TP
 .BI \-\-glyphs " mode"
 Glyph rendering mode:
-.BR auto ", " half ", " quad ", " mosaic ", " braille ", " shade ", " ascii ", " ascii\-fine ", " ascii\-hd ,
+.BR auto ", " half ", " quad ", " mosaic ", " braille ", " shade ", " ascii ", " ascii\-fine ", " ascii\-hd ", " metro ", " pcb ", " halftone ", " hatch ", " bars ,
 an ordered custom set (density ramp) in brackets such as
 .BR "[ .:*]" ,
 or an unordered custom set (shape-matched) in braces such as
@@ -86,6 +86,11 @@ Default:
 .TP
 .B \-\-invert
 Invert ramp density or set interior and edge-blend polarity.
+.TP
+.B \-\-dual\-freq
+Separate low-frequency palette hue/chroma (across the frame's log escape range)
+from high-frequency lightness cycles (Oklab in 256/truecolor, bright/dim ANSI
+pairs in 16-color).
 .TP
 .BI \-\-palette " name"
 Initial color palette name (or
@@ -181,28 +186,31 @@ Rotate the plane clockwise or counter-clockwise by 15 degrees around the center.
 Open the interactive color palette picker.
 .TP
 .BR s " / " S
-Toggle smooth wide-stop transitions on non-monotonic discrete palettes
+Toggle smooth wide-stop transitions on discrete palettes
 (256-color and truecolor).
 .TP
 .BR v " / " V
 Reverse the active palette's stop order.
 .TP
 .BR d " / " D
-Toggle dithering
-.RB ( none " / " bayer )
-in monochrome, 16-, and 256-color modes, or on discrete retro palettes in
-truecolor.
+Toggle 8x8 Bayer ordered dithering
+.RB ( none " / " bayer ).
 .TP
 .BR g " / " G
-Cycle through glyph modes
-.RB ( half ", " quad ", " mosaic ", " braille ", " shade ", " ascii ", " ascii\-fine ", " ascii\-hd ", and custom set if configured)."
+Open the interactive glyph mode picker
+.RB ( half ", " quad ", " mosaic ", " braille ", " shade ", " ascii ", " ascii\-fine ", " ascii\-hd ", " metro ", " pcb ", " halftone ", " hatch ", " bars ,
+and custom set if configured).
 .TP
 .BR a " / " A
 Toggle SGR text attributes
 .RB ( dim ", " bold ).
 .TP
-.BR f " / " F
-Toggle tinted cell backgrounds on ramps and Braille (256-color and truecolor).
+.BR l " / " L
+Toggle tinted cell backgrounds on ramps and Braille
+.RB ( L
+resets to
+.BR auto ;
+256-color and truecolor).
 .TP
 .BR m " / " M
 Cycle color mode up to detected terminal capabilities
@@ -210,6 +218,9 @@ Cycle color mode up to detected terminal capabilities
 .TP
 .BR i " / " I
 Toggle inverted polarity.
+.TP
+.BR f " / " F
+Toggle dual-frequency coloring (LF hue/chroma, HF lightness).
 .TP
 .BR , " / " .
 Decrease or increase color density (also

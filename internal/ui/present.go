@@ -4,6 +4,7 @@
 package ui
 
 import (
+	"fmt"
 	"math"
 
 	"github.com/gdamore/tcell/v3"
@@ -21,9 +22,9 @@ func shadedPixelColor(val, distPx float32, state fractal.PixelState, pal palette
 	return pal.ColorForSmoothShaded(val, palette.EdgeShade(distPx), mode, colorScale, bg)
 }
 
-// bufferPixelColor colors subpixel (x, y) at linear index i of buf, preferring
-// Quincunx supersampled values on truecolor terminals.
-func usesQuincunxSS(mode palette.ColorMode, _ int, gm palette.GlyphMode) bool {
+// usesQuincunxSS reports whether the active color and glyph mode use 5-sample
+// Quincunx edge supersampling.
+func usesQuincunxSS(mode palette.ColorMode, gm palette.GlyphMode) bool {
 	return mode == palette.ModeTrueColor &&
 		(gm == palette.GlyphHalf || gm == palette.GlyphQuad || gm == palette.GlyphMosaic)
 }
@@ -160,6 +161,22 @@ func pixelColor(buf *fractal.FrameBuffer, i, x, y, offX, offY int, monoLo, monoH
 	noEdgeDropout := shading.GlyphMode.IsRamp() || shading.GlyphMode == palette.GlyphBraille
 	var c color.Color
 	switch {
+	case shading.DualFreq && shading.supportsDualFreq():
+		dither := shading.DitherMode == palette.DitherBayer
+		scheme := shading.ColorScheme
+		if invertBlock && pal.IsMonotonic() {
+			scheme = flippedScheme(scheme)
+		}
+		if shading.ColorMode == palette.ModeTrueColor && len(buf.HasSS) > 0 && buf.HasSS[i] {
+			cVals, _ := buf.PixelCorners(x, y)
+			c = pal.ColorForSmoothDualFreqQuincunx(
+				buf.Vals[i], cVals, x+offX, y+offY, monoLo, monoHi, scale, dither, effShading.Background, scheme,
+			)
+		} else if buf.States[i] == fractal.PixelEmpty || buf.Vals[i] < 0 {
+			c = pal.InteriorColor(shading.ColorMode, scheme)
+		} else {
+			c = pal.ColorForSmoothDualFreq(buf.Vals[i], x+offX, y+offY, monoLo, monoHi, scale, dither, shading.ColorMode, scheme)
+		}
 	case pal.IsMonotonic():
 		v := buf.Vals[i]
 		if buf.States[i] == fractal.PixelEmpty {
@@ -236,6 +253,40 @@ func pixelColor(buf *fractal.FrameBuffer, i, x, y, offX, offY int, monoLo, monoH
 	return c
 }
 
+// smoothTrueColorSample shades a single undithered truecolor sample,
+// respecting DualFreq, monotonic palettes, EdgeShade, and Invert.
+func smoothTrueColorSample(val, distPx float32, state fractal.PixelState, x, y int, monoLo, monoHi float64, pal palette.Palette, shading ShadingState, scale float64) color.Color {
+	invBG := palette.RGB{
+		R: 255 - shading.Background.R,
+		G: 255 - shading.Background.G,
+		B: 255 - shading.Background.B,
+	}
+	effBG := shading.Background
+	if shading.Invert {
+		effBG = invBG
+	}
+	scheme := shading.ColorScheme
+	if shading.Invert && pal.IsMonotonic() {
+		scheme = flippedScheme(scheme)
+	}
+	if state == fractal.PixelEmpty || val < 0 {
+		c := pal.InteriorColor(palette.ModeTrueColor, scheme)
+		if shading.Invert && c == color.Default {
+			return invertedInteriorColor(palette.ModeTrueColor, shading.ColorScheme, invBG)
+		}
+		return c
+	}
+	shade := palette.EdgeShade(distPx)
+	switch {
+	case shading.DualFreq && shading.supportsDualFreq():
+		return pal.ColorForSmoothDualFreq(val, x, y, monoLo, monoHi, scale, false, palette.ModeTrueColor, scheme)
+	case pal.IsMonotonic():
+		return pal.ColorForSmoothMonotonic(val, shade, x, y, monoLo, monoHi, false, palette.ModeTrueColor, scheme)
+	default:
+		return pal.ColorForSmoothShaded(val, shade, palette.ModeTrueColor, scale, effBG)
+	}
+}
+
 func flippedScheme(s palette.ColorScheme) palette.ColorScheme {
 	if s == palette.SchemeLight {
 		return palette.SchemeDark
@@ -278,11 +329,41 @@ func (s ShadingState) palette() palette.Palette {
 		WithScheme(s.ColorScheme)
 }
 
-// supportsSmoothDiscrete reports whether the active color mode and palette
-// support toggling between discrete stops and wide-stop smooth plateaus.
-func (s ShadingState) supportsSmoothDiscrete() bool {
-	return (s.ColorMode == palette.ModeTrueColor || s.ColorMode == palette.Mode256) &&
-		s.palette().SupportsSmoothDiscrete()
+func (s ShadingState) smoothDiscreteDisabledReason() string {
+	if s.ColorMode != palette.ModeTrueColor && s.ColorMode != palette.Mode256 {
+		return fmt.Sprintf("Smooth stops: n/a in %s", s.ColorMode)
+	}
+	if !s.palette().SupportsSmoothDiscrete() {
+		return "Smooth stops: n/a for this palette"
+	}
+	return ""
+}
+
+func (s ShadingState) supportsDualFreq() bool {
+	return s.dualFreqDisabledReason() == ""
+}
+
+func (s ShadingState) dualFreqDisabledReason() string {
+	if s.ColorMode == palette.ModeMono {
+		return "Dual-freq: n/a in mono"
+	}
+	return ""
+}
+
+func (s ShadingState) isSmoothTrueColor(pal palette.Palette) bool {
+	return s.ColorMode == palette.ModeTrueColor && !pal.IsDiscrete() && s.DitherMode != palette.DitherBayer
+}
+
+func (s ShadingState) needsLogEscapeRange(pal palette.Palette) bool {
+	return (s.ColorMode == palette.ModeMono && !s.GlyphMode.IsRamp() && s.DitherMode == palette.DitherBayer) ||
+		pal.IsMonotonic() ||
+		(s.DualFreq && s.supportsDualFreq()) ||
+		(s.GlyphMode == palette.GlyphBraille && (s.ColorMode != palette.ModeMono || s.DitherMode == palette.DitherBayer))
+}
+
+func (s ShadingState) needsBayerOffset() bool {
+	return s.DitherMode == palette.DitherBayer ||
+		(s.GlyphMode == palette.GlyphBraille && (s.ColorMode != palette.ModeMono || s.DitherMode == palette.DitherBayer))
 }
 
 // supportsAttrs reports whether the active color and glyph mode use SGR
@@ -662,16 +743,15 @@ func renderFractalLayerCellsDirty(s tcell.Screen, layer *fractalLayer, buf *frac
 		len(dirtyBlocks) != dirtyW*dirtyH {
 		return renderFractalLayerCells(s, layer, buf, shading)
 	}
-	needMonoRange := (isMono && shading.DitherMode == palette.DitherBayer) ||
-		(shading.GlyphMode == palette.GlyphBraille && ((isTrueColor && !pal.IsDiscrete()) || shading.DitherMode == palette.DitherBayer))
-	needBayerOff := needMonoRange || (isTrueColor && shading.DitherMode == palette.DitherBayer)
+	needMonoRange := shading.needsLogEscapeRange(pal)
+	needBayerOff := shading.needsBayerOffset()
 	if needMonoRange {
 		lo, hi, _ := buf.LogEscapeRange()
-		offX, offY := worldBayerOffset(buf.VP, buf.W, buf.H)
-		if lo != layer.monoLo || hi != layer.monoHi || offX != layer.monoOffX || offY != layer.monoOffY {
+		if lo != layer.monoLo || hi != layer.monoHi {
 			return renderFractalLayerCells(s, layer, buf, shading)
 		}
-	} else if needBayerOff {
+	}
+	if needBayerOff {
 		offX, offY := worldBayerOffset(buf.VP, buf.W, buf.H)
 		if offX != layer.monoOffX || offY != layer.monoOffY {
 			return renderFractalLayerCells(s, layer, buf, shading)
@@ -1023,14 +1103,11 @@ func renderFractalCells(s cellSink, buf *fractal.FrameBuffer, shading ShadingSta
 	effScale := palette.EffectiveColorScale(buf.VP.SpanX, buf.VP.SpanY, userScale)
 
 	var offX, offY int
-	if shading.DitherMode == palette.DitherBayer ||
-		(shading.GlyphMode == palette.GlyphBraille && (shading.ColorMode != palette.ModeMono || shading.DitherMode == palette.DitherBayer)) {
+	if shading.needsBayerOffset() {
 		offX, offY = worldBayerOffset(buf.VP, buf.W, buf.H)
 	}
 	var monoLo, monoHi, mLo, mInv float64
-	if (shading.ColorMode == palette.ModeMono && !shading.GlyphMode.IsRamp() && shading.DitherMode == palette.DitherBayer) ||
-		pal.IsMonotonic() ||
-		(shading.GlyphMode == palette.GlyphBraille && (shading.ColorMode != palette.ModeMono || shading.DitherMode == palette.DitherBayer)) {
+	if shading.needsLogEscapeRange(pal) {
 		monoLo, monoHi, _ = buf.LogEscapeRange()
 		mLo, mInv = monoRangeScale(buf, monoLo, monoHi)
 	}

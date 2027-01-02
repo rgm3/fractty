@@ -50,9 +50,9 @@ func TestPalettesAcrossColorModes(t *testing.T) {
 	if darkC == lightC {
 		t.Fatalf("expected Nord wide-stop dark and light schemes to differ, both got %v", darkC)
 	}
-	// Monotonic discrete palettes stay discrete even when SmoothDiscrete is toggled on.
-	if !At(IndexByName("GameBoy")).WithSmoothDiscrete(true).IsDiscrete() {
-		t.Fatalf("expected GameBoy to stay discrete when SmoothDiscrete is enabled")
+	// Monotonic discrete palettes also support SmoothDiscrete.
+	if At(IndexByName("GameBoy")).WithSmoothDiscrete(true).IsDiscrete() {
+		t.Fatalf("expected GameBoy to report IsDiscrete()=false when SmoothDiscrete is enabled")
 	}
 
 	// RandomIndexForMode keeps Mode16 on ANSI16 and excludes Grayscale otherwise.

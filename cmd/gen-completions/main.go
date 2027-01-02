@@ -64,7 +64,11 @@ func glyphChoices() []valueChoice {
 		{Name: "ascii"},
 		{Name: "ascii-fine"},
 		{Name: "ascii-hd"},
-		{Name: "line"},
+		{Name: "metro"},
+		{Name: "pcb"},
+		{Name: "halftone"},
+		{Name: "hatch"},
+		{Name: "bars"},
 	}
 }
 
@@ -130,6 +134,10 @@ func allFlags() []cliFlag {
 		{
 			Name: "invert",
 			Desc: "Invert set interior glyph or cell polarity",
+		},
+		{
+			Name: "dual-freq",
+			Desc: "Separate LF palette hue/chroma from HF lightness",
 		},
 		{
 			Name:            "palette",

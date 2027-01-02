@@ -724,7 +724,7 @@ func presentContourGridRect(
 				fg = pal.SwatchColor(t, shading.ColorMode, shading.ColorScheme)
 			} else if !mc.hasBoundary && (mc.hasContour || mc.hasRidge) {
 				if shading.ColorMode == palette.ModeTrueColor && !pal.IsDiscrete() {
-					fg = pal.ColorForSmoothShaded(mc.isoVal, 1.0, palette.ModeTrueColor, scale, shading.Background)
+					fg = smoothTrueColorSample(mc.isoVal, float32(palette.EdgeShadeWidthPx), fractal.PixelExact, x0+offX, y0+offY, monoLo, monoHi, pal, shading, scale)
 				} else if pal.IsMonotonic() {
 					fg = pal.ColorForSmoothMonotonic(mc.isoVal, 1.0, x0+offX, y0+offY, monoLo, monoHi, false, shading.ColorMode, shading.ColorScheme)
 				} else if shading.ColorMode == palette.ModeTrueColor && pal.IsDiscrete() {
@@ -734,7 +734,7 @@ func presentContourGridRect(
 				}
 			} else if mc.hasEscaped {
 				if shading.ColorMode == palette.ModeTrueColor && !pal.IsDiscrete() {
-					fg = pal.ColorForSmoothShaded(mc.maxEscVal, 1.0, palette.ModeTrueColor, scale, shading.Background)
+					fg = smoothTrueColorSample(mc.maxEscVal, float32(palette.EdgeShadeWidthPx), fractal.PixelExact, mc.maxEscX+offX, mc.maxEscY+offY, monoLo, monoHi, pal, shading, scale)
 				} else {
 					noDither := shading
 					noDither.DitherMode = palette.DitherNone

@@ -120,6 +120,7 @@ type Options struct {
 	AttrMode        palette.AttrMode
 	GlowMode        palette.GlowMode
 	Invert          bool // --invert: flip ramp/cell polarity (e.g. cardioid as sparse or dense)
+	DualFreq        bool // --dual-freq: separate LF hue/chroma from HF lightness
 	PaletteIndex    int  // -1 means use terminal default
 	HasCustomCenter bool
 	CenterRe        fractal.DD
@@ -202,11 +203,12 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 	var colorVal string
 	fs.StringVar(&colorVal, "color", "auto", "Color mode override: auto, mono, 16, 256, or truecolor")
 	fs.StringVar(&colorVal, "colors", "auto", "Alias for --color")
-	ditherFlag := fs.String("dither", "auto", "Dithering mode for mono/16/256-color (and discrete palettes): auto, none, or bayer")
-	glyphsFlag := fs.String("glyphs", "auto", "Glyph mode: auto, half, quad, mosaic, braille, shade, ascii, ascii-fine, ascii-hd, line, \"[...]\", or \"{...}\"")
+	ditherFlag := fs.String("dither", "auto", "Dithering mode: auto, none, or bayer")
+	glyphsFlag := fs.String("glyphs", "auto", "Glyph mode: auto, half, quad, mosaic, braille, shade, ascii, ascii-fine, ascii-hd, metro, pcb, halftone, hatch, bars, \"[...]\", or \"{...}\"")
 	attrsFlag := fs.String("attrs", "auto", "SGR text attributes (dim/bold): auto, on, or off")
 	glowFlag := fs.String("glow", "auto", "Subtle tinted cell backgrounds on ramps and Braille: auto, on, or off")
 	invertFlag := fs.Bool("invert", false, "Invert ramp density or set interior/edge polarity")
+	dualFreqFlag := fs.Bool("dual-freq", false, "Separate low-frequency palette hue/chroma from high-frequency lightness")
 	paletteFlag := fs.String("palette", "", "Initial color palette name")
 	centerFlag := fs.String("center", "", "Initial center coordinate as re,im")
 	zoomFlag := fs.Float64("zoom", 0, "Initial zoom magnification (e.g. 1, 1000, 1e6)")
@@ -226,12 +228,14 @@ Usage: fractty [options]
 
 Options:
   --color <mode>     auto|mono|16|256|truecolor (default: auto)
-  --dither <mode>    auto|none|bayer dithering for <=256 colors
+  --dither <mode>    auto|none|bayer (8x8 Bayer ordered dithering)
   --glyphs <mode>    auto, half, quad, mosaic, braille, shade, ascii,
-                     ascii-fine, ascii-hd, line, "[...]", "{...}"
+                     ascii-fine, ascii-hd, metro, pcb, halftone, hatch,
+                     bars, "[...]", "{...}"
   --attrs <mode>     Dim/bold SGR attributes: auto|on|off
   --glow <mode>      Tinted cell backgrounds: auto|on|off
   --invert           Invert ramp density or interior/edge polarity
+  --dual-freq        LF hue/chroma + HF lightness separation
   --palette <name>   Initial palette (default: random; "list" to show)
   --center <re,im>   Center coordinate (e.g. -0.088,0.654)
   --zoom <factor>    Zoom magnification (e.g. 1e4)
@@ -307,6 +311,7 @@ Press '?' or 'h' inside fractty for keyboard and mouse controls.
 	}
 	opts.GlowMode = glowMode
 	opts.Invert = *invertFlag
+	opts.DualFreq = *dualFreqFlag
 	opts.Print = printOpt.set
 	if printOpt.hasSize {
 		opts.HasSize = true

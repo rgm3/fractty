@@ -460,7 +460,7 @@ type helpEntry struct {
 var helpEntries = []helpEntry{
 	{key: "Pan", desc: "Arrows (Shift: faster)"},
 	{key: "Zoom/Rotate", desc: "+ / - (zoom)  r / R (rotate 15°)"},
-	{key: "Palette", desc: "c (picker)  v (reverse)  s (smooth)  , / . (density)"},
+	{key: "Palette", desc: "c (picker)  v (rev)  s (smooth)  f (dual)  ,/. (density)"},
 	{key: "Dither", desc: "d / D (none / bayer)"},
 	{key: "Glyphs", desc: "g (picker)  a (attrs)  l (glow)  i (invert)"},
 	{key: "Attrs/Glow", desc: "a (bold/dim)  l (glow)  L (glow auto)"},
@@ -744,9 +744,11 @@ const (
 	paletteReverseOnLabel  = "[x] Reverse"
 	paletteSmoothOffLabel  = "[ ] Smooth"
 	paletteSmoothOnLabel   = "[x] Smooth"
-	paletteDitherOffLabel  = "[ ] Dither"
-	paletteDitherOnLabel   = "[x] Dither"
-	paletteFooterLabel     = " ↑/↓ select · Esc: close "
+	paletteDitherOffLabel   = "[ ] Dither"
+	paletteDitherOnLabel    = "[x] Dither"
+	paletteDualFreqOffLabel = "[ ] Dual-freq"
+	paletteDualFreqOnLabel  = "[x] Dual-freq"
+	paletteFooterLabel      = " ↑/↓ select · Esc: close "
 
 	glyphsBoxW          = 44
 	glyphsTitle         = " Character Glyphs "
@@ -765,30 +767,21 @@ func checkboxLabel(on bool, onLabel, offLabel string) string {
 	return offLabel
 }
 
-func paletteReverseLabel(reversed bool) string {
-	if reversed {
-		return paletteReverseOnLabel
-	}
-	return paletteReverseOffLabel
-}
-
-func paletteSmoothLabel(smooth bool) string {
-	if smooth {
-		return paletteSmoothOnLabel
-	}
-	return paletteSmoothOffLabel
-}
-
-func paletteDitherLabel(dithered bool) string {
-	if dithered {
-		return paletteDitherOnLabel
-	}
-	return paletteDitherOffLabel
-}
+const (
+	glyphToggleRows   = 1
+	paletteToggleRows = 2
+)
 
 func computePickerModalLayout(sw, sh, boxW, count, selectedIdx int) (layout listModalLayout, sliderY int, ok bool) {
+	return computePickerModalLayoutRows(sw, sh, boxW, count, selectedIdx, glyphToggleRows)
+}
+
+func computePickerModalLayoutRows(sw, sh, boxW, count, selectedIdx, toggleRows int) (layout listModalLayout, sliderY int, ok bool) {
 	if sw < minCompactOverlayW || sh < minCompactOverlayH || count <= 0 {
 		return listModalLayout{}, -1, false
+	}
+	if toggleRows < 1 {
+		toggleRows = 1
 	}
 	sel := min(max(selectedIdx, 0), count-1)
 	if isCompactOverlay(sw, sh) {
@@ -803,7 +796,7 @@ func computePickerModalLayout(sw, sh, boxW, count, selectedIdx int) (layout list
 			end:     end,
 		}, -1, true
 	}
-	boxH := count + 6 // top border + entries + divider + slider row + controls row + bottom border
+	boxH := count + 5 + toggleRows // top border + entries + divider + slider row + toggle rows + bottom border
 	x0 := 1
 	if sw < boxW+2 {
 		x0 = 0
@@ -818,13 +811,13 @@ func computePickerModalLayout(sw, sh, boxW, count, selectedIdx int) (layout list
 		return listModalLayout{}, -1, false
 	}
 	sliderY = -1
-	extra := 3 // top border + controls row + bottom border
-	if h >= 7 {
-		sliderY = y0 + h - 3
-		extra = 5 // top border + divider + slider row + controls row + bottom border
-	} else if h >= 6 {
-		sliderY = y0 + h - 3
-		extra = 4
+	extra := 2 + toggleRows // top border + toggle rows + bottom border
+	if h >= 6+toggleRows {
+		sliderY = y0 + h - 2 - toggleRows
+		extra = 4 + toggleRows // top border + divider + slider row + toggle rows + bottom border
+	} else if h >= 5+toggleRows {
+		sliderY = y0 + h - 2 - toggleRows
+		extra = 3 + toggleRows
 	}
 	visible := h - extra
 	start, end := 0, 0
@@ -844,7 +837,7 @@ func computePickerModalLayout(sw, sh, boxW, count, selectedIdx int) (layout list
 }
 
 func computePaletteModalLayout(sw, sh, count, selectedIdx int) (layout listModalLayout, sliderY int, ok bool) {
-	return computePickerModalLayout(sw, sh, palettesBoxW, count, selectedIdx)
+	return computePickerModalLayoutRows(sw, sh, palettesBoxW, count, selectedIdx, paletteToggleRows)
 }
 
 type modalToggle struct {
@@ -928,12 +921,130 @@ func drawModalToggleRow(s tcell.Screen, layout listModalLayout, toggles []modalT
 	}
 }
 
+func computeModalToggleGridRects(layout listModalLayout, labels []string) ([]toggleRect, bool) {
+	if layout.compact || len(labels) != 4 {
+		return nil, false
+	}
+	row0Y := layout.y0 + layout.h - 3
+	row1Y := layout.y0 + layout.h - 2
+	if row0Y <= layout.y0 {
+		return nil, false
+	}
+	col0 := layout.x0 + 2
+	col1 := layout.x0 + layout.w/2
+	rects := make([]toggleRect, 4)
+	rows := [4]int{row0Y, row0Y, row1Y, row1Y}
+	cols := [4]int{col0, col1, col0, col1}
+	for i, lbl := range labels {
+		w := textCellWidth(lbl)
+		x0 := cols[i]
+		if x0+w >= layout.x0+layout.w-1 {
+			return nil, false
+		}
+		rects[i] = toggleRect{y: rows[i], x0: x0, x1: x0 + w}
+	}
+	return rects, true
+}
+
+func drawModalToggleGrid(s tcell.Screen, layout listModalLayout, toggles []modalToggle, theme overlayTheme) {
+	if layout.compact || len(toggles) != 4 {
+		return
+	}
+	labels := make([]string, len(toggles))
+	for i, t := range toggles {
+		labels[i] = t.label
+	}
+	rects, ok := computeModalToggleGridRects(layout, labels)
+	if !ok {
+		return
+	}
+	for i, t := range toggles {
+		r := rects[i]
+		st := theme.desc
+		if t.disabled {
+			st = theme.footer
+		} else if t.active {
+			st = theme.key
+		}
+		putLabelWithUnderline(s, r.x0, r.y, r.x1, t.label, t.ulIdx, st)
+	}
+}
+
+type modalToggleDef struct {
+	label          func(ShadingState) string
+	offLabel       string
+	ulIdx          int
+	active         func(ShadingState) bool
+	disabledReason func(ShadingState) string
+	apply          func(*State) DirtyFlags
+}
+
+const (
+	paletteToggleReverse = iota
+	paletteToggleSmooth
+	paletteToggleDither
+	paletteToggleDualFreq
+)
+
+var paletteModalToggles = [4]modalToggleDef{
+	paletteToggleReverse: {
+		label:    func(s ShadingState) string { return checkboxLabel(s.ReversePalette, paletteReverseOnLabel, paletteReverseOffLabel) },
+		offLabel: paletteReverseOffLabel,
+		ulIdx:    6,
+		active:   func(s ShadingState) bool { return s.ReversePalette },
+		disabledReason: func(s ShadingState) string {
+			if s.ColorMode == palette.ModeMono {
+				return "Palette: not used in mono"
+			}
+			return ""
+		},
+		apply: func(s *State) DirtyFlags { return s.toggleReversePaletteLocked() },
+	},
+	paletteToggleSmooth: {
+		label:          func(s ShadingState) string { return checkboxLabel(s.SmoothDiscrete, paletteSmoothOnLabel, paletteSmoothOffLabel) },
+		offLabel:       paletteSmoothOffLabel,
+		ulIdx:          4,
+		active:         func(s ShadingState) bool { return s.SmoothDiscrete },
+		disabledReason: func(s ShadingState) string { return s.smoothDiscreteDisabledReason() },
+		apply:          func(s *State) DirtyFlags { return s.toggleSmoothDiscreteLocked() },
+	},
+	paletteToggleDither: {
+		label:    func(s ShadingState) string { return checkboxLabel(s.DitherMode == palette.DitherBayer, paletteDitherOnLabel, paletteDitherOffLabel) },
+		offLabel: paletteDitherOffLabel,
+		ulIdx:    4,
+		active:   func(s ShadingState) bool { return s.DitherMode == palette.DitherBayer },
+		apply:    func(s *State) DirtyFlags { return s.cycleDitherModeLocked(1) },
+	},
+	paletteToggleDualFreq: {
+		label:          func(s ShadingState) string { return checkboxLabel(s.DualFreq, paletteDualFreqOnLabel, paletteDualFreqOffLabel) },
+		offLabel:       paletteDualFreqOffLabel,
+		ulIdx:          9,
+		active:         func(s ShadingState) bool { return s.DualFreq },
+		disabledReason: func(s ShadingState) string { return s.dualFreqDisabledReason() },
+		apply:          func(s *State) DirtyFlags { return s.toggleDualFreqLocked() },
+	},
+}
+
+func (s *State) applyModalToggleLocked(def modalToggleDef) DirtyFlags {
+	if def.disabledReason != nil {
+		if reason := def.disabledReason(s.shadingLocked()); reason != "" {
+			s.setStatusLocked(reason)
+			return DirtyChrome
+		}
+	}
+	return def.apply(s)
+}
+
 func paletteToggleRects(sw, sh, selectedIdx, count int) ([]toggleRect, bool) {
 	layout, _, ok := computePaletteModalLayout(sw, sh, count, selectedIdx)
 	if !ok {
 		return nil, false
 	}
-	return computeModalToggleRects(layout, []string{paletteReverseOffLabel, paletteSmoothOffLabel, paletteDitherOffLabel})
+	labels := make([]string, len(paletteModalToggles))
+	for i, def := range paletteModalToggles {
+		labels[i] = def.offLabel
+	}
+	return computeModalToggleGridRects(layout, labels)
 }
 
 func paletteReverseRect(sw, sh, selectedIdx, count int) (y, x0, x1 int, ok bool) {
@@ -1038,11 +1149,14 @@ type pickerSliderSpec struct {
 	disabled    bool
 }
 
-func drawPickerDivider(s tcell.Screen, layout listModalLayout, theme overlayTheme) {
-	if layout.h < 7 {
+func drawPickerDivider(s tcell.Screen, layout listModalLayout, sliderY, toggleRows int, theme overlayTheme) {
+	if sliderY < 0 || layout.h < 6+toggleRows {
 		return
 	}
-	divY := layout.y0 + layout.h - 4
+	divY := sliderY - 1
+	if divY <= layout.y0 {
+		return
+	}
 	s.Put(layout.x0, divY, "├", theme.border)
 	for col := layout.x0 + 1; col < layout.x0+layout.w-1; col++ {
 		s.Put(col, divY, "─", theme.border)
@@ -1352,7 +1466,7 @@ func drawGlyphsOverlay(s tcell.Screen, shading ShadingState, charAspect float64,
 		drawScrollIndicators(s, x0+w-1, y0+1, y0+visible, layout.start, layout.end, n, theme)
 	}
 
-	drawPickerDivider(s, layout, theme)
+	drawPickerDivider(s, layout, sliderY, glyphToggleRows, theme)
 
 	drawPickerSliderRow(s, layout, sliderY, pickerSliderSpec{
 		label:       "Aspect",
@@ -1616,9 +1730,9 @@ func drawPalettesOverlay(s tcell.Screen, shading ShadingState, draggingDensity b
 		drawScrollIndicators(s, x0+w-1, y0+1, y0+visible, layout.start, layout.end, n, theme)
 	}
 
-	drawPickerDivider(s, layout, theme)
+	drawPickerDivider(s, layout, sliderY, paletteToggleRows, theme)
 
-	monotonic := palette.At(selectedIdx).IsMonotonic()
+	monotonic := palette.At(selectedIdx).IsMonotonic() && (!shading.DualFreq || !shading.supportsDualFreq())
 	hintStr := "(←/→)"
 	if monotonic {
 		hintStr = "(n/a)"
@@ -1636,12 +1750,17 @@ func drawPalettesOverlay(s tcell.Screen, shading ShadingState, draggingDensity b
 		disabled:    monotonic,
 	}, theme)
 
-	smoothSupported := shading.supportsSmoothDiscrete()
-	drawModalToggleRow(s, layout, []modalToggle{
-		{label: paletteReverseLabel(shading.ReversePalette), ulIdx: 6, active: shading.ReversePalette},
-		{label: paletteSmoothLabel(shading.SmoothDiscrete), ulIdx: 4, active: shading.SmoothDiscrete, disabled: !smoothSupported},
-		{label: paletteDitherLabel(shading.DitherMode == palette.DitherBayer), ulIdx: 4, active: shading.DitherMode == palette.DitherBayer},
-	}, theme)
+	toggles := make([]modalToggle, len(paletteModalToggles))
+	for i, def := range paletteModalToggles {
+		disabled := def.disabledReason != nil && def.disabledReason(shading) != ""
+		toggles[i] = modalToggle{
+			label:    def.label(shading),
+			ulIdx:    def.ulIdx,
+			active:   def.active(shading),
+			disabled: disabled,
+		}
+	}
+	drawModalToggleGrid(s, layout, toggles, theme)
 
 	footerY := y0 + h - 1
 	if footerY > y0 && textCellWidth(paletteFooterLabel) < w-2 {

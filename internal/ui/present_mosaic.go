@@ -49,11 +49,7 @@ func putBagCell(
 		G: 255 - shading.Background.G,
 		B: 255 - shading.Background.B,
 	}
-	effBG := shading.Background
-	if shading.Invert {
-		effBG = invBG
-	}
-	isSmoothTC := shading.ColorMode == palette.ModeTrueColor && !pal.IsDiscrete() && shading.DitherMode != palette.DitherBayer
+	isSmoothTC := shading.isSmoothTrueColor(pal)
 
 	var targetLin [8][3]float64
 	var qs [8]color.Color
@@ -67,10 +63,7 @@ func putBagCell(
 			v = -1
 		}
 		if isSmoothTC {
-			c := shadedPixelColor(v, buf.Dists[idx], buf.States[idx], pal, palette.ModeTrueColor, scale, effBG)
-			if shading.Invert && c == color.Default {
-				c = invertedInteriorColor(palette.ModeTrueColor, shading.ColorScheme, invBG)
-			}
+			c := smoothTrueColorSample(v, buf.Dists[idx], buf.States[idx], pt[0], pt[1], monoLo, monoHi, pal, shading, scale)
 			qs[k] = c
 			targetLin[k] = palette.ColorLinearRGB(c, shading.Background)
 			continue
@@ -268,31 +261,13 @@ func precomputeMosaicFrame(
 	n := buf.W * buf.H
 	preQ := make([]color.Color, n)
 	preLin := make([][3]float64, n)
-	invBG := palette.RGB{
-		R: 255 - shading.Background.R,
-		G: 255 - shading.Background.G,
-		B: 255 - shading.Background.B,
-	}
-	effShading := shading
-	if shading.Invert {
-		effShading.Background = invBG
-	}
-	isSmoothTC := shading.ColorMode == palette.ModeTrueColor && !pal.IsDiscrete() && shading.DitherMode != palette.DitherBayer
 	noDitherShading := shading
 	noDitherShading.DitherMode = palette.DitherNone
 	for sy := range buf.H {
 		rowOff := sy * buf.W
 		for sx := range buf.W {
 			idx := rowOff + sx
-			var qc color.Color
-			if isSmoothTC {
-				qc = bufferPixelColor(buf, idx, sx, sy, pal, effShading, scale)
-				if shading.Invert && qc == color.Default {
-					qc = invertedInteriorColor(palette.ModeTrueColor, shading.ColorScheme, invBG)
-				}
-			} else {
-				qc = pixelColor(buf, idx, sx, sy, offX, offY, monoLo, monoHi, pal, noDitherShading, scale)
-			}
+			qc := pixelColor(buf, idx, sx, sy, offX, offY, monoLo, monoHi, pal, noDitherShading, scale)
 			preQ[idx] = qc
 			preLin[idx] = palette.ColorLinearRGB(qc, shading.Background)
 		}
@@ -440,18 +415,7 @@ func putMosaicCell(
 		return
 	}
 
-	invBG := palette.RGB{
-		R: 255 - shading.Background.R,
-		G: 255 - shading.Background.G,
-		B: 255 - shading.Background.B,
-	}
-	effBG := shading.Background
-	if shading.Invert {
-		effBG = invBG
-	}
-	effShading := shading
-	effShading.Background = effBG
-	isSmoothTC := shading.ColorMode == palette.ModeTrueColor && !pal.IsDiscrete() && shading.DitherMode != palette.DitherBayer
+	isSmoothTC := shading.isSmoothTrueColor(pal)
 	hasSSBuf := isSmoothTC && len(buf.HasSS) > 0
 	noDitherShading := shading
 	noDitherShading.DitherMode = palette.DitherNone
@@ -480,18 +444,11 @@ func putMosaicCell(
 					anyInnerSS = true
 				}
 			} else {
-				if isSmoothTC {
-					qc = bufferPixelColor(buf, idx, sx, sy, pal, effShading, scale)
-					if shading.Invert && qc == color.Default {
-						qc = invertedInteriorColor(palette.ModeTrueColor, shading.ColorScheme, invBG)
-					}
-					if isInner && hasSSBuf && buf.HasSS[idx] {
-						anyInnerSS = true
-					}
-				} else {
-					// Pass 1 (shape): always match clean, un-dithered discrete stops
-					// so Bayer noise never chews up diagonal wedges or bulb silhouettes.
-					qc = pixelColor(buf, idx, sx, sy, offX, offY, monoLo, monoHi, pal, noDitherShading, scale)
+				// Pass 1 (shape): always match clean, un-dithered stops
+				// so Bayer noise never chews up diagonal wedges or bulb silhouettes.
+				qc = pixelColor(buf, idx, sx, sy, offX, offY, monoLo, monoHi, pal, noDitherShading, scale)
+				if isSmoothTC && isInner && hasSSBuf && buf.HasSS[idx] {
+					anyInnerSS = true
 				}
 				qLin = palette.ColorLinearRGB(qc, shading.Background)
 			}
@@ -607,16 +564,6 @@ func putMosaicCell(
 			// Replace each Quincunx-supersampled subpixel's 4x2 tile with its
 			// real center+corner anti-aliased Mandelbrot samples (true 4x8
 			// sub-cell geometry with zero cross-cell blur on chaotic edges).
-			sampleLin := func(val, dist float32, state fractal.PixelState) [3]float64 {
-				c := shadedPixelColor(val, dist, state, pal, palette.ModeTrueColor, scale, effBG)
-				if shading.Invert && c == color.Default {
-					c = invertedInteriorColor(palette.ModeTrueColor, shading.ColorScheme, invBG)
-				}
-				if c == color.Default {
-					hasDefault = true
-				}
-				return palette.ColorLinearRGB(c, shading.Background)
-			}
 			ys := [4]int{y0, y1, y2, y3}
 			xs := [2]int{x0, x1}
 			for r, sy := range ys {
@@ -627,6 +574,13 @@ func putMosaicCell(
 					idx := rowOff + sx
 					if !buf.HasSS[idx] {
 						continue
+					}
+					sampleLin := func(val, dist float32, state fractal.PixelState) [3]float64 {
+						c := smoothTrueColorSample(val, dist, state, sx+offX, sy+offY, monoLo, monoHi, pal, shading, scale)
+						if c == color.Default {
+							hasDefault = true
+						}
+						return palette.ColorLinearRGB(c, shading.Background)
 					}
 					cLin := sampleLin(buf.Vals[idx], buf.Dists[idx], buf.States[idx])
 					cVals, cDists := buf.PixelCorners(sx, sy)
