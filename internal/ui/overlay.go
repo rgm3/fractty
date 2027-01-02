@@ -105,6 +105,7 @@ func lightOverlayThemeForMode(mode palette.ColorMode) overlayTheme {
 	)
 	switch mode {
 	case palette.ModeTrueColor:
+		bg = color.NewRGBColor(240, 242, 245)
 		fgText = color.NewRGBColor(32, 42, 48)     // charcoal slate
 		fgMuted = color.NewRGBColor(88, 110, 117)  // Solarized base01
 		fgAccent = color.NewRGBColor(135, 95, 0)   // deep amber (high contrast vs yellow)
@@ -113,6 +114,7 @@ func lightOverlayThemeForMode(mode palette.ColorMode) overlayTheme {
 		selBG = color.NewRGBColor(0, 72, 120)      // deep navy selection bar
 		selFG = color.NewRGBColor(250, 248, 240)   // warm white on selection
 	case palette.Mode256:
+		bg = color.PaletteColor(254)
 		fgText = color.PaletteColor(235)
 		fgMuted = color.PaletteColor(242)
 		fgAccent = color.PaletteColor(94)
@@ -159,7 +161,7 @@ func lightOverlayThemeForMode(mode palette.ColorMode) overlayTheme {
 		selKey:    selKey,
 		selLabel:  selLabel,
 		selDesc:   selDesc,
-		scroll:    tcell.StyleDefault.Background(bg).Foreground(fgTitle).Bold(true),
+		scroll:    tcell.StyleDefault.Background(bg).Foreground(fgAccent).Bold(true),
 	}
 }
 
@@ -478,7 +480,7 @@ var helpEntries = []helpEntry{
 	{key: "Box zoom", desc: "Right drag or Alt/Ctrl/Cmd+Left drag"},
 	{key: "Wheel", desc: "Zoom (Alt/Cmd: density, Alt+mid: auto)"},
 	{key: "---", desc: ""},
-	{key: "Help / Quit", desc: "? / h (toggle)  q / Ctrl+C"},
+	{key: "Help / Quit", desc: "? / h  q / Ctrl+C"},
 }
 
 func centeredScrollWindow(selected, total, visible int) (start, end int) {
@@ -652,7 +654,7 @@ type listModalSpec struct {
 const (
 	defaultListModalBoxW = 46
 	bookmarksBoxW        = 52
-	palettesBoxW         = 44
+	palettesBoxW         = 46
 )
 
 type listModalLayout struct {
@@ -1285,12 +1287,12 @@ func glyphPreviewStyle(mode palette.ColorMode, scheme palette.ColorScheme, theme
 		return theme.footer
 	case palette.ModeTrueColor:
 		if scheme == palette.SchemeLight {
-			return tcell.StyleDefault.Background(color.NewRGBColor(232, 234, 238)).Foreground(color.NewRGBColor(60, 74, 82))
+			return tcell.StyleDefault.Background(color.NewRGBColor(224, 228, 234)).Foreground(color.NewRGBColor(52, 64, 72))
 		}
 		return tcell.StyleDefault.Background(color.NewRGBColor(26, 26, 30)).Foreground(color.NewRGBColor(185, 190, 198))
 	case palette.Mode256:
 		if scheme == palette.SchemeLight {
-			return tcell.StyleDefault.Background(color.PaletteColor(254)).Foreground(color.PaletteColor(240))
+			return tcell.StyleDefault.Background(color.PaletteColor(253)).Foreground(color.PaletteColor(239))
 		}
 		return tcell.StyleDefault.Background(color.PaletteColor(235)).Foreground(color.PaletteColor(250))
 	default:
@@ -1311,24 +1313,15 @@ func glyphPreviewCellStyle(base tcell.Style, t float64, rowShading ShadingState)
 	if rowShading.effectiveGlow(rowShading.wideRamp()) {
 		pal := rowShading.palette()
 		c := pal.SwatchColor(t, rowShading.ColorMode, rowShading.ColorScheme)
-		switch rowShading.ColorMode {
-		case palette.ModeTrueColor:
-			r, g, b := c.RGB()
-			if rowShading.ColorScheme == palette.SchemeLight {
-				br := (232*82 + int(r)*18) / 100
-				bg := (234*82 + int(g)*18) / 100
-				bb := (238*82 + int(b)*18) / 100
-				st = st.Background(color.NewRGBColor(int32(br), int32(bg), int32(bb)))
-			} else {
-				br := (26*78 + int(r)*22) / 100
-				bg := (26*78 + int(g)*22) / 100
-				bb := (30*78 + int(b)*22) / 100
-				st = st.Background(color.NewRGBColor(int32(br), int32(bg), int32(bb)))
-			}
-		case palette.Mode256:
-			st = st.Background(c).Foreground(color.Black)
-			if rowShading.ColorScheme == palette.SchemeLight {
-				st = st.Foreground(color.White)
+		pillBG := base.GetBackground()
+		if pillBG != color.Default && pillBG.Valid() {
+			pr, pg, pb := pillBG.RGB()
+			previewShading := rowShading
+			previewShading.Background = palette.RGB{R: pr, G: pg, B: pb}
+			alpha := fineDimBGForMode(rowShading.ColorMode, rowShading.ColorScheme)
+			bg := glowBGColor(c, previewShading, 1.0, alpha, st.HasDim())
+			if bg != color.Default {
+				st = st.Background(bg)
 			}
 		}
 	}
@@ -1715,13 +1708,16 @@ func drawPalettesOverlay(s tcell.Screen, shading ShadingState, draggingDensity b
 				labelMaxX = swatchX - 1
 			}
 			putClipped(s, labelX, y, labelMaxX, pal.Name, ls)
-			if swatchW > 0 && shading.ColorMode != palette.ModeMono {
+			if swatchW > 2 && shading.ColorMode != palette.ModeMono {
 				swatchBG := theme.itemDesc.GetBackground()
-				for sx := range swatchW {
-					t := (float64(sx) + 0.5) / float64(swatchW)
+				barW := swatchW - 2
+				s.Put(swatchX, y, "│", theme.sep)
+				for sx := range barW {
+					t := (float64(sx) + 0.5) / float64(barW)
 					c := pal.SwatchColor(t, shading.ColorMode, shading.ColorScheme)
-					s.Put(swatchX+sx, y, "▆", tcell.StyleDefault.Foreground(c).Background(swatchBG))
+					s.Put(swatchX+1+sx, y, "▆", tcell.StyleDefault.Foreground(c).Background(swatchBG))
 				}
+				s.Put(swatchX+1+barW, y, "│", theme.sep)
 				if i == selectedIdx {
 					s.Put(swatchEnd, y, "◂", theme.key)
 				}

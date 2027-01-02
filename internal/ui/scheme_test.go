@@ -26,8 +26,14 @@ func TestOverlayThemeLightAndDark(t *testing.T) {
 
 	for _, mode := range []palette.ColorMode{palette.Mode16, palette.Mode256, palette.ModeTrueColor} {
 		light := overlayThemeForMode(mode, palette.SchemeLight)
-		if bg := light.desc.GetBackground(); bg != color.Default {
-			t.Fatalf("mode %v light desc bg = %v, want Default", mode, bg)
+		wantBG := color.Default
+		if mode == palette.ModeTrueColor {
+			wantBG = color.NewRGBColor(240, 242, 245)
+		} else if mode == palette.Mode256 {
+			wantBG = color.PaletteColor(254)
+		}
+		if bg := light.desc.GetBackground(); bg != wantBG {
+			t.Fatalf("mode %v light desc bg = %v, want %v", mode, bg, wantBG)
 		}
 		if fg := light.key.GetForeground(); fg == color.Yellow {
 			t.Fatalf("mode %v light key fg should not use low-contrast Yellow", mode)

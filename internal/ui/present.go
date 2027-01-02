@@ -794,10 +794,7 @@ func fineDimBGForMode(mode palette.ColorMode, scheme palette.ColorScheme) float6
 		return 0.35
 	}
 	if scheme == palette.SchemeLight {
-		// A 20% sRGB step down from a light background is much larger
-		// perceptually (gamma ~2.2) than 20% up from black; use a softer
-		// tint on light themes so cells keep crisp glyph contrast.
-		return 0.07
+		return 0.18
 	}
 	return 0.20
 }
