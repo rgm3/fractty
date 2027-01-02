@@ -99,14 +99,6 @@ func ParseColorMode(val string, detected TerminalCaps) TerminalCaps {
 	}
 }
 
-type rgbStop struct {
-	r, g, b uint8
-}
-
-type hsvStop struct {
-	h, s, v float64 // h in [0, 360), s and v in [0, 1]
-}
-
 // trueColorLUTSize is the power-of-two resolution of each palette's
 // precomputed truecolor lookup table (4096 stops = 12 KB per palette, finer
 // than 1 LSB per 8-bit RGB channel between stops).
@@ -261,7 +253,7 @@ var allPalettes = []Palette{
 		},
 		ramp16: []color.Color{color.Gray, color.Silver, color.White, color.Silver},
 	},
-	// Perceptually uniform scientific palettes (smooth in truecolor).
+	// Perceptually uniform scientific palettes (mirrored for symmetric cyclic wrapping).
 	{
 		Name: "Viridis",
 		stopsRGB: []rgbStop{
@@ -270,9 +262,12 @@ var allPalettes = []Palette{
 			{33, 145, 140},
 			{94, 201, 98},
 			{253, 231, 37},
+			{94, 201, 98},
+			{33, 145, 140},
+			{59, 82, 139},
 			{68, 1, 84},
 		},
-		ramp16: []color.Color{color.Navy, color.Purple, color.Blue, color.Teal, color.Green, color.Lime, color.Yellow, color.Purple},
+		ramp16: []color.Color{color.Navy, color.Purple, color.Blue, color.Teal, color.Green, color.Lime, color.Yellow, color.Lime, color.Green, color.Teal, color.Blue, color.Purple},
 	},
 	{
 		Name: "Inferno",
@@ -282,9 +277,12 @@ var allPalettes = []Palette{
 			{188, 55, 84},
 			{249, 142, 9},
 			{252, 255, 164},
+			{249, 142, 9},
+			{188, 55, 84},
+			{87, 16, 110},
 			{0, 0, 4},
 		},
-		ramp16: []color.Color{color.Black, color.Purple, color.Maroon, color.Red, color.Olive, color.Yellow, color.White, color.Purple},
+		ramp16: []color.Color{color.Black, color.Purple, color.Maroon, color.Red, color.Olive, color.Yellow, color.White, color.Yellow, color.Olive, color.Red, color.Maroon, color.Purple},
 	},
 	{
 		Name: "Plasma",
@@ -294,9 +292,12 @@ var allPalettes = []Palette{
 			{204, 71, 120},
 			{248, 149, 64},
 			{240, 249, 33},
+			{248, 149, 64},
+			{204, 71, 120},
+			{126, 3, 168},
 			{13, 8, 135},
 		},
-		ramp16: []color.Color{color.Navy, color.Purple, color.Fuchsia, color.Red, color.Olive, color.Yellow, color.Blue},
+		ramp16: []color.Color{color.Navy, color.Purple, color.Fuchsia, color.Red, color.Olive, color.Yellow, color.Olive, color.Red, color.Fuchsia, color.Purple},
 	},
 	// Dark-trough and white-bookended high-contrast cyclic palettes.
 	{
@@ -833,7 +834,7 @@ func buildDitherStopsRGB(p Palette) []rgbStop {
 func buildPlateauRGBLUT(stops []rgbStop, width float64) *[trueColorLUTSize]rgbStop {
 	lut := new([trueColorLUTSize]rgbStop)
 	for i := range lut {
-		r, g, b := samplePlateauRGBValues(stops, width, (float64(i)+0.5)/float64(trueColorLUTSize))
+		r, g, b := samplePlateauOklabValues(stops, width, (float64(i)+0.5)/float64(trueColorLUTSize))
 		lut[i] = rgbStop{r: uint8(r), g: uint8(g), b: uint8(b)}
 	}
 	return lut
@@ -1062,7 +1063,7 @@ func (p Palette) evalTrueColor(t float64) (int32, int32, int32) {
 	if len(p.stopsHSV) > 0 {
 		return sampleHSVValues(p.stopsHSV, t)
 	}
-	return sampleRGBValues(p.stopsRGB, t)
+	return sampleOklabValues(p.stopsRGB, t)
 }
 
 func (p Palette) sampleTrueColor(t float64) (int32, int32, int32) {
@@ -1116,19 +1117,6 @@ func (p Palette) rgbForSmooth(smooth float32, colorScale float64) (int32, int32,
 	return p.sampleTrueColor(p.paletteT(smooth, colorScale))
 }
 
-// dimRGBToward blends an RGB color toward bg: shade 1 keeps the color, shade 0
-// yields bg. With a zero bg this is plain dimming toward black.
-func dimRGBToward(r, g, b int32, shade float64, bg RGB) (int32, int32, int32) {
-	if shade >= 1 {
-		return r, g, b
-	}
-	shade = max(shade, 0)
-	mix := func(c, t int32) int32 {
-		return int32(math.Round(float64(t) + (float64(c)-float64(t))*shade))
-	}
-	return mix(r, bg.R), mix(g, bg.G), mix(b, bg.B)
-}
-
 // ColorForSmoothQuincunx blends a pixel's center sample (weight 4/8) with its
 // 4 shared corner samples (weight 1/8 each) in RGB space for smooth anti-aliased
 // edges on truecolor terminals, applying per-sample edge shading and blending
@@ -1159,116 +1147,4 @@ func (p Palette) ColorForSmoothQuincunx(center float32, centerShade float64, cor
 		return color.Default
 	}
 	return color.NewRGBColor((sr+4)/8, (sg+4)/8, (sb+4)/8)
-}
-
-// samplePlateauRGBValues samples cyclic stops with fractional plateau width >= 1:
-// the first (width-1)/width of each stop stays flat, and the final 1/width
-// smoothsteps to the next stop (wrapping back to stops[0]).
-func samplePlateauRGBValues(stops []rgbStop, width, t float64) (int32, int32, int32) {
-	n := len(stops)
-	if n == 0 {
-		return 255, 255, 255
-	}
-	if n == 1 {
-		s := stops[0]
-		return int32(s.r), int32(s.g), int32(s.b)
-	}
-	if width < 1 {
-		width = 1
-	}
-	pos := (t - math.Floor(t)) * float64(n)
-	i := int(math.Floor(pos)) % n
-	frac := pos - math.Floor(pos)
-	sub := frac * width
-	if sub < width-1.0 {
-		s := stops[i]
-		return int32(s.r), int32(s.g), int32(s.b)
-	}
-	u := smoothstep(sub - (width - 1.0))
-	a, b := stops[i], stops[(i+1)%n]
-	r := int32(math.Round(float64(a.r) + (float64(b.r)-float64(a.r))*u))
-	g := int32(math.Round(float64(a.g) + (float64(b.g)-float64(a.g))*u))
-	bl := int32(math.Round(float64(a.b) + (float64(b.b)-float64(a.b))*u))
-	return r, g, bl
-}
-
-func sampleRGBValues(stops []rgbStop, t float64) (int32, int32, int32) {
-	if len(stops) == 0 {
-		return 255, 255, 255
-	}
-	if len(stops) == 1 {
-		s := stops[0]
-		return int32(s.r), int32(s.g), int32(s.b)
-	}
-	pos := t * float64(len(stops)-1)
-	i := int(pos)
-	if i >= len(stops)-1 {
-		s := stops[len(stops)-1]
-		return int32(s.r), int32(s.g), int32(s.b)
-	}
-	frac := smoothstep(pos - float64(i))
-	a, b := stops[i], stops[i+1]
-	r := int32(math.Round(float64(a.r) + (float64(b.r)-float64(a.r))*frac))
-	g := int32(math.Round(float64(a.g) + (float64(b.g)-float64(a.g))*frac))
-	bl := int32(math.Round(float64(a.b) + (float64(b.b)-float64(a.b))*frac))
-	return r, g, bl
-}
-
-// sampleHSVValues interpolates along the shortest hue arc in HSV space, avoiding
-// desaturated gray midpoints when transitioning between complementary hues.
-func sampleHSVValues(stops []hsvStop, t float64) (int32, int32, int32) {
-	if len(stops) == 0 {
-		return 255, 255, 255
-	}
-	if len(stops) == 1 {
-		return hsvToRGB(stops[0].h, stops[0].s, stops[0].v)
-	}
-	pos := t * float64(len(stops)-1)
-	i := int(pos)
-	if i >= len(stops)-1 {
-		last := stops[len(stops)-1]
-		return hsvToRGB(last.h, last.s, last.v)
-	}
-	frac := smoothstep(pos - float64(i))
-
-	a, b := stops[i], stops[i+1]
-	dh := b.h - a.h
-	if dh > 180.0 {
-		dh -= 360.0
-	} else if dh < -180.0 {
-		dh += 360.0
-	}
-	h := a.h + dh*frac
-	if h >= 360.0 {
-		h -= 360.0
-	} else if h < 0 {
-		h += 360.0
-	}
-	s := a.s + (b.s-a.s)*frac
-	v := a.v + (b.v-a.v)*frac
-	return hsvToRGB(h, s, v)
-}
-
-func hsvToRGB(h, s, v float64) (int32, int32, int32) {
-	c := v * s
-	m := v - c
-	h6 := h / 60.0
-	var r1, g1, b1 float64
-	switch {
-	case h6 < 1:
-		r1, g1, b1 = c, c*h6, 0
-	case h6 < 2:
-		r1, g1, b1 = c*(2.0-h6), c, 0
-	case h6 < 3:
-		r1, g1, b1 = 0, c, c*(h6-2.0)
-	case h6 < 4:
-		r1, g1, b1 = 0, c*(4.0-h6), c
-	case h6 < 5:
-		r1, g1, b1 = c*(h6-4.0), 0, c
-	default:
-		r1, g1, b1 = c, 0, c*(6.0-h6)
-	}
-	return int32(math.Round((r1 + m) * 255.0)),
-		int32(math.Round((g1 + m) * 255.0)),
-		int32(math.Round((b1 + m) * 255.0))
 }

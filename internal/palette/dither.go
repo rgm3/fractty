@@ -618,22 +618,6 @@ func ParseDitherMode(val string) (mode DitherMode, isAuto bool, err error) {
 	}
 }
 
-// srgbToLin converts 8-bit sRGB channel values [0..255] to linear light [0..1]
-// via the standard IEC 61966-2-1 transfer curve so color distance comparisons
-// weight dark and bright differences perceptually.
-var srgbToLin = func() [256]float64 {
-	var lut [256]float64
-	for i := range lut {
-		c := float64(i) / 255.0
-		if c <= 0.04045 {
-			lut[i] = c / 12.92
-		} else {
-			lut[i] = math.Pow((c+0.055)/1.055, 2.4)
-		}
-	}
-	return lut
-}()
-
 // bayer8x8 holds normalized 8x8 Bayer ordered-dithering thresholds defined as
 // (rank + 0.5) / 64.0. Centering each rank strictly inside (0, 1) guarantees
 // that frac == 0 never flips up and frac == 1 never stays down, keeping every
@@ -932,7 +916,7 @@ func (p Palette) ColorForSmoothBayerScheme(smooth float32, shade float64, x, y i
 	i := int(math.Floor(pos))
 	frac := pos - float64(i)
 	if (mode == ModeTrueColor || mode == Mode256) && p.smoothDiscrete {
-		// Mirror samplePlateauRGBValues(..., wideStopWidth, ...): flat for the
+		// Mirror samplePlateauOklabValues(..., wideStopWidth, ...): flat for the
 		// first (width-1)/width of each stop, Bayer-dithered on the final 1/width.
 		sub := frac * wideStopWidth
 		if sub >= wideStopWidth-1.0 && (sub-(wideStopWidth-1.0)) >= threshold {
